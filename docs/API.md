@@ -1,0 +1,336 @@
+# XYL 项目 · 内部协议契约 v0.1
+
+> 本文档是 **Server 端与客户端之间的唯一契约**。两端实现必须完全服从本文档，
+> 不得自行增删字段或改变语义。任何变更须先改本文档并通知对方。
+
+## 0. 基本约定
+
+| 项 | 值 |
+|---|---|
+| 传输 | HTTP/1.1，明文，绑定 `127.0.0.1` |
+| 默认端口 | `7010` |
+| 字符编码 | 请求与响应正文统一 UTF-8，无 BOM |
+| Content-Type | 请求 `application/json`；响应 `application/json; charset=utf-8` |
+| 认证方式 | `Authorization: Bearer <token>` |
+
+### 统一响应信封
+
+**成功**
+
+```json
+{ "ok": true, "data": { } }
+```
+
+**失败**
+
+```json
+{ "ok": false, "error": { "code": "STRING_CODE", "message": "人类可读说明" } }
+```
+
+错误码表：
+
+| code | HTTP | 含义 |
+|---|---|---|
+| `BAD_REQUEST` | 400 | 请求体不是合法 JSON，或缺必需字段 |
+| `BAD_CREDENTIALS` | 401 | 用户名或密码错误 |
+| `UNAUTHORIZED` | 401 | token 缺失、格式错或已失效 |
+| `NOT_FOUND` | 404 | 路径或查询对象不存在 |
+| `UPSTREAM_ERROR` | 502 | 访问 Mojang 元数据失败 |
+| `INTERNAL` | 500 | 服务端内部错误 |
+
+> 无论成功失败，响应都必须带 `Content-Length` 与 `Connection: close`。
+> 非 `OPTIONS` 请求一律**不得**依赖 keep-alive。
+
+### CORS
+
+所有响应统一附加：
+
+```
+Access-Control-Allow-Origin: *
+Access-Control-Allow-Headers: Content-Type, Authorization
+Access-Control-Allow-Methods: GET, POST, OPTIONS
+```
+
+`OPTIONS` 请求返回 `204` + 上述头，无正文。
+
+---
+
+## 1. 健康检查
+
+```
+GET /api/v1/health
+```
+
+**200**
+
+```json
+{ "ok": true, "data": { "server": "xyl", "version": "0.1.0", "uptimeSec": 12 } }
+```
+
+---
+
+## 2. 登录
+
+```
+POST /api/v1/auth/login
+```
+
+请求：
+
+```json
+{ "username": "Steve", "password": "hunter2" }
+```
+
+校验规则：`username` 长度 3–16，仅允许 `[A-Za-z0-9_]`；`password` 长度 1–64。
+
+**200**
+
+```json
+{
+  "ok": true,
+  "data": {
+    "token": "64位小写hex",
+    "uuid": "8-4-4-4-12 带横线小写",
+    "username": "Steve",
+    "accessToken": "同 token",
+    "userType": "legacy"
+  }
+}
+```
+
+- `uuid` **必须**按 Java `UUID.nameUUIDFromBytes(("OfflinePlayer:" + username).getBytes(UTF_8))` 算法生成，
+  即 MD5 后置位：`b[6] = (b[6] & 0x0f) | 0x30`，`b[8] = (b[8] & 0x3f) | 0x80`。
+  这决定玩家在 MC 存档里的身份，算错会导致存档玩家数据丢失。
+- `token`/`accessToken` 用于离线模式启动参数，由服务端随机生成，重启后失效即可。
+- 首次出现的用户名**自动注册**（离线模式语义），已知用户名则校验密码。
+
+**401**：`BAD_CREDENTIALS`
+
+---
+
+## 3. 注销 / 当前身份
+
+```
+POST /api/v1/auth/logout      Authorization: Bearer <token>
+GET  /api/v1/auth/me          Authorization: Bearer <token>
+```
+
+`logout` → `{ "ok": true, "data": { "loggedOut": true } }`
+`me` → `{ "ok": true, "data": { "username": "Steve", "uuid": "...", "issuedAt": 1700000000 } }`
+
+无有效 token → **401** `UNAUTHORIZED`
+
+---
+
+## 4. 版本元数据（服务端代理 Mojang）
+
+### 4.1 版本清单
+
+```
+GET /api/v1/meta/versions
+```
+
+服务端负责向上游 `https://piston-meta.mojang.com/mc/game/version_manifest_v2.json`
+取数据并缓存（建议 10 分钟），**并把每个版本条目里的 `url` 重写为本服务地址**，
+使客户端无需直连 Mojang。
+
+**200**
+
+```json
+{
+  "ok": true,
+  "data": {
+    "latest": { "release": "1.20.1", "snapshot": "23w31a" },
+    "versions": [
+      {
+        "id": "1.20.1",
+        "type": "release",
+        "url": "http://127.0.0.1:7010/api/v1/meta/version/1.20.1",
+        "time": "2023-06-12T12:00:00+00:00",
+        "releaseTime": "2023-06-12T12:00:00+00:00"
+      }
+    ]
+  }
+}
+```
+
+`versions` 保持上游原有顺序（新→旧）。建议只保留最近 40 条以减小体积。
+
+上游失败时 **502** `UPSTREAM_ERROR`。
+
+### 4.2 单版本详情
+
+```
+GET /api/v1/meta/version/{id}
+```
+
+返回**上游 version json 的原文**（不套信封，因为客户端要按 Mojang 官方格式解析）。
+但必须以 `{ "ok": true, "data": { ...上游 json... } }` 包裹，便于统一错误处理。
+
+关键字段客户端会用到：`id`、`mainClass`、`assetIndex.id`、`assets`、`libraries[]`、
+`downloads.client.url/sha1/size`、`javaVersion.majorVersion`、`arguments`（或旧版 `minecraftArguments`）。
+
+按 `id` 永久缓存到 `cache/version_{id}.json`。不存在该版本 → **404** `NOT_FOUND`。
+
+---
+
+## 5. 端口与配置
+
+服务端读取同目录 `server.json`（可选，缺失则用默认值）：
+
+```json
+{ "port": 7010, "bind": "127.0.0.1" }
+```
+
+---
+
+## 6. 客户端 ↔ 页面 的 RPC 约定（客户端内部，但页面与 native 都须遵守）
+
+页面通过 CEF message router 发起调用，`window.cefQuery` 的 `request` 为 JSON 字符串：
+
+```json
+{ "id": 1, "path": "/api/v1/auth/login", "method": "POST", "body": { "username": "Steve", "password": "x" } }
+```
+
+- `id`：页面自增整数，用于匹配响应
+- `path`：上述 HTTP 接口路径
+- `method`：`GET` | `POST`，缺省 `GET`
+- `body`：对象，`GET` 时忽略
+- native 侧自动附带 `Authorization: Bearer <本地保存的 token>`
+
+native 通过 `onSuccess(响应正文JSON字符串)` / `onFailure(错误码, 错误信息)` 返回。
+页面拿到的是**服务端原始响应正文**（即上面的统一信封），由页面自行解析 `ok` 字段。
+
+> 采用 RPC 而非页面直连 HTTP 的原因：`xyl-app://` 是 secure scheme，
+> 页面内直接 `fetch("http://...")` 会被 Chromium 按混合内容策略拦截。
+
+---
+
+## 7. 游戏资源下载：客户端直连，不经服务端代理
+
+**实测结论（2026-12-07，本机 Windows 7 SP1）**
+
+| 协议栈 | TLS 1.2 | 结论 |
+|---|---|---|
+| WinHTTP (`winhttp.dll` 6.1.7600) | ❌ 12175 | **不可用于 https 下载** |
+| WinINet (`wininet.dll`) | ✅ | 实测 280945 字节成功落盘 |
+| .NET / PowerShell | ✅ | 仅用于开发期脚本 |
+
+因此客户端使用 **WinINet** 直连 Mojang 下载
+（`piston-data.mojang.com` / `libraries.minecraft.net` / `piston-meta.mojang.com`），
+**不经过本服务的 `/api/v1/mc/proxy` 这类代理接口**（该接口不存在，也不需要）。
+
+服务端只负责：登录、账号、版本元数据（小 JSON）。大文件全部由客户端自行下载。
+
+**理由**
+1. 客户端直连可复用 Chromium 之外的稳定 TLS 通道，避免 Win7 的 WinHTTP 缺陷；
+2. 服务端不必承受 GB 级流量与磁盘缓存压力（本机 D 盘仅 6.9 GB 可用）；
+3. 下载失败可在客户端本地重试、断点续传，语义更清晰。
+
+**本地目录布局（客户端自行管理）**
+
+```
+<exe目录>/mc/
+  versions/<id>/client.jar
+  versions/<id>/natives/            # 1.19+ 由 LWJGL 运行时自解压，仅需目录存在
+  libraries/<按 Maven 路径>
+  assets/indexes/<assetsId>.json
+  assets/objects/                   # 可选，本轮不下载（缺失只会失去音效/部分资源）
+  instances/<id>/                   # 工作目录（存档、options.txt）
+```
+
+Java 运行时：`<exe目录>/testdata/jdk17/...`（开发期）或正式目录
+`<exe目录>/runtime/jdk-17/`；本机使用 **Liberica JDK 17**（官方支持 Windows 7）。
+
+---
+
+## 8. Yggdrasil API（外置登录，供 authlib-injector）
+
+> **2026-12-10 路径迁移**：Yggdrasil 全部端点从根路径迁到 **`/api/yggdrasil/`** 前缀下，
+> 把根空间让给内置 Web 面板（`/admin`、`/user`、`/auth/login`）。
+> **`GET /` 不再返回 Yggdrasil 元数据**（改为 404 或跳面板）。
+> 客户端 authlib-injector 的注入地址相应改为 `http://<host>:<port>/api/yggdrasil/`
+> （注意结尾斜杠，injector 会对该地址发 `GET` 取元数据）。
+> 响应体格式、状态码、错误语义**完全不变**，仅路径加前缀。
+
+客户端启动时注入 `-javaagent:authlib-injector.jar=http://<host>:<port>/api/yggdrasil/`，
+injector 会把 MC 的认证请求改写为本节列出的路径。**这些路径在 `/api/yggdrasil/` 前缀下**，
+且响应是 **Yggdrasil 原生 JSON，不套 `{ok,data}` 信封**。
+
+### 8.1 ALI：API 地址指示（服务发现）
+
+服务端在**所有 HTML 页面**响应上返回：
+
+```
+X-Authlib-Injector-API-Location: /api/yggdrasil/
+```
+
+因此注入地址也可以只填**根地址**：
+
+| 注入地址 | 结果 |
+|---|---|
+| `http://<host>:<port>/api/yggdrasil/` | 直接命中 |
+| `http://<host>:<port>/` | injector 请求该地址 → 读 ALI 头 → 自动转到 `/api/yggdrasil/` |
+
+实测（authlib-injector 1.2.8）：
+```
+[INFO] Authentication server: http://127.0.0.1:7010/
+[INFO] Redirect to: http://127.0.0.1:7010/api/yggdrasil/      ← ALI 生效
+openjdk version "17.0.21.1"
+```
+
+约定：
+- **只给 HTML 页面加**（`/`、`/admin`、`/user`、`/auth/login`）
+- **不要给 JSON 响应加**（`/api/yggdrasil/*`、`/api/v1/*`）——规范规定"ALI 指向自身会被忽略"，加了反而可能干扰
+- ALI 用相对路径，便于将来挂到子路径前缀下
+
+| 方法 | 路径 | 成功 | 失败 |
+|---|---|---|---|
+| GET | `/api/yggdrasil/` | 200 元数据（`meta` / `skinDomains`） | — |
+| POST | `/api/yggdrasil/authserver/authenticate` | 200 accessToken/clientToken/availableProfiles/selectedProfile | 403 `ForbiddenOperationException` |
+| POST | `/api/yggdrasil/authserver/refresh` | 200 新令牌（clientToken 保持，不含 availableProfiles） | 403 Invalid token. |
+| POST | `/api/yggdrasil/authserver/validate` | 204（无正文） | 403 Invalid token. |
+| POST | `/api/yggdrasil/authserver/invalidate` | 204（恒成功） | — |
+| POST | `/api/yggdrasil/authserver/signout` | 204 | 403 Invalid credentials. |
+| GET | `/api/yggdrasil/sessionserver/session/minecraft/profile/{uuid}` | 200 角色信息 | 角色不存在 **204**（不是 404） |
+| POST | `/api/yggdrasil/sessionserver/session/minecraft/join` | 204 | 403 Invalid token. |
+| GET | `/api/yggdrasil/sessionserver/session/minecraft/hasJoined` | 200 角色信息 | **204** |
+| POST | `/api/yggdrasil/api/profiles/minecraft` | 200 数组（仅已存在的名字） | 400 |
+
+**错误体格式**
+
+```json
+{"error":"ForbiddenOperationException","errorMessage":"Invalid token."}
+```
+
+**元数据**
+
+```json
+{
+  "meta": {
+    "serverName": "XYL",
+    "implementationName": "xyl-server",
+    "implementationVersion": "0.1.0",
+    "feature.non_email_login": true
+  },
+  "skinDomains": ["*"]
+}
+```
+
+`feature.non_email_login: true` 表示允许用**角色名**（非邮箱）登录 —— 本项目的账号就是角色名，此项必须为 true。
+
+**令牌共享**
+
+`/api/v1/auth/login` 与 `/api/yggdrasil/authserver/authenticate` **共用同一套令牌表**：
+客户端登录拿到的 token 可以直接作为 MC 的 `--accessToken` 使用，
+其有效期/吊销语义在两套 API 之间一致。
+
+**账号与角色映射**
+
+一个账号恰好对应一个角色：角色名 = 用户名，角色 UUID = 离线 UUID
+（`UUID.nameUUIDFromBytes("OfflinePlayer:"+name)`），因此与离线验证系统双向兼容、不丢存档数据。
+
+**未实现**
+
+材质上传（`PUT /api/user/profile/{uuid}/{textureType}`）、角色属性数字签名
+（`signaturePublickey`）—— `properties` 恒为 `[]`。

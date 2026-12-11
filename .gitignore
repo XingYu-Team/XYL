@@ -1,0 +1,59 @@
+# ============================================================
+#  XYL —— 只提交源码与文档
+#  原则：构建产物、第三方 SDK、测试素材、运行期数据（含密码）一律不入库
+# ============================================================
+
+# ---- 构建产物 ----
+build/
+build-server/
+build-server-cs/
+/out/
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.dll
+*.exe
+*.res
+/*-log.txt
+
+# ---- .NET ----
+bin/
+obj/
+*.user
+*.suo
+
+# ---- 第三方 SDK 与测试素材（体积大，需自行下载放置）----
+/CEF-109-Windows32/
+/CEF-109-Windows64/
+/testdata/
+
+# ---- 历史备份副本目录（勿入库）----
+/docs - 副本/
+/src - 副本/
+/testdata - 副本/
+
+# ---- 运行期数据：含密码哈希与管理员明文密码，绝不入库 ----
+users.json
+server.json
+users.json.tmp
+/audit.jsonl*
+/cache/
+/.minecraft/
+/XYLData/
+*.log
+
+# ---- 临时 ----
+/.scratch/
+*.tmp
+*.bak
+
+# ---- 编辑器 / 系统 ----
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store

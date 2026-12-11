@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!-- XYL 服务端（C# / ASP.NET Core 版）
+       契约见 docs/API.md：/api/v1/* 走统一信封，Yggdrasil 走原生 JSON。
+       产物文件名保持 xyl_server.exe，与 C++ 版同名（目录不同，互不影响）。 -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Win7 上没有 ICU，必须走固定区域性，否则启动即崩 -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <AssemblyName>xyl_server</AssemblyName>
+    <RootNamespace>Xyl</RootNamespace>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+</Project>

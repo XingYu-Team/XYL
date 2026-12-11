@@ -1,0 +1,405 @@
+// XY.Main.dll —— 程序编排与主窗口宿主实现
+#define XY_MODULE_MAIN
+#define XYL_SHARED_BUILD
+
+#include <windows.h>
+
+#include <cstdarg>
+#include <cstdio>
+#include <string>
+
+#include "../logger/xy_logger.h"
+#include "../cef/xy_cef.h"
+#include "../shared/xyl_export.h"
+#include "xyl_command.h"
+#include "xyl_common.h"
+#include "xyl_host.h"
+#include "xyl_launch.h"
+#include "xyl_log.h"
+#include "xyl_mc.h"
+#include "xyl_net.h"
+
+namespace xyl {
+
+// printf 风格日志：格式化后交给 XY.Logger（失败时仍会镜像到 stdout）。
+// 必须 flush=true：stdout 被重定向到文件时是全缓冲，不刷就看不到输出
+// （这也是原先每个 printf 后面都跟 fflush(stdout) 的原因）。
+void LogFormat(const char* fmt, ...) {
+  char buf[2048] = {};
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(buf, sizeof(buf) - 1, fmt, ap);
+  va_end(ap);
+  // 调用点的格式串普遍自带 '\n'，这里去掉行尾换行，避免日志里出现空行
+  // （XY::Log::Write 会统一补行尾）。
+  size_t len = 0;
+  while (buf[len] != '\0') {
+    ++len;
+  }
+  while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r')) {
+    buf[--len] = '\0';
+  }
+  XY::Log::Write(XY::Log::kInfo, "", buf, true);
+}
+
+namespace {
+
+const wchar_t kWindowClass[] = L"XylMainWindow";
+const wchar_t kWindowTitle[] = L"XYL 启动器";
+const char kStartUrl[] = "xyl-app://ui/index.html";
+
+// 无边框窗口：去掉标题栏与系统边框，边框由页面自绘。
+//   WS_POPUP        —— 无标题栏
+//   WS_THICKFRAME   —— 保留系统可缩放边框（也保证最大化时正确避让任务栏）
+//   WS_MIN/MAXBOX   —— 让系统菜单与任务栏能正确识别最小化/最大化
+const DWORD kWindowStyle = WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX |
+                           WS_MAXIMIZEBOX | WS_CLIPCHILDREN;
+const DWORD kWindowExStyle = WS_EX_APPWINDOW;  // WS_POPUP 窗口默认不进任务栏
+
+// 默认窗口尺寸：贴近 PCL 的紧凑比例（900x550 左右），避免小屏幕上占满
+const int kDefaultWidth = 900;
+const int kDefaultHeight = 560;
+
+HINSTANCE g_instance = nullptr;
+HWND g_main_hwnd = nullptr;
+// CEF 的 App/Client 现在由 XY.CEF.API 内部持有，这里不再直接访问。
+
+void Log(const char* text) {
+  xyl::LogFormat("%s\n", text);
+}
+
+// 解析器自测：设置环境变量 XYL_PARSE_TEST 后，解析 testdata/1.20.1.json
+// 并打印摘要，用于在无网络、无服务端的条件下验证 version json 解析正确性。
+// 网络自测：设置 XYL_NET_TEST 后，用 WinINet 访问一个 https 地址。
+// 关键验证点是本机 Win7 的 WinINet 能否完成 TLS 1.2 握手
+// （WinHTTP 在此机器上必然失败，二者是不同协议栈）。
+void RunNetSelfTest() {
+  wchar_t buf[64] = {};
+  if (GetEnvironmentVariableW(L"XYL_NET_TEST", buf,
+                              static_cast<DWORD>(_countof(buf))) == 0) {
+    return;
+  }
+  const char kUrl[] =
+      "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
+  std::string body;
+  std::string err;
+  const bool ok = FetchToString(kUrl, 30000, body, err);
+  xyl::LogFormat("[test-net] FetchToString ok=%d bytes=%zu err=%s\n", ok ? 1 : 0,
+              body.size(), err.c_str());
+
+  const std::string out = JoinPath(JoinPath(ExeDir(), "data"), "net_test.json");
+  const DownloadResult r = DownloadToFile(kUrl, out, 30000, nullptr);
+  xyl::LogFormat("[test-net] DownloadToFile ok=%d bytes=%lld err=%s\n",
+              r.ok ? 1 : 0, static_cast<long long>(r.bytes), r.error.c_str());
+  if (r.ok) {
+    std::vector<char> disk;
+    if (ReadFileBytes(out, disk)) {
+      xyl::LogFormat("[test-net] file on disk = %zu bytes\n", disk.size());
+    }
+  }
+}
+
+// 启动链路自测：
+//   XYL_LAUNCH_TEST=prepare -> 只准备依赖 + 打印命令行
+//   XYL_LAUNCH_TEST=run     -> 准备后真正拉起 java
+void RunLaunchSelfTest() {
+  wchar_t mode[64] = {};
+  if (GetEnvironmentVariableW(L"XYL_LAUNCH_TEST", mode,
+                              static_cast<DWORD>(_countof(mode))) == 0) {
+    return;
+  }
+  const std::string mode_str = WideToUtf8(mode);
+
+  const std::string json_path =
+      JoinPath(JoinPath(ExeDir(), "testdata"), "1.20.1.json");
+  std::vector<char> raw;
+  if (!ReadFileBytes(json_path, raw)) {
+    xyl::LogFormat("[test-launch] read version json failed\n");
+    return;
+  }
+  McVersion ver;
+  std::string err;
+  if (!ParseVersionJson(std::string(raw.begin(), raw.end()), ver, err)) {
+    xyl::LogFormat("[test-launch] parse failed: %s\n", err.c_str());
+    return;
+  }
+
+  LaunchOptions opt;
+  opt.version_id = ver.id;
+  opt.username = "Steve";
+  opt.uuid = "5627dd98-e6be-3c21-b8a8-e92344183641";
+  opt.access_token = "0";
+  opt.java_exe = JoinPath(JoinPath(JoinPath(JoinPath(ExeDir(), "testdata"),
+                                          "jdk17"),
+                                  "jdk-17.0.21.1-full"),
+                          "bin/java.exe");
+  opt.game_dir = JoinPath(JoinPath(GameRoot(), "instances"), ver.id);
+
+  // 可选：验证 authlib-injector 注入（XYL_AUTH_URL=http://127.0.0.1:7010/）
+  wchar_t auth_url[512] = {};
+  if (GetEnvironmentVariableW(L"XYL_AUTH_URL", auth_url,
+                              static_cast<DWORD>(_countof(auth_url))) > 0) {
+    opt.auth_server_url = WideToUtf8(auth_url);
+    xyl::LogFormat("[test-launch] authServer=%s\n", opt.auth_server_url.c_str());
+  }
+
+  LogSink sink = [](const std::string& line) {
+    xyl::LogFormat("[mc] %s\n", line.c_str());
+  };
+
+  xyl::LogFormat("[test-launch] java=%s\n", opt.java_exe.c_str());
+  xyl::LogFormat("[test-launch] gameDir=%s\n", opt.game_dir.c_str());
+  if (!EnsureGameFiles(opt, ver, sink, err)) {
+    xyl::LogFormat("[test-launch] EnsureGameFiles failed: %s\n", err.c_str());
+    return;
+  }
+
+  const std::string args = BuildArguments(opt, ver);
+  xyl::LogFormat("[test-launch] === command line (%zu bytes) ===\n", args.size());
+  xyl::LogFormat("[test-launch] %s\n", args.c_str());
+
+  if (mode_str != "run") {
+    xyl::LogFormat("[test-launch] prepare mode done (not launched)\n");
+    return;
+  }
+
+  if (!LaunchGame(opt, ver, sink, err)) {
+    xyl::LogFormat("[test-launch] LaunchGame failed: %s\n", err.c_str());
+    return;
+  }
+  xyl::LogFormat("[test-launch] process created\n");
+}
+
+void RunParseSelfTest() {
+  wchar_t buf[64] = {};
+  if (GetEnvironmentVariableW(L"XYL_PARSE_TEST", buf,
+                              static_cast<DWORD>(_countof(buf))) == 0) {
+    return;
+  }
+  const std::string path =
+      JoinPath(JoinPath(ExeDir(), "testdata"), "1.20.1.json");
+  std::vector<char> raw;
+  if (!ReadFileBytes(path, raw)) {
+    xyl::LogFormat("[test] read failed: %s\n", path.c_str());
+    return;
+  }
+  McVersion ver;
+  std::string err;
+  if (!ParseVersionJson(std::string(raw.begin(), raw.end()), ver, err)) {
+    xyl::LogFormat("[test] parse failed: %s\n", err.c_str());
+    return;
+  }
+  xyl::LogFormat("[test] id=%s mainClass=%s assets=%s java=%d\n", ver.id.c_str(),
+              ver.main_class.c_str(), ver.assets_id.c_str(), ver.java_major);
+  xyl::LogFormat("[test] client size=%lld sha1=%s\n",
+              static_cast<long long>(ver.client_size), ver.client_sha1.c_str());
+  xyl::LogFormat("[test] libraries=%zu jvmArgs=%zu gameArgs=%zu\n",
+              ver.libraries.size(), ver.jvm_template.size(),
+              ver.game_template.size());
+  if (!ver.libraries.empty()) {
+    xyl::LogFormat("[test] lib[0]=%s path=%s\n", ver.libraries.front().name.c_str(),
+                ver.libraries.front().path.c_str());
+    xyl::LogFormat("[test] lib[last]=%s\n", ver.libraries.back().name.c_str());
+  }
+  for (size_t i = 0; i < ver.game_template.size() && i < 10; ++i) {
+    xyl::LogFormat("[test] game[%zu]=%s\n", i, ver.game_template[i].c_str());
+  }
+  for (size_t i = 0; i < ver.jvm_template.size(); ++i) {
+    xyl::LogFormat("[test] jvm[%zu]=%s\n", i, ver.jvm_template[i].c_str());
+  }
+}
+
+// 让 CEF 子窗口铺满父窗口客户区。
+void ResizeChild() {
+  HWND child = static_cast<HWND>(xycef_child_window());
+  if (child == nullptr) {
+    return;
+  }
+  RECT rc = {};
+  GetClientRect(g_main_hwnd, &rc);
+  const int w = rc.right - rc.left;
+  const int h = rc.bottom - rc.top;
+  if (w <= 0 || h <= 0) {
+    return;
+  }
+  MoveWindow(child, 0, 0, w, h, TRUE);
+  // 必须通知 CEF，否则画面不跟随窗口尺寸
+  xycef_notify_resize();
+}
+
+LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
+  switch (msg) {
+    case WM_SIZE:
+      ResizeChild();
+      return 0;
+    case WM_ERASEBKGND:
+      return 1;
+    case WM_CLOSE:
+      Log("[msg] WM_CLOSE");
+      HostRequestClose();
+      return 0;
+    case WM_DESTROY:
+      Log("[msg] WM_DESTROY");
+      PostQuitMessage(0);
+      return 0;
+    case WM_NCDESTROY:
+      Log("[msg] WM_NCDESTROY");
+      break;
+    default:
+      break;
+  }
+  return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+}  // namespace
+
+bool HostCreateMainWindow() {
+  WNDCLASSEXW wc = {};
+  wc.cbSize = sizeof(wc);
+  wc.style = CS_HREDRAW | CS_VREDRAW;
+  wc.lpfnWndProc = WndProc;
+  wc.hInstance = g_instance;
+  wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+  wc.hbrBackground = reinterpret_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+  wc.lpszClassName = kWindowClass;
+  if (RegisterClassExW(&wc) == 0 &&
+      GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+    Log("[x] RegisterClassEx failed");
+    return false;
+  }
+
+  g_main_hwnd = CreateWindowExW(kWindowExStyle, kWindowClass, kWindowTitle,
+                                kWindowStyle, CW_USEDEFAULT, CW_USEDEFAULT,
+                                kDefaultWidth, kDefaultHeight, nullptr, nullptr,
+                                g_instance, nullptr);
+  if (g_main_hwnd == nullptr) {
+    Log("[x] CreateWindowEx failed");
+    return false;
+  }
+
+  // WS_POPUP 窗口会忽略 CW_USEDEFAULT，必须手动居中到工作区，
+  // 否则新窗口总是出现在屏幕左上角。
+  {
+    RECT work = {};
+    if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) {
+      RECT wr = {};
+      GetWindowRect(g_main_hwnd, &wr);
+      const int win_w = wr.right - wr.left;
+      const int win_h = wr.bottom - wr.top;
+      const int pos_x = work.left + ((work.right - work.left) - win_w) / 2;
+      const int pos_y = work.top + ((work.bottom - work.top) - win_h) / 2;
+      SetWindowPos(g_main_hwnd, nullptr, pos_x, pos_y, 0, 0,
+                   SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+  }
+  RECT wr = {};
+  GetWindowRect(g_main_hwnd, &wr);
+  {
+    char buf[256];
+    std::snprintf(buf, sizeof(buf), "[dbg] main window rect=%ldx%ld", (long)(wr.right-wr.left), (long)(wr.bottom-wr.top));
+    Log(buf);
+  }
+  ShowWindow(g_main_hwnd, SW_SHOW);
+  UpdateWindow(g_main_hwnd);
+
+  // CEF 的浏览器创建与生命周期都在 XY.CEF.API 内完成
+  const bool created = xycef_create_main_browser(g_main_hwnd, kStartUrl);
+  if (!created) {
+    Log("[x] xycef_create_main_browser failed");
+    return false;
+  }
+  Log("[ui] CreateBrowser returned TRUE");
+  return true;
+}
+
+void HostRequestClose() {
+  xycef_close_browser();
+  if (!xycef_has_browser() && g_main_hwnd != nullptr) {
+    DestroyWindow(g_main_hwnd);
+    g_main_hwnd = nullptr;
+  }
+}
+
+void HostBeginDrag() {
+  if (g_main_hwnd == nullptr) {
+    return;
+  }
+  // 借用系统拖动循环：释放鼠标捕获后以 HTCAPTION 触发非客户区拖拽。
+  // 该调用会阻塞到用户松开鼠标，期间系统消息循环仍正常工作。
+  ReleaseCapture();
+  (void)SendMessageW(g_main_hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+}
+
+void HostMinimize() {
+  if (g_main_hwnd != nullptr) {
+    ShowWindow(g_main_hwnd, SW_MINIMIZE);
+  }
+}
+
+void HostToggleMaximize() {
+  if (g_main_hwnd == nullptr) {
+    return;
+  }
+  if (IsZoomed(g_main_hwnd) != 0) {
+    ShowWindow(g_main_hwnd, SW_RESTORE);
+  } else {
+    ShowWindow(g_main_hwnd, SW_MAXIMIZE);
+  }
+}
+
+bool HostIsMaximized() {
+  return g_main_hwnd != nullptr && IsZoomed(g_main_hwnd) != 0;
+}
+
+}  // namespace xyl
+
+// XY.Main.dll 的入口点：由 XYL.exe 的 wWinMain 调用。
+// 参数用 void* 传 HINSTANCE，避免跨 DLL 暴露 Windows 头。
+extern "C" XYMAIN_API int xylmain_run(void* hinstance_raw) {
+  HINSTANCE hInstance = static_cast<HINSTANCE>(hinstance_raw);
+
+  xyl::g_instance = hInstance;
+
+  // 日志：写入 XYLData/Config/logs/xyl.log，同时镜像到 stdout。
+  XY::Log::Init();
+
+  // 子进程（GPU / renderer / utility）在此分流。CEF 调用全部封装在 XY.CEF.API 内，
+  // 因此 exe 自身不引用任何 CEF 类型、也不必链接 libcef_dll_wrapper。
+  const int child_exit_code = xycef_execute_process(hInstance);
+  if (child_exit_code >= 0) {
+    return child_exit_code;
+  }
+
+  // Chromium 数据目录：XYLData/ChromiumData（由 API.OS 自动创建）
+  const std::string chromium_dir = XY::OS::ChromiumDataDir();
+
+  if (!xycef_initialize(hInstance, chromium_dir.c_str(), "zh-CN")) {
+    MessageBoxW(nullptr, L"CEF 初始化失败", L"XYL", MB_ICONERROR | MB_OK);
+    return 1;
+  }
+
+  xyl::Log("[boot] CefInitialize returned, entering message loop");
+
+  // 注册启动器业务命令（/xyl/launch）。窗口控制命令由 XY.CEF.API 内部处理。
+  xycef_set_local_command_handler(&xyl_launch_command, nullptr);
+
+  xyl::RunParseSelfTest();
+  xyl::RunNetSelfTest();
+  xyl::RunLaunchSelfTest();
+
+  // 必须在 CefInitialize 返回后、消息循环启动前创建窗口与浏览器，
+  // 否则异步 CreateBrowser 任务不会被 CEF 的 UI 消息泵执行。
+  if (!xyl::HostCreateMainWindow()) {
+    xyl::Log("[x] main window / browser creation failed");
+  }
+
+  // CEF 契约：multi_threaded_message_loop=false 时，主线程必须运行
+  // CefRunMessageLoop()，它同时驱动 Win32 消息与 CEF 内部 UI 任务队列。
+  // 用裸 GetMessage 循环会导致 CefPostTask 排队的任务永不执行，
+  // 表现为 CreateBrowser 返回 true 但浏览器永远不创建（OnAfterCreated 不触发）。
+  xycef_run_message_loop();
+  xyl::Log("[boot] CefRunMessageLoop returned");
+
+  xycef_shutdown();
+  return 0;
+}

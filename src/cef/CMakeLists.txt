@@ -1,0 +1,36 @@
+# XY.CEF.API.dll —— CEF 封装（唯一链接 libcef_dll_wrapper 的模块）
+add_library(XY.CEF.API SHARED
+  xy_cef.cpp
+  xyl_app.cpp
+  xyl_client.cpp
+  xyl_scheme.cpp
+  xyl_rpc.cpp
+)
+
+target_compile_features(XY.CEF.API PRIVATE cxx_std_17)
+
+set_target_properties(XY.CEF.API PROPERTIES
+  MSVC_RUNTIME_LIBRARY "MultiThreaded"
+  OUTPUT_NAME "XY.CEF.API"
+)
+
+# 沿用 CEF 官方要求的编译/链接选项（/std:c++17 /MT defines 等）
+SET_LIBRARY_TARGET_PROPERTIES(XY.CEF.API)
+target_compile_options(XY.CEF.API PRIVATE /utf-8)
+
+# CEF wrapper 静态库（仅此模块链接）
+add_subdirectory(${CEF_LIBCEF_DLL_WRAPPER_PATH} ${CMAKE_BINARY_DIR}/libcef_dll_wrapper)
+
+target_include_directories(XY.CEF.API PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/../client
+)
+
+target_link_libraries(XY.CEF.API PRIVATE
+  API.OS
+  XY.Logger
+  libcef_dll_wrapper
+  ${CEF_LIB_RELEASE}
+  ${CEF_STANDARD_LIBS}
+  winhttp.lib
+  wininet.lib
+)

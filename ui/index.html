@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>XYL</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <!-- 星空背景层（纯装饰，不接收鼠标） -->
+  <div class="stars" aria-hidden="true"></div>
+
+  <div class="app">
+
+    <!-- ===== 顶栏：logo + 主导航 + 窗口按钮 ===== -->
+    <header class="topbar" id="titlebar">
+      <div class="brand">
+        <span class="logo">XYL</span>
+      </div>
+
+      <nav class="mainnav" id="mainnav">
+        <button class="nav-item active" data-page="game">
+          <span class="ico">&#9654;</span>游戏
+        </button>
+        <button class="nav-item" data-page="download">
+          <span class="ico">&#8595;</span>下载
+        </button>
+        <button class="nav-item" data-page="server">
+          <span class="ico">&#9678;</span>服务器
+        </button>
+        <button class="nav-item" data-page="settings">
+          <span class="ico">&#9881;</span>设置
+        </button>
+        <button class="nav-item" data-page="more">
+          <span class="ico">&#8943;</span>更多
+        </button>
+      </nav>
+
+      <div class="topbar-right">
+        <div class="status" id="status" title="服务端状态">
+          <span class="dot" id="statusDot"></span>
+        </div>
+        <div class="win-btns">
+          <button class="win-btn" id="btnMin" title="最小化">&#8212;</button>
+          <button class="win-btn" id="btnMax" title="最大化">&#9723;</button>
+          <button class="win-btn close" id="btnClose" title="关闭">&#10005;</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- ===== 内容 ===== -->
+    <main class="content">
+
+      <!-- ---------- 游戏 ---------- -->
+      <section class="page active" id="page-game">
+
+        <!-- 左面板 -->
+        <aside class="side">
+          <div class="auth-switch" id="authSwitch">
+            <button class="pill" data-mode="skins">XungYuSkins</button>
+            <button class="pill active" data-mode="offline">离线</button>
+          </div>
+
+          <div class="avatar" id="avatar">?</div>
+
+          <div class="side-form" id="sideForm">
+            <input id="username" type="text" autocomplete="off" spellcheck="false"
+                   placeholder="游戏用户名" />
+            <input id="password" type="password" autocomplete="off"
+                   placeholder="密码（首次登录即注册）" />
+            <button id="loginBtn" class="primary block">登录</button>
+            <p class="hint" id="loginHint"></p>
+          </div>
+
+          <div class="side-user hidden" id="sideUser">
+            <div class="side-user-name" id="whoName">—</div>
+            <div class="side-user-uuid" id="whoUuid">—</div>
+          </div>
+
+          <div class="side-spacer"></div>
+
+          <div class="side-actions">
+            <button class="side-btn" id="btnStart" data-sub="start">
+              <span class="side-btn-title" id="startTitle">开始游戏</span>
+              <span class="side-btn-sub" id="startSub">未登录</span>
+            </button>
+            <button class="side-btn" id="btnVersions" data-sub="versions">版本选择</button>
+            <button class="side-btn" id="btnVersionSettings" data-sub="versionsettings">版本设置</button>
+          </div>
+        </aside>
+
+        <!-- 右侧 -->
+        <div class="page-body" id="gameBody">
+
+          <!-- 开始游戏 -->
+          <div class="subpage active" id="sub-start">
+            <div class="hero">
+              <div class="hero-line" id="heroVersion">选择版本后即可开始</div>
+              <div class="hero-sub" id="heroHint">登录 → 选择版本 → 开始游戏</div>
+            </div>
+            <div class="card log-card">
+              <div class="card-head"><h2>日志</h2></div>
+              <pre id="log" class="log"></pre>
+            </div>
+          </div>
+
+          <!-- 版本选择 -->
+          <div class="subpage" id="sub-versions">
+            <div class="card">
+              <div class="card-head">
+                <h2>版本选择</h2>
+                <button id="refreshBtn" class="ghost">刷新列表</button>
+              </div>
+              <div class="version-list" id="versionList"></div>
+              <p class="hint" id="versionHint"></p>
+            </div>
+          </div>
+
+          <!-- 版本设置 -->
+          <div class="subpage" id="sub-versionsettings">
+            <div class="card">
+              <h2>版本设置</h2>
+              <p class="placeholder">
+                该页面尚未实现。<br />
+                规划内容：Java 运行时选择、内存分配、JVM 参数、游戏分辨率、窗口模式等。
+              </p>
+            </div>
+          </div>
+
+        </div>
+      </section>
+
+      <!-- ---------- 其余页面（占位） ---------- -->
+      <section class="page" id="page-download">
+        <div class="card">
+          <h2>下载</h2>
+          <p class="placeholder">该页面尚未实现。<br />规划内容：版本安装、依赖中心、资源包与模组市场。</p>
+        </div>
+      </section>
+
+      <section class="page" id="page-server">
+        <div class="card">
+          <h2>服务器</h2>
+          <p class="placeholder">该页面尚未实现。<br />规划内容：服务器列表、收藏、状态检测、一键加入。</p>
+        </div>
+      </section>
+
+      <section class="page" id="page-settings">
+        <div class="card">
+          <h2>服务端</h2>
+          <label>
+            <span>服务端地址</span>
+            <input id="serverBase" type="text" spellcheck="false"
+                   placeholder="http://127.0.0.1:7010" />
+          </label>
+          <div class="row">
+            <button id="saveServerBase" class="primary">保存</button>
+            <button id="reloadServerBase" class="ghost">重载</button>
+          </div>
+          <p class="hint" id="serverBaseHint">保存后立即生效，无需重启</p>
+        </div>
+        <div class="card">
+          <h2>其他设置</h2>
+          <p class="placeholder">该页面尚未实现。<br />规划内容：下载源、语言、代理、Java 路径。</p>
+        </div>
+      </section>
+
+      <section class="page" id="page-more">
+        <div class="card">
+          <h2>更多</h2>
+          <p class="placeholder">该页面尚未实现。<br />规划内容：关于、日志导出、更新检查、反馈。</p>
+        </div>
+      </section>
+
+    </main>
+  </div>
+</body>
+</html>
