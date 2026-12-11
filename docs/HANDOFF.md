@@ -58,7 +58,9 @@ node .scratch\panel-selftest.mjs http://127.0.0.1:7010 adminpw-test
 
 1. **`server.json` 里管理员密码仍是测试值 `adminpw-test`**（在 `build-server-cs\out\server.json`），上线前必须改。
 2. 面板安全欠账未动：管理员密码明文存 `server.json`、无 TLS、管理员令牌存 `localStorage`。这就是 `security` 那项要解决的（至少把限流和自检补上）。
-3. **DSH 进程意外 quit，把 8 个并行子智能体一起带走了**（已确认原因，不是代码问题、也不是并行机制不可靠）：
+3. **DSH 进程意外 quit，把 8 个并行子智能体一起带走了**（根因已查明：有人用 DSH 访问了 `chrome://quit`——
+   这是 Chromium 的"退出浏览器"特权 URL，导航过去即退出浏览器进程，宿主进程随之被杀。
+   与项目代码无关，也不是并行机制不可靠）：
    崩溃时只有 4 个已经写完落盘（dashboard / audit / sessions / status 共 4 个 `.cs`，共 ~90KB），
    另外 4 个（logs / users / cache / security）在"准备写入"阶段进程就没了，所以没留下任何错误信息。
    两条可复用经验：
