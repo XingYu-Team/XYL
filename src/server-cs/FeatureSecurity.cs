@@ -883,13 +883,35 @@ internal static class SecurityReport
             plaintext ? "warn" : "ok",
             storageNote + "；" + users.Note));
 
-        // ⑦ 传输加密
-        list.Add(new SecurityCheck("tls", "使用 TLS 加密传输", cfg.HttpsEnabled,
-            cfg.HttpsEnabled ? "ok" : "warn",
-            cfg.HttpsEnabled
-                ? $"HTTPS 已启用（端口 {cfg.HttpsPort}，证书 {cfg.CertPath}）；HTTP 端口仍在监听，生产环境建议只保留 HTTPS 或前置反向代理"
-                : $"全部入口均为明文 HTTP（{bind}:{cfg.Port}），密码与 Bearer 令牌在链路上可被嗅探；" +
-                  "可在 server.json 配 https:{enabled:true,certPath:...}，或用 `--gen-cert` 生成自签证书，或置于 HTTPS 反向代理之后"));
+        // ⑦ 传输加密（结合启动时那次真实的 TLS 1.2 握手自检结果）
+        var probe = HttpsProbe.State;
+        var tlsOk = cfg.HttpsEnabled && probe == true;
+        var tlsSeverity = !cfg.HttpsEnabled ? "warn" : (probe == false ? "err" : "ok");
+        list.Add(new SecurityCheck("tls", "使用 TLS 加密传输", tlsOk, tlsSeverity,
+            !cfg.HttpsEnabled
+                ? $"全部入口均为明文 HTTP（{bind}:{cfg.Port}），密码与 Bearer 令牌在链路上可被嗅探；" +
+                  "可在 server.json 配 https:{enabled:true,certPath:...}，或用 --gen-cert 生成自签证书，或置于 HTTPS 反向代理之后"
+                : probe switch
+                {
+                    true => $"HTTPS 已启用（端口 {cfg.HttpsPort}），启动自检实测本机可用 {HttpsProbe.Protocol}",
+                    false => $"HTTPS 端口在监听，但本机 SChannel 无法提供 TLS 1.2（{HttpsProbe.Error}）。" +
+                             "现代浏览器已彻底移除 TLS 1.0/1.1，浏览器访问会报 ERR_SSL_VERSION_OR_CIPHER_MISMATCH；" +
+                             "请改由反向代理（nginx 等自带 OpenSSL）终结 TLS，或仅在本机使用 HTTP",
+                    _ => $"HTTPS 已启用（端口 {cfg.HttpsPort}），但启动自检未完成",
+                }));
+
+        // ⑦b 协议版本明细：专治"看起来启用了 HTTPS、浏览器其实连不上"的假安全
+        if (cfg.HttpsEnabled)
+        {
+            list.Add(new SecurityCheck("https-protocol", "HTTPS 协议版本符合现代要求",
+                probe == true, probe == false ? "err" : "warn",
+                probe == true
+                    ? $"实测协商协议 {HttpsProbe.Protocol}，现代浏览器可接受"
+                    : (cfg.AllowLegacyTls
+                        ? "已设 allowLegacyTls=true：允许降级到 TLS 1.0（不安全，浏览器多半仍拒绝）"
+                        : "仅允许 TLS 1.2") +
+                      (probe == false ? "；但本机 SChannel 不支持 TLS 1.2 服务端，浏览器无法访问" : "；自检未完成")));
+        }
 
         // ⑧ X-Forwarded-For 的信任边界
         list.Add(new SecurityCheck("trusted-proxies", "X-Forwarded-For 只在受信代理下采信",

@@ -6,10 +6,12 @@
 // Yggdrasil 与 /api/v1 共用同一套账号库与令牌表。
 using System.Diagnostics;
 using System.Net;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Unicode;
+using Microsoft.AspNetCore.Server.Kestrel.Https;
 
 namespace Xyl;
 
@@ -48,6 +50,15 @@ internal sealed class ServerConfig
     internal bool HttpsEnabled { get; private init; }
 
     internal int HttpsPort { get; private init; } = 7011;
+
+    /// <summary>
+    /// 是否允许退回到 TLS 1.0（默认 false = 只提供 TLS 1.2）。
+    /// 背景：Windows 7 的 SChannel 服务端**可能根本不支持 TLS 1.2**，此时若不强制，
+    /// 它会悄悄降到 TLS 1.0 —— 而现代浏览器（Chrome/Edge/Firefox）已彻底移除 TLS 1.0/1.1，
+    /// 结果是一个"看起来启用了 HTTPS、实际谁都连不上"的假安全状态。
+    /// 默认 fail-closed（只给 TLS 1.2），宁可握手失败也不要静默降级。
+    /// </summary>
+    internal bool AllowLegacyTls { get; private init; }
 
     internal string CertPath { get; private init; } = "";
 
@@ -128,6 +139,7 @@ internal sealed class ServerConfig
             var httpsPort = 7011;
             var certPath = "";
             var certPassword = "";
+            var allowLegacyTls = false;
             if (root.TryGetProperty("https", out var he) && he.ValueKind == JsonValueKind.Object)
             {
                 if (he.TryGetProperty("enabled", out var en) && en.ValueKind == JsonValueKind.True) httpsEnabled = true;
@@ -140,6 +152,8 @@ internal sealed class ServerConfig
                     certPath = cp.GetString() ?? "";
                 if (he.TryGetProperty("certPassword", out var cw) && cw.ValueKind == JsonValueKind.String)
                     certPassword = cw.GetString() ?? "";
+                if (he.TryGetProperty("allowLegacyTls", out var lg) && lg.ValueKind == JsonValueKind.True)
+                    allowLegacyTls = true;
             }
             if (httpsEnabled)
             {
@@ -198,6 +212,7 @@ internal sealed class ServerConfig
                 HttpsPort = httpsPort,
                 CertPath = certPath,
                 CertPassword = certPassword,
+                AllowLegacyTls = allowLegacyTls,
                 AdminTokenMinutes = ttl,
                 TrustedProxies = proxies,
                 SecurityHeaders = secHeaders,
@@ -490,9 +505,17 @@ internal static class Program
             {
                 try
                 {
-                    k.Listen(bindIp, cfg.HttpsPort, lo =>
-                        lo.UseHttps(cfg.CertPath, cfg.CertPassword));
-                    Log.Info($"HTTPS 已启用: https://{cfg.Bind}:{cfg.HttpsPort}（证书 {cfg.CertPath}）");
+                    var cert = X509CertificateLoader.LoadPkcs12FromFile(cfg.CertPath, cfg.CertPassword);
+                    var protocols = cfg.AllowLegacyTls
+                        ? System.Security.Authentication.SslProtocols.None      // 系统默认（Win7 上可能降到 TLS1.0）
+                        : System.Security.Authentication.SslProtocols.Tls12;    // fail-closed：只给 TLS 1.2
+                    k.Listen(bindIp, cfg.HttpsPort, lo => lo.UseHttps(new HttpsConnectionAdapterOptions
+                    {
+                        ServerCertificate = cert,
+                        SslProtocols = protocols,
+                    }));
+                    Log.Info($"HTTPS 已启用: https://{cfg.Bind}:{cfg.HttpsPort}（证书 {cfg.CertPath}，" +
+                             $"协议 {(cfg.AllowLegacyTls ? "系统默认（允许 TLS1.0 降级）" : "仅 TLS 1.2")}）");
                 }
                 catch (Exception ex)
                 {
@@ -505,9 +528,48 @@ internal static class Program
         // 显式写出 (ctx, next) 形参：Use 的两个重载在这里会产生歧义
         server.Use((HttpContext ctx, RequestDelegate next) => AccessMiddleware(ctx, app, next));
         server.Run(ctx => Dispatch(ctx, app));
-        await server.RunAsync();
+        // 先启动再自检 HTTPS：Win7 的 SChannel 可能压根给不出 TLS 1.2，
+        // 必须在启动后立刻验证并大声报错，而不是等浏览器连不上再猜。
+        await server.StartAsync();
+        ProbeHttpsTls(cfg);
+        await server.WaitForShutdownAsync();
         Log.Info("已退出");
         return 0;
+    }
+
+    /// <summary>
+    /// 自检本机能否真的以 TLS 1.2 提供 HTTPS：连自己的 HTTPS 端口做一次 TLS1.2 握手。
+    /// Win7 的 SChannel 服务端可能只支持 TLS 1.0/1.1 —— 那样浏览器必然连不上，
+    /// 这里如实暴露（结果供 /admin/security 展示），不做静默降级。
+    /// </summary>
+    private static void ProbeHttpsTls(ServerConfig cfg)
+    {
+        if (!cfg.HttpsEnabled) return;
+        try
+        {
+            using var tcp = new System.Net.Sockets.TcpClient();
+            if (!tcp.ConnectAsync("127.0.0.1", cfg.HttpsPort).Wait(TimeSpan.FromSeconds(5)))
+            {
+                HttpsProbe.Note("连接本机 HTTPS 端口超时");
+                Log.Warn("HTTPS 自检：连接本机 HTTPS 端口超时");
+                return;
+            }
+            using var ssl = new System.Net.Security.SslStream(tcp.GetStream(), false,
+                (_, _, _, _) => true);
+            ssl.AuthenticateAsClient("localhost", null,
+                System.Security.Authentication.SslProtocols.Tls12, false);
+            HttpsProbe.Note(null, ssl.SslProtocol.ToString());
+            Log.Info($"HTTPS 自检通过：本机可用 {ssl.SslProtocol}（{ssl.CipherAlgorithm}/{ssl.CipherStrength} 位）");
+        }
+        catch (Exception ex)
+        {
+            var msg = ex.InnerException?.Message ?? ex.Message;
+            HttpsProbe.Note(msg);
+            Log.Error("HTTPS 自检失败：本机 SChannel 无法以 TLS 1.2 提供服务（" + msg + "）。"
+                + "现代浏览器已彻底移除 TLS 1.0/1.1，因此 https 端口在浏览器里会报 "
+                + "ERR_SSL_VERSION_OR_CIPHER_MISMATCH；请改由反向代理（nginx 等自带 OpenSSL 的方案）终结 TLS，"
+                + "或仅在本机使用 HTTP。确需兼容老客户端可临时设 https.allowLegacyTls=true（不安全，勿用于公网）。");
+        }
     }
 
     /// <summary>

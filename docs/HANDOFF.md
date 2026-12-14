@@ -71,10 +71,11 @@ API 调试台 info、定时任务运行与 `auto-users-` 前缀。脚本会自�
    `adminPasswordFile` 指向独立密码文件；实测「哈希存储 + 明文登录」返回 200，错密码仍 401。
    启动日志会打印 `管理员凭据=hash`，明文配置会 WARN。
 2. **TLS 真的能开**：新增 `--gen-cert` 用 .NET 自带 API 生成自签 PFX（不依赖 makecert/PowerShell PKI），
-   `server.json` 的 `https:{enabled,port,certPath,certPassword}` 打开后 Kestrel 双栈监听；
-   实测 `https://127.0.0.1:7011/api/v1/health` 返回 200。
-   ⚠️ 用 Node/OpenSSL 3 直连会握手失败（Win7 SChannel 套件太老），**这是环境限制不是配置错误**，
-   测 HTTPS 请用 Windows 客户端或浏览器。
+   `server.json` 的 `https:{enabled,port,certPath,certPassword,allowLegacyTls}` 打开后 Kestrel 双栈监听；
+   实测 `https://127.0.0.1:7011/api/v1/health` 返回 200，Chromium 内核（Supermium）也可正常访问。
+   ⚠️ **必须显式限定 TLS 1.2**：Win7 的 SChannel 支持 TLS 1.2，但不指定时会挑 **TLS 1.0** 协商，
+   现代浏览器已移除 1.0/1.1 → 浏览器报 `ERR_SSL_VERSION_OR_CIPHER_MISMATCH`。已默认 fail-closed 限定 1.2，
+   并在启动后做一次真实握手自检（日志 + `/admin/security` 的 `https-protocol` 项），不再静默降级。
 3. **`X-Forwarded-For` 不再可伪造**：默认**完全忽略**该头，只有 `trustedProxies` 白名单里的对端发来的才采信；
    实测伪造 `X-Forwarded-For: 9.9.9.9` 后，审计里记录的仍是 `127.0.0.1`。
 4. 顺带补上：**安全响应头**（CSP / X-Frame-Options / nosniff / Referrer-Policy / Permissions-Policy，

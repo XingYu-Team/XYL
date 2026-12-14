@@ -124,6 +124,31 @@ internal static class TrustedProxies
     }
 }
 
+/// <summary>
+/// HTTPS 自检结果（供 /admin/security 展示）。
+/// 由 Program 在启动后用一次本机 TLS 1.2 握手探测填充。
+/// </summary>
+internal static class HttpsProbe
+{
+    private static string? _error;
+    private static string _protocol = "";
+
+    internal static void Note(string? error, string protocol = "")
+    {
+        _error = error;
+        _protocol = protocol;
+    }
+
+    /// <summary>探测失败原因；null 表示成功（或尚未探测）。</summary>
+    internal static string? Error => _error;
+
+    /// <summary>探测成功时协商到的协议名（如 Tls12）。</summary>
+    internal static string Protocol => _protocol;
+
+    /// <summary>true=成功，false=失败，null=尚未探测/未启用 HTTPS。</summary>
+    internal static bool? State => _error is not null ? false : (_protocol.Length > 0 ? true : null);
+}
+
 /// <summary>自签证书生成（不依赖 makecert / PowerShell PKI，Win7 上可用）。</summary>
 internal static class CertTool
 {
