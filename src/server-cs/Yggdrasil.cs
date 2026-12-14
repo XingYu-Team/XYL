@@ -274,12 +274,25 @@ internal sealed class Yggdrasil
 
     // ------------------------------ 输出工具 ------------------------------
 
-    private static string ProfileJson(string name) => Json.Serialize(new
+    private static string ProfileJson(string name)
     {
-        id = Accounts.StripDashes(Accounts.OfflineUuid(name)),
-        name,
-        properties = Array.Empty<object>(),
-    });
+        var id = Accounts.StripDashes(Accounts.OfflineUuid(name));
+        // 有皮肤时才输出 textures 属性；没有则保持 properties 为空数组（与旧行为完全一致）
+        var textures = SkinStore.TexturesProperty(name);
+        if (textures is null)
+        {
+            return Json.Serialize(new
+            {
+                id,
+                name,
+                properties = Array.Empty<object>(),
+            });
+        }
+        // 手工拼接：textures 已是 base64（只含 A-Za-z0-9+/=），且不输出 signature 字段
+        // （本项目不对属性签名，Yggdrasil 规范允许省略 signature）。
+        return "{\"id\":\"" + id + "\",\"name\":" + Json.Serialize(name) +
+               ",\"properties\":[{\"name\":\"textures\",\"value\":\"" + textures + "\"}]}";
+    }
 
     private static string TokenPayload(string username, string accessToken, string clientToken,
         bool withAvailableProfiles, bool withUser)

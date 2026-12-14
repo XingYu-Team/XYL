@@ -330,7 +330,49 @@ openjdk version "17.0.21.1"
 一个账号恰好对应一个角色：角色名 = 用户名，角色 UUID = 离线 UUID
 （`UUID.nameUUIDFromBytes("OfflinePlayer:"+name)`），因此与离线验证系统双向兼容、不丢存档数据。
 
-**未实现**
+### 8.2 皮肤（XungYuSkins 服务端侧）
 
-材质上传（`PUT /api/user/profile/{uuid}/{textureType}`）、角色属性数字签名
-（`signaturePublickey`）—— `properties` 恒为 `[]`。
+角色 profile 在**玩家有皮肤时**返回 `properties`（值为 base64 后的 textures JSON）：
+
+```json
+{
+  "id": "5627dd98e6be3c21b8a8e92344183641",
+  "name": "Steve",
+  "properties": [
+    {"name": "textures", "value": "eyJ0aW1lc3RhbXAiOjE3OTcyNDI4OTE0MjYsInByb2ZpbGVJZCI6..."}
+  ]
+}
+```
+
+`value` 解码后：
+
+```json
+{
+  "timestamp": 1797242891426,
+  "profileId": "5627dd98e6be3c21b8a8e92344183641",
+  "profileName": "Steve",
+  "textures": {"SKIN": {"url": "http://<host>:<port>/skins/5627dd98e6be3c21b8a8e92344183641.png"}}
+}
+```
+
+- 模型为 `slim`（Alex）时额外输出 `"metadata":{"model":"slim"}`；默认 `classic` 不输出 metadata。
+- 纹理由本服务端直接提供：**`GET /skins/{uuid}.png`** → `image/png`，
+  带 `Cache-Control: public, max-age=60`；不存在返回 404。
+- **没有皮肤的玩家行为完全不变**：`properties` 仍为 `[]`（不引入回归）。
+- 本项目**不对属性签名**，所以 `properties` 不带 `signature` 字段（Yggdrasil 规范允许省略）。
+- 皮肤存放在 `<exe目录>/skins/<uuid>.png` + `<exe目录>/skins.json`（元数据）。
+  上传时校验：PNG magic、尺寸必须 `64x64` 或 `64x32`、单文件 ≤ 256KB。
+
+实测（2026-12-14）：
+
+```
+GET /skins/5627dd98e6be3c21b8a8e92344183641.png            -> 200 image/png 344 bytes
+GET /api/yggdrasil/sessionserver/session/minecraft/profile/{uuid}
+    -> properties[0].value 解出正确的 textures JSON，SKIN.url 指向本服务端
+GET .../profile/{无皮肤玩家的 uuid}                          -> properties: []
+```
+
+**仍未实现**
+
+Yggdrasil 标准的材质上传接口（`PUT /api/user/profile/{uuid}/{textureType}`）未实现；
+皮肤目前经面板 `/admin/skins` 由管理员上传，玩家自助上传尚未提供。

@@ -45,6 +45,10 @@ admin.password
 users.json.tmp
 /audit.jsonl*
 /cache/
+/backups/
+/skins/
+/skins.json
+/tasks.json
 /.minecraft/
 /XYLData/
 *.log

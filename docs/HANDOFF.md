@@ -1,7 +1,6 @@
 # 交接说明（XYL Server 面板功能）
 
-> 最后更新：2026-12-14 · 状态：**8 个功能全部交付并通过集成测试（142 项断言全绿）**
-> 目标原话：「面板加点实用功能，有多少加多少」——已交付 8 个。
+> 最后更新：2026-12-14 · 状态：**12 个功能全部交付并通过集成测试（183 项断言全绿）**
 
 ## 1. 当前状态（已实测，不是推测）
 
@@ -11,16 +10,20 @@
 | 实时日志 `logs` | `/admin/logs` | `GET /api/v1/admin/logs`、`/download` | 200，增量游标/级别过滤/下载头正确 |
 | 审计留痕 `audit` | `/admin/audit` | `GET /api/v1/admin/audit`、`/export.csv` | 200，能记录 admin 登录与变更操作 |
 | 用户管理 `users` | `/admin/users` | `/list`、`/create`、`/delete`、`/batch`、`/export.csv` | 200，建号/删号/CSV/确认机制全过 |
-| 会话令牌 `sessions` | `/admin/sessions` | `GET /api/v1/admin/sessions`、`/revoke`、`/revoke-all` | 200，只出令牌前缀，前缀吊销生效 |
-| 版本缓存 `cache` | `/admin/cache` | `GET /api/v1/admin/cache`、`/warm`、`/delete` | 200，manifest 状态/占用/危险操作保护 |
+| 会话令牌 `sessions` | `/admin/sessions` | `GET .../sessions`、`/revoke`、`/revoke-all` | 200，只出令牌前缀，前缀吊销生效 |
+| 版本缓存 `cache` | `/admin/cache` | `GET .../cache`、`/warm`、`/delete` | 200，manifest 状态/占用/危险操作保护 |
 | 公开状态页 `status` | `/status` | `GET /api/v1/status` | 200，免鉴权且不泄露 bind/密码 |
-| 安全加固 `security` | `/admin/security` | `GET`、`/limit`、`/password` | 200，限流 429+Retry-After 实测生效，自检 7 项，改密与恢复通过 |
+| 安全加固 `security` | `/admin/security` | `GET`、`/limit`、`/password` | 200，限流 429+Retry-After，自检 9 项全绿 |
+| 皮肤管理 `skins` | `/admin/skins` | `GET .../skins`、`/upload`、`/delete` | 200，上传/删除/纹理 URL/profile textures 全通 |
+| 备份恢复 `backup` | `/admin/backup` | `GET`、`/create`、`/download`、`/restore`、`/delete` | 200，路径穿越被拒，恢复走 confirm |
+| API 调试台 `apiconsole` | `/admin/apiconsole` | `GET .../apiconsole/info` | 200，服务端零转发（无 SSRF 面） |
+| 定时任务 `tasks` | `/admin/tasks` | `GET`、`/config`、`/run`、`/history` | 200，三任务可运行，自动备份用 `auto-users-` 前缀 |
 
-基础设施同批完成并被验证：`Features.cs`（反射装配 + Pre/Observe/LogTee 三钩子）、`Metrics.cs`、`Shell.cs`、
-面板 UI kit、共享原语（`Accounts` 建号删号令牌、`Meta` 缓存管理、`AdminAuth.ChangePassword`）。
-原有三页 `/auth/login`、`/user`、`/admin` 无回归。
+基础设施同批完成并被验证：`Features.cs`（反射装配 + Pre/Observe/LogTee 三钩子）、`Metrics.cs`、
+`Shell.cs`、`SkinStore.cs`（皮肤库 + Yggdrasil textures 接入）、`ServerSecurity.cs`（密码哈希/受信代理/自签证书）、
+面板 UI kit、共享原语。原有三页 `/auth/login`、`/user`、`/admin` 无回归。
 
-已装配清单可随时查：`GET /api/v1/admin/features` → `count: 8`。
+已装配清单可随时查：`GET /api/v1/admin/features` → `count: 12`。
 
 ## 2. 怎么跑起来（这一步最容易忘）
 
@@ -41,17 +44,24 @@ build-server-cs\out\xyl_server.exe
 node src\server-cs\panel_selftest.mjs http://127.0.0.1:7010 adminpw-test
 ```
 
-142 项断言，覆盖：8 个功能页 200 + ALI 头 + 非 JSON 信封、功能清单、metrics 字段、logs 增量语义与下载头、
+183 项断言，覆盖：12 个功能页 200 + ALI 头 + 非 JSON 信封、功能清单、metrics 字段、logs 增量语义与下载头、
 users 增删/CSV/重复建号/无 token 401、sessions 前缀吊销与吊销后令牌失效、audit 留痕 + CSV、
-cache 危险操作保护、公开状态页不泄露敏感字段、限流 429 + Retry-After、管理员改密与恢复、清理测试账号。
-脚本会自己把管理员密码改回原值、删掉自己建的测试账号。
+cache 危险操作保护、公开状态页不泄露敏感字段、限流 429 + Retry-After、管理员改密与恢复、
+皮肤上传→profile textures→纹理 URL→删除、备份创建/下载/路径穿越/恢复/删除、
+API 调试台 info、定时任务运行与 `auto-users-` 前缀。脚本会自己把管理员密码改回原值、删掉自己建的测试账号。
 
-**写这类测试踩过的两个坑（都已修好，别再犯）**：
+**写这类测试踩过的坑（都已修好，别再犯）**：
 
 1. **不能用「随机用户名 + 错密码」测限流**：本项目 `/api/v1/auth/login` 对不存在的用户名会
    **自动注册并返回 200**，根本不产生"失败"。必须用**已存在账号 + 错密码**才能触发 401。
 2. **不能用「`after=最大seq` 应返回空」测日志增量**：日志里含 ACCESS 记录，测试请求自身结束后也会追加一行，
    所以永远不空。正确断言是"返回行的 `seq` 全部 > `after`"（不重复旧行），而不是"零行"。
+3. **改密会吊销全部管理员令牌**：`POST /api/v1/admin/password` 成功（含"改回原密码"）后，
+   当前 token 立即失效，**必须重新登录并重新赋值 `admin`**，否则后面所有接口全 401。
+4. **测试必须可重复运行**：上次失败会留下测试账号，下一次 `create` 直接 `USER_EXISTS`。
+   脚本开头应"预清理"（先删 TEST_USER / RATE_USER，不存在也无所谓）。
+5. **文件名一致性是真实 bug 温床**：皮肤写入曾用带横线 UUID、读取用无横线 UUID → 纹理 404。
+   凡是"写一个名字、再按另一个名字读"的地方，都要在测试里完整走一遍写→读链路。
 
 ## 4. 安全项：已真正补上（2026-12-14）
 

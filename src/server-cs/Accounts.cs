@@ -384,6 +384,24 @@ internal sealed class Accounts
         }
     }
 
+    /// <summary>账号库文件路径（备份/恢复功能用；不要在外部直接写它）。</summary>
+    internal string FilePath => _path;
+
+    /// <summary>
+    /// 从磁盘重新加载账号库（恢复备份后调用）。会清空内存改动与全部用户令牌。
+    /// 注意：调用方必须自己保证磁盘上的文件是合法且已校验过的。
+    /// </summary>
+    internal void ReloadFromDisk()
+    {
+        lock (_lock)
+        {
+            _users.Clear();
+            Load();
+            _tokens.Clear();
+            Log.Warn("账号库已从磁盘重新加载，全部用户令牌已失效");
+        }
+    }
+
     // ------------------------------ 落盘 ------------------------------
 
     private void Load()

@@ -355,6 +355,18 @@ internal static class Resp
         await Text(ctx, status, "text/html; charset=utf-8", html);
     }
 
+    /// <summary>二进制响应（皮肤 PNG 等）：精确 Content-Length，可选浏览器缓存。</summary>
+    internal static async Task Bytes(HttpContext ctx, int status, string contentType, byte[] body,
+        int cacheSeconds = 0)
+    {
+        ctx.Response.StatusCode = status;
+        ctx.Response.ContentType = contentType;
+        ctx.Response.ContentLength = body.Length;
+        if (cacheSeconds > 0)
+            ctx.Response.Headers["Cache-Control"] = $"public, max-age={cacheSeconds}";
+        await ctx.Response.Body.WriteAsync(body);
+    }
+
     /// <summary>非 JSON 响应（HTML/CSS）：同样 UTF-8 无 BOM + 精确 Content-Length。</summary>
     internal static async Task Text(HttpContext ctx, int status, string contentType, string body)
     {
@@ -440,6 +452,10 @@ internal static class Program
 
         // 装配面板功能模块（反射扫描 IFeature 实现；单个功能出错只影响它自己）
         Features.Load();
+
+        // 皮肤库（XungYuSkins 服务端侧）：必须早于任何 Yggdrasil profile 请求就绪
+        SkinStore.PublicOrigin = cfg.Origin;
+        SkinStore.Configure(baseDir);
 
         // 管理台默认关闭：没配 adminPassword 就彻底不提供服务（绝不给默认弱密码）
         if (cfg.AdminEnabled)
@@ -658,6 +674,25 @@ internal static class Program
         if (method == "GET" && path == "/assets/panel.css")
         {
             await Resp.Text(ctx, 200, "text/css; charset=utf-8", Panel.Css);
+            return;
+        }
+        // 皮肤纹理：GET /skins/<uuid>.png（Yggdrasil textures 属性指向这里）
+        if (method == "GET" && path.StartsWith("/skins/", StringComparison.Ordinal) &&
+            path.EndsWith(".png", StringComparison.Ordinal))
+        {
+            var uuid = path["/skins/".Length..^".png".Length];
+            if (uuid.Length == 0 || uuid.Contains('/'))
+            {
+                await Resp.NotFound(ctx, method, path);
+                return;
+            }
+            var png = SkinStore.ReadBytesByUuid(uuid);
+            if (png is null)
+            {
+                await Resp.NotFound(ctx, method, path);
+                return;
+            }
+            await Resp.Bytes(ctx, 200, "image/png", png, cacheSeconds: 60);
             return;
         }
         if (method == "GET" && path == "/admin")

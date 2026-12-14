@@ -4,6 +4,49 @@
 // 输出：控制台 PASS/FAIL + .scratch/panel-logs/result.txt；有失败则退出码 1
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
+
+// ---- 生成一张合法的 64x64 PNG（纯 Node，不依赖外部库）----
+// 用于测皮肤上传：SkinStore 会校验 PNG magic 与 IHDR 尺寸（必须 64x64 或 64x32）。
+const CRC_TABLE = (() => {
+  const t = new Int32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    t[n] = c;
+  }
+  return t;
+})();
+function crc32(buf) {
+  let c = -1;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ -1) >>> 0;
+}
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+  const t = Buffer.from(type, 'ascii');
+  const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(Buffer.concat([t, data])));
+  return Buffer.concat([len, t, data, crc]);
+}
+function makeTestPngBase64(w = 64, h = 64) {
+  const stride = 1 + w * 3;
+  const raw = Buffer.alloc(h * stride);
+  for (let y = 0; y < h; y++) {
+    const off = y * stride;
+    raw[off] = 0;                       // filter: none
+    for (let x = 0; x < w; x++) {
+      raw[off + 1 + x * 3] = (x * 4) & 0xFF;
+      raw[off + 2 + x * 3] = (y * 4) & 0xFF;
+      raw[off + 3 + x * 3] = 128;
+    }
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8; ihdr[9] = 2; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+  const sig = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+  return Buffer.concat([sig, pngChunk('IHDR', ihdr), pngChunk('IDAT', zlib.deflateSync(raw)),
+                        pngChunk('IEND', Buffer.alloc(0))]).toString('base64');
+}
 
 const BASE = (process.argv[2] || 'http://127.0.0.1:7010').replace(/\/+$/, '');
 const ADMIN_PW = process.argv[3] || 'adminpw-test';
@@ -58,6 +101,11 @@ async function main() {
   let admin = J(r).token;
   ok('拿到管理员 token', typeof admin === 'string' && admin.length === 64, admin);
   if (!admin) { finish(); return; }
+
+  // 预清理：上一次运行若中途失败可能留下测试账号，先删掉，保证脚本可重复运行
+  for (const u of [TEST_USER, RATE_USER]) {
+    await req('POST', '/api/v1/admin/users/delete', { token: admin, body: { username: u, confirm: u } });
+  }
 
   // ---------------------------------------------------------------- 页面
   section('1. 功能页面（HTML + ALI 头 + 导航）');
@@ -292,10 +340,98 @@ async function main() {
   ok('改回原密码 200', r.status === 200, r.status + ' ' + r.text);
   r = await req('POST', '/api/v1/admin/login', { body: { password: ADMIN_PW } });
   ok('原密码恢复可用', r.status === 200, r.status);
+  // 关键：改密（含改回）会吊销全部管理员令牌，必须重新取一个，否则后续接口全 401
+  admin = J(r).token;
+  ok('改密后重新登录拿到新令牌', typeof admin === 'string' && admin.length === 64, admin);
+
+  // ---------------------------------------------------------------- 皮肤（XungYuSkins）
+  section('13. 皮肤管理');
+  const pngB64 = makeTestPngBase64();
+  r = await req('GET', '/api/v1/admin/skins', { token: admin });
+  ok('skins 200', r.status === 200, r.status + ' ' + r.text);
+  ok('skins 含 count/totalBytes/items', has(J(r), 'count') && has(J(r), 'totalBytes') && Array.isArray(J(r).items), r.text.slice(0, 200));
+  r = await req('POST', '/api/v1/admin/skins/upload', { token: admin, body: { username: TEST_USER, model: 'classic', pngBase64: pngB64 } });
+  ok('上传皮肤 200', r.status === 200, r.status + ' ' + r.text);
+  r = await req('POST', '/api/v1/admin/skins/upload', { token: admin, body: { username: TEST_USER, model: 'classic', pngBase64: 'bm90LWEtcG5n' } });
+  ok('非 PNG 被拒 400', r.status === 400, r.status + ' ' + r.text);
+  r = await req('POST', '/api/v1/admin/skins/upload', { token: admin, body: { username: 'NoSuchUserX', model: 'classic', pngBase64: pngB64 } });
+  ok('账号不存在 404', r.status === 404, r.status + ' ' + r.text);
+  {
+    const list = J(await req('GET', `/api/v1/admin/users/list?q=${TEST_USER}`, { token: admin })).items || [];
+    const rawUuid = (list[0] && list[0].uuid) || '';
+    const uuid = rawUuid.replace(/-/g, '');
+    const prof = await req('GET', `/api/yggdrasil/sessionserver/session/minecraft/profile/${uuid}`);
+    const props = (prof.json && prof.json.properties) || [];
+    ok('有皮肤后 profile 带 textures 属性', props.length > 0 && props[0].name === 'textures', JSON.stringify(props).slice(0, 200));
+    if (props.length > 0) {
+      let decoded = null;
+      try { decoded = JSON.parse(Buffer.from(props[0].value, 'base64').toString('utf8')); } catch { /* 非 base64 */ }
+      ok('textures 可解码且含 SKIN.url', !!(decoded && decoded.textures && decoded.textures.SKIN && decoded.textures.SKIN.url), JSON.stringify(decoded).slice(0, 200));
+    }
+    const png = await req('GET', `/skins/${uuid}.png`);
+    ok('纹理 URL 可访问且是 image/png', png.status === 200 && /image\/png/.test(png.headers.get('content-type') || ''), png.status + ' ' + png.headers.get('content-type'));
+  }
+  r = await req('POST', '/api/v1/admin/skins/delete', { token: admin, body: { username: TEST_USER, confirm: 'not-the-same' } });
+  ok('删皮肤 confirm 不符 400', r.status === 400 && /CONFIRM/.test(r.text), r.status + ' ' + r.text);
+  r = await req('POST', '/api/v1/admin/skins/delete', { token: admin, body: { username: TEST_USER, confirm: TEST_USER } });
+  ok('删除皮肤 200', r.status === 200, r.status + ' ' + r.text);
+
+  // ---------------------------------------------------------------- 备份与恢复
+  section('14. 备份与恢复');
+  r = await req('GET', '/api/v1/admin/backup', { token: admin });
+  ok('backup 200', r.status === 200, r.status + ' ' + r.text);
+  ok('backup 含 usersFile/userCount/backups', ['usersFile', 'userCount', 'backups'].every(k => has(J(r), k)), r.text.slice(0, 200));
+  r = await req('POST', '/api/v1/admin/backup/create', { token: admin, body: {} });
+  ok('创建备份 200', r.status === 200, r.status + ' ' + r.text);
+  const bName = J(r).name || '';
+  ok('备份文件名符合 users-yyyyMMdd-HHmmss.json', /^users-\d{8}-\d{6}\.json$/.test(bName), bName);
+  r = await req('GET', `/api/v1/admin/backup/download?name=${encodeURIComponent(bName)}`, { token: admin });
+  ok('下载备份 200 且是 JSON', r.status === 200 && /application\/json/.test(r.headers.get('content-type') || ''), r.status + ' ' + r.headers.get('content-type'));
+  r = await req('GET', '/api/v1/admin/backup/download?name=' + encodeURIComponent('../../server.json'), { token: admin });
+  ok('路径穿越被拒 400', r.status === 400, r.status + ' ' + r.text);
+  r = await req('POST', '/api/v1/admin/backup/restore', { token: admin, body: { name: bName } });
+  ok('restore 缺 confirm 400', r.status === 400 && /CONFIRM/.test(r.text), r.status + ' ' + r.text);
+  r = await req('POST', '/api/v1/admin/backup/restore', { token: admin, body: { confirm: 'RESTORE', name: bName } });
+  ok('恢复备份 200', r.status === 200, r.status + ' ' + r.text);
+  r = await req('POST', '/api/v1/admin/backup/delete', { token: admin, body: { name: bName } });
+  ok('删除备份 200', r.status === 200, r.status + ' ' + r.text);
+
+  // ---------------------------------------------------------------- API 调试台
+  section('15. API 调试台');
+  r = await req('GET', '/admin/apiconsole');
+  ok('/admin/apiconsole 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
+  r = await req('GET', '/api/v1/admin/apiconsole/info', { token: admin });
+  ok('apiconsole/info 200', r.status === 200, r.status + ' ' + r.text);
+  ok('info 含 shortcuts/features', Array.isArray(J(r).shortcuts) && Array.isArray(J(r).features), r.text.slice(0, 200));
+  ok('info 的 shortcuts 有 label/method/path', !(J(r).shortcuts || []).length || ['label', 'method', 'path'].every(k => has(J(r).shortcuts[0], k)), JSON.stringify((J(r).shortcuts || [])[0] || {}));
+  r = await req('GET', '/api/v1/admin/apiconsole/info');
+  ok('info 无 token 401', r.status === 401, r.status);
+
+  // ---------------------------------------------------------------- 定时任务
+  section('16. 定时任务');
+  r = await req('GET', '/api/v1/admin/tasks', { token: admin });
+  ok('tasks 200', r.status === 200, r.status + ' ' + r.text);
+  const tIds = ((J(r).items) || []).map(i => i.id);
+  ok('含 backup-users/prune-cache/compact-audit', ['backup-users', 'prune-cache', 'compact-audit'].every(id => tIds.includes(id)), tIds.join(','));
+  ok('任务字段齐全', !(J(r).items || []).length || ['id', 'title', 'enabled', 'intervalMinutes', 'successCount', 'failCount'].every(k => has(J(r).items[0], k)), JSON.stringify((J(r).items || [])[0] || {}));
+  r = await req('POST', '/api/v1/admin/tasks/run', { token: admin, body: { id: 'backup-users' } });
+  ok('立即运行 backup-users 成功', r.status === 200 && J(r).ok === true, r.status + ' ' + r.text);
+  {
+    const au = await req('GET', '/api/v1/admin/backup', { token: admin });
+    const names = ((J(au).backups) || []).map(b => b.name);
+    ok('自动备份用 auto-users- 前缀（与手动备份互不覆盖）', names.some(n => /^auto-users-/.test(n)), names.join(','));
+    ok('手动备份页能列出自动备份', names.some(n => /^auto-users-/.test(n)), names.join(','));
+  }
+  r = await req('POST', '/api/v1/admin/tasks/config', { token: admin, body: { id: 'no-such-task' } });
+  ok('未知任务 404', r.status === 404, r.status + ' ' + r.text);
+  r = await req('POST', '/api/v1/admin/tasks/config', { token: admin, body: { id: 'prune-cache', intervalMinutes: 1 } });
+  ok('间隔越界 400', r.status === 400, r.status + ' ' + r.text);
+  r = await req('GET', '/api/v1/admin/tasks/history?limit=10', { token: admin });
+  ok('tasks/history 200 含 items', r.status === 200 && Array.isArray(J(r).items), r.status + ' ' + r.text);
 
   // ---------------------------------------------------------------- 清理测试用户
-  section('12. 清理');
-  const adminTok = J(r).token || admin;
+  section('17. 清理');
+  const adminTok = admin;
   r = await req('POST', '/api/v1/admin/users/delete', { token: adminTok, body: { username: TEST_USER, confirm: TEST_USER } });
   ok('删除测试用户 200', r.status === 200, r.status + ' ' + r.text);
   ok('删除返回 revokedTokens', has(J(r), 'revokedTokens'), r.text.slice(0, 200));
