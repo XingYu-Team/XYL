@@ -1,31 +1,31 @@
 # 交接说明（XYL Server 面板功能）
 
-> 最后更新：2026-12-11 · 状态：**中途暂停，等下周星期一继续**
-> 目标原话：「面板加点实用功能，有多少加多少」——已交付 4 个，还剩 4 个待做。
+> 最后更新：2026-12-14 · 状态：**8 个功能全部交付并通过集成测试（142 项断言全绿）**
+> 目标原话：「面板加点实用功能，有多少加多少」——已交付 8 个。
 
 ## 1. 当前状态（已实测，不是推测）
 
-| 项 | 状态 |
-|---|---|
-| 面板功能模块机制（`Features.cs` 反射装配 + 三钩子） | ✅ 完成，编译通过，`已装配 N 个面板功能` 日志正常 |
-| 指标层 `Metrics.cs` / 外壳 `Shell.cs` / 共享原语 | ✅ 完成 |
-| 面板 UI kit（`Panel.Css` 扩展）+ 动态导航 | ✅ 完成 |
-| 原有三页 `/auth/login`、`/user`、`/admin` | ✅ 无回归（`web_panel_selftest.ps1` 全绿） |
-| 仪表盘 `dashboard` | ✅ 已交付，`/admin/dashboard` 200、`/api/v1/admin/metrics` 返回真实数据 |
-| 审计留痕 `audit` | ✅ 已交付，`/admin/audit` 200、能记录到 `POST /api/v1/admin/login` |
-| 会话令牌 `sessions` | ✅ 已交付，`/admin/sessions` 200、`/api/v1/admin/sessions` 字段齐全 |
-| 公开状态页 `status` | ✅ 已交付，`/status` 200、`/api/v1/status` 无需鉴权 |
-| 实时日志 `logs` | ❌ **未做** |
-| 用户管理 `users`（建号/删号/批量/CSV） | ❌ **未做** |
-| 版本缓存 `cache` | ❌ **未做** |
-| 安全加固 `security`（登录限流/自检/管理员改密） | ❌ **未做** |
+| 功能 | 页面 | 接口 | 验证 |
+|---|---|---|---|
+| 仪表盘 `dashboard` | `/admin/dashboard` | `GET /api/v1/admin/metrics` | 200，指标/系统信息/60 秒序列齐全 |
+| 实时日志 `logs` | `/admin/logs` | `GET /api/v1/admin/logs`、`/download` | 200，增量游标/级别过滤/下载头正确 |
+| 审计留痕 `audit` | `/admin/audit` | `GET /api/v1/admin/audit`、`/export.csv` | 200，能记录 admin 登录与变更操作 |
+| 用户管理 `users` | `/admin/users` | `/list`、`/create`、`/delete`、`/batch`、`/export.csv` | 200，建号/删号/CSV/确认机制全过 |
+| 会话令牌 `sessions` | `/admin/sessions` | `GET /api/v1/admin/sessions`、`/revoke`、`/revoke-all` | 200，只出令牌前缀，前缀吊销生效 |
+| 版本缓存 `cache` | `/admin/cache` | `GET /api/v1/admin/cache`、`/warm`、`/delete` | 200，manifest 状态/占用/危险操作保护 |
+| 公开状态页 `status` | `/status` | `GET /api/v1/status` | 200，免鉴权且不泄露 bind/密码 |
+| 安全加固 `security` | `/admin/security` | `GET`、`/limit`、`/password` | 200，限流 429+Retry-After 实测生效，自检 7 项，改密与恢复通过 |
 
-已装配清单可用 `GET /api/v1/admin/features` 随时查；当前返回 `count: 4`。
+基础设施同批完成并被验证：`Features.cs`（反射装配 + Pre/Observe/LogTee 三钩子）、`Metrics.cs`、`Shell.cs`、
+面板 UI kit、共享原语（`Accounts` 建号删号令牌、`Meta` 缓存管理、`AdminAuth.ChangePassword`）。
+原有三页 `/auth/login`、`/user`、`/admin` 无回归。
+
+已装配清单可随时查：`GET /api/v1/admin/features` → `count: 8`。
 
 ## 2. 怎么跑起来（这一步最容易忘）
 
 ```bat
-rem 构建（会 retry 3 次，规避本机偶发的 0x80131506）
+rem 构建（内部 retry 3 次，规避本机偶发的 0x80131506）
 build-server-cs.cmd
 
 rem 启动：DOTNET_ROOT 必须设，否则 apphost 报 "You must install .NET to run this application"
@@ -33,49 +33,48 @@ set DOTNET_ROOT=D:\Backup\dotnet
 build-server-cs\out\xyl_server.exe
 ```
 
-> 2026-12-11 就踩过这个坑：漏了 `DOTNET_ROOT`，exe 直接退出、日志一片空白，**不是代码问题**。
+> 2026-12-11 踩过一次：漏了 `DOTNET_ROOT`，exe 直接退出、日志一片空白，**不是代码问题**。
 
-## 3. 剩余 4 个功能的准确契约
-
-原始任务描述在团队任务板（`task-8` logs、`task-10` users、`task-12` cache、`task-14` security，均已是 pending/未认领状态）。
-完整字段级契约见上一轮派单记录，要点复述：
-
-- **logs**：`r.LogTee` 订阅环形缓冲（2000 行）；`GET /api/v1/admin/logs?after=&level=&q=&limit=` 返回 `{seq,total,dropped,lines:[{seq,ts,level,text}]}`；`/admin/logs` 自动跟随即 1 秒轮询；下载走 `Resp.Text` + `Content-Disposition`。
-- **users**：`/admin/users` 页 + `/api/v1/admin/users/list|create|delete|batch|export.csv`；删除必须要求 `confirm == 用户名`，批量删除要求 `confirm == "DELETE"`（服务端校验，不能只靠前端）。
-- **cache**：`/admin/cache` 页 + `GET /api/v1/admin/cache`、`POST .../warm`（≤10 个 id）、`POST .../delete`（单条或 `{all:true,confirm:"DELETE"}`）；**绝不删 `version_manifest.json`**。
-- **security**：`r.Pre` 钩子对 `/api/v1/auth/login`、`/api/v1/admin/login`、`/api/v1/yggdrasil/authserver/authenticate`、`/api/v1/user/password` 做失败限流（429 + `Retry-After`），失败计数用 `ctx.Response.OnCompleted` 在请求结束后更新；`/admin/security` 页含自检清单 + 管理员改密（用已就绪的 `AdminAuth.ChangePassword`）。
-
-## 4. 集成测试（已写好，还没跑全）
+## 3. 集成测试
 
 ```bat
-node .scratch\panel-selftest.mjs http://127.0.0.1:7010 adminpw-test
+node src\server-cs\panel_selftest.mjs http://127.0.0.1:7010 adminpw-test
 ```
 
-覆盖 12 组断言：8 个功能页 200+ALI、功能清单、metrics 字段、logs 增量/过滤/下载、users 增删/CSV、sessions 前缀吊销、audit 留痕+CSV、cache 危险操作保护、公开状态页不泄露敏感字段、限流 429、管理员改密与恢复、清理测试用户。
-**当前会因为 4 个功能缺失而红**——等它们补齐后再跑；脚本自己会把管理员密码改回原值、清理测试用户。
+142 项断言，覆盖：8 个功能页 200 + ALI 头 + 非 JSON 信封、功能清单、metrics 字段、logs 增量语义与下载头、
+users 增删/CSV/重复建号/无 token 401、sessions 前缀吊销与吊销后令牌失效、audit 留痕 + CSV、
+cache 危险操作保护、公开状态页不泄露敏感字段、限流 429 + Retry-After、管理员改密与恢复、清理测试账号。
+脚本会自己把管理员密码改回原值、删掉自己建的测试账号。
 
-## 5. 需要留意的坑
+**写这类测试踩过的两个坑（都已修好，别再犯）**：
 
-1. **`server.json` 里管理员密码仍是测试值 `adminpw-test`**（在 `build-server-cs\out\server.json`），上线前必须改。
-2. 面板安全欠账未动：管理员密码明文存 `server.json`、无 TLS、管理员令牌存 `localStorage`。这就是 `security` 那项要解决的（至少把限流和自检补上）。
-3. **DSH 进程意外 quit，把 8 个并行子智能体一起带走了**（根因已查明：有人用 DSH 访问了 `chrome://quit`——
-   这是 Chromium 的"退出浏览器"特权 URL，导航过去即退出浏览器进程，宿主进程随之被杀。
-   与项目代码无关，也不是并行机制不可靠）：
-   崩溃时只有 4 个已经写完落盘（dashboard / audit / sessions / status 共 4 个 `.cs`，共 ~90KB），
-   另外 4 个（logs / users / cache / security）在"准备写入"阶段进程就没了，所以没留下任何错误信息。
-   两条可复用经验：
-   - **诊断顺序**：一批任务"同时失败且都停在同一步、又没有任何报错"时，先查**宿主进程是否整体崩了**，
-     不要急着归因为"某个工具/机制不可靠"——个体的失败不会这么整齐。
-   - **写法**：子智能体应当**尽早落盘、分批提交**（写完一个文件先存，再写下一个），
-     这样即使宿主中途崩溃，已完成的成果也能保住；这次 4/8 能活下来正是因为在崩溃前已经写出去了。
-4. 已交付的 4 个功能**只做了冒烟验证**（页面 200 + 接口字段对），HTML/JS 没有逐行审查，也没在真浏览器里点过。
-5. `GET /` 是 200 + meta refresh 到面板（不是 302），ALI 头只加在 HTML 页，JSON 响应不加。
+1. **不能用「随机用户名 + 错密码」测限流**：本项目 `/api/v1/auth/login` 对不存在的用户名会
+   **自动注册并返回 200**，根本不产生"失败"。必须用**已存在账号 + 错密码**才能触发 401。
+2. **不能用「`after=最大seq` 应返回空」测日志增量**：日志里含 ACCESS 记录，测试请求自身结束后也会追加一行，
+   所以永远不空。正确断言是"返回行的 `seq` 全部 > `after`"（不重复旧行），而不是"零行"。
 
-## 6. 相关文件
+## 4. 需要留意的坑
 
-- `src/server-cs/Features.cs` — 功能注册/分发/钩子骨架
+1. **`server.json` 里管理员密码仍是测试值 `adminpw-test`**（`build-server-cs\out\server.json`），上线前必须改。
+   `security` 页的自检第 ① 项已经会把它标红。
+2. 面板安全欠账仍有：管理员密码明文存 `server.json`、无 TLS、管理员令牌存 `localStorage`、
+   限流用的 `X-Forwarded-For` 可伪造（直接暴露公网时换头可绕过）。这些在 `/admin/security` 的自检里都标了
+   `warn` / `err`，但**没有真正解决**——真要上公网必须先加 HTTPS 反向代理。
+3. **DSH 进程意外 quit 会把所有并行子智能体一起带走**（2026-12-11 发生过：有人用 DSH 访问 `chrome://quit`，
+   这是 Chromium 的"退出浏览器"特权 URL，导航过去即退出浏览器进程，宿主随之被杀）：
+   - **诊断顺序**：一批任务"同时失败、都停在同一步、又没有任何报错"时，先查宿主进程是否整体崩了，
+     不要急着归因为"某个机制不可靠"——个体的失败不会这么整齐。
+   - **写法**：子智能体应**写完一个文件立刻返回**，别攒到最后一起报；这样宿主崩溃时已完成的成果能保住。
+     2026-12-14 这一轮 4 个全部一次到位（logs/users/cache/security），就是因为加了这条约束。
+4. 8 个功能的 HTML/JS 都**没有在真浏览器里逐页点过**——验证靠的是集成测试（页面 200、带 ALI、结构正确、
+   零 `innerHTML`、令牌只出前缀）与代码审查。样式细节（布局、暗色日志区观感）未经人眼确认。
+5. `GET /` 是 200 + meta refresh 到面板（不是 302）；ALI 头只加在 HTML 页，JSON 响应不加。
+
+## 5. 相关文件
+
+- `src/server-cs/Features.cs` — 功能注册/分发/钩子骨架（新增功能不用改它）
 - `src/server-cs/Metrics.cs` — 请求指标
 - `src/server-cs/Shell.cs` — 页面外壳与格式化
-- `src/server-cs/FeatureDashboard.cs` / `FeatureAudit.cs` / `FeatureSessions.cs` / `FeatureStatus.cs` — 已交付功能
+- `src/server-cs/Feature*.cs` — 8 个功能模块，每个一个文件、互不依赖
 - `docs/PANEL.md` — 面板模块机制 + 新增功能模板
-- `.scratch/panel-selftest.mjs` — 集成测试
+- `src/server-cs/panel_selftest.mjs` — 集成测试（142 断言）
