@@ -816,17 +816,23 @@ internal static class SecurityReport
         if (cfg.AdminPassword.Length == 0)
         {
             list.Add(new SecurityCheck("default-admin-password", "管理员密码不是出厂默认值", false, "warn",
-                "server.json 未配置 adminPassword：管理台整体关闭，没有可用的管理入口"));
+                "未配置管理员凭据：管理台整体关闭，没有可用的管理入口"));
+        }
+        else if (cfg.AdminPasswordIsHashed)
+        {
+            list.Add(new SecurityCheck("default-admin-password", "管理员密码不是出厂默认值", true, "ok",
+                "密码以 PBKDF2-SHA256 哈希存储，无法反查明文；只要不是用出厂值生成的哈希即可"));
         }
         else if (string.Equals(cfg.AdminPassword, FactoryPassword, StringComparison.Ordinal))
         {
             list.Add(new SecurityCheck("default-admin-password", "管理员密码不是出厂默认值", false, "err",
-                "server.json 里的 adminPassword 仍是出厂测试值 adminpw-test，知道该值的人都能登录管理台"));
+                $"管理员密码仍是出厂测试值 {FactoryPassword}，知道该值的人都能登录管理台；" +
+                "请用 `xyl_server.exe --hash-password <新密码>` 生成哈希串替换（或改用 adminPasswordFile）"));
         }
         else
         {
             list.Add(new SecurityCheck("default-admin-password", "管理员密码不是出厂默认值", true, "ok",
-                "server.json 里的 adminPassword 已改为自定义值；运行期改密不回写文件，重启后仍以该值为准"));
+                "管理员密码已改为自定义值；运行期改密不回写文件，重启后仍以配置文件为准"));
         }
 
         // ② 管理台是否启用
@@ -834,7 +840,7 @@ internal static class SecurityReport
             cfg.AdminEnabled ? "ok" : "warn",
             cfg.AdminEnabled
                 ? $"管理台已启用，当前活跃管理员令牌 {sessions} 个"
-                : "server.json 未配置 adminPassword，/admin 与 /api/v1/admin/* 一律返回 401"));
+                : "未配置管理员凭据，/admin 与 /api/v1/admin/* 一律返回 401"));
 
         // ③ 是否绑定通配地址
         var bind = cfg.Bind;
@@ -846,28 +852,60 @@ internal static class SecurityReport
                 : $"当前只监听 {bind}:{cfg.Port}，仅本机可访问"));
 
         // ④ 限流是否启用
+        var proxies = TrustedProxies.Addresses;
         list.Add(new SecurityCheck("login-rate-limit", "登录失败限流已启用", limit.Enabled,
             limit.Enabled ? "ok" : "warn",
             limit.Enabled
-                ? $"已启用：同一 IP 在 {limit.WindowSec} 秒内失败 {limit.FailLimit} 次后拦截。分桶依据 Features.ClientIp（优先取 X-Forwarded-For），直接暴露公网时可被伪造该头绕过"
+                ? $"已启用：同一 IP 在 {limit.WindowSec} 秒内失败 {limit.FailLimit} 次后拦截。" +
+                  (proxies.Count == 0
+                      ? "分桶依据连接对端地址（不采信 X-Forwarded-For），伪造该头无法绕过"
+                      : $"分桶依据受信代理链（受信: {string.Join(", ", proxies)}）")
                 : "限流已关闭：登录接口可被无限次暴力尝试"));
 
-        // ⑤ 管理员令牌 TTL（固定 2 小时，属预期行为而非缺陷）
-        list.Add(new SecurityCheck("admin-token-ttl", "管理员令牌有效期固定 2 小时", true, "ok",
-            $"令牌 TTL 在 Admin.cs 中硬编码为 2 小时且不可配置；令牌只存内存，进程重启即失效——属预期行为。当前活跃 {sessions} 个"));
+        // ⑤ 管理员令牌 TTL（可配置，属预期行为）
+        list.Add(new SecurityCheck("admin-token-ttl", "管理员令牌有效期不过长", app.Admin.TtlMinutes <= 240,
+            app.Admin.TtlMinutes <= 240 ? "ok" : "warn",
+            $"当前 TTL = {app.Admin.TtlMinutes} 分钟（server.json 的 adminTokenMinutes，可配 5-1440）；" +
+            $"令牌只存内存，进程重启即失效。当前活跃 {sessions} 个"));
 
-        // ⑥ 凭据存储：users.json 只存 salt+hash，但 server.json 的 adminPassword 是明文
+        // ⑥ 凭据存储方式
         var users = InspectUsersFile();
-        var plaintext = cfg.AdminPassword.Length > 0;
-        list.Add(new SecurityCheck("secret-storage", "凭据不以明文保存", !plaintext && users.HashOnly,
+        var plaintext = cfg.AdminPassword.Length > 0 && !cfg.AdminPasswordIsHashed;
+        var storageNote = cfg.AdminPasswordSource switch
+        {
+            "hash" => "管理员密码以 PBKDF2-SHA256 哈希存储（推荐）",
+            "file" => "管理员密码来自 adminPasswordFile（独立文件，请限制 ACL 且不要提交进版本库）",
+            "plain" => "管理员密码以明文存在 server.json，建议用 --hash-password 生成哈希串替换",
+            _ => "未配置管理员凭据",
+        };
+        list.Add(new SecurityCheck("secret-storage", "凭据不以明文保存",
+            !plaintext && users.HashOnly,
             plaintext ? "warn" : "ok",
-            users.Note + (plaintext
-                ? "；但 server.json 里的 adminPassword 是明文，建议把该文件 ACL 收紧为仅管理员可读（或用环境变量/凭据库注入）"
-                : "；server.json 未配置 adminPassword，没有明文凭据")));
+            storageNote + "；" + users.Note));
 
         // ⑦ 传输加密
-        list.Add(new SecurityCheck("tls", "使用 TLS 加密传输", false, "warn",
-            $"全部入口均为明文 HTTP（{bind}:{cfg.Port}），密码与 Bearer 令牌在链路上可被嗅探；跨机访问请置于 HTTPS 反向代理之后，或仅限本机使用"));
+        list.Add(new SecurityCheck("tls", "使用 TLS 加密传输", cfg.HttpsEnabled,
+            cfg.HttpsEnabled ? "ok" : "warn",
+            cfg.HttpsEnabled
+                ? $"HTTPS 已启用（端口 {cfg.HttpsPort}，证书 {cfg.CertPath}）；HTTP 端口仍在监听，生产环境建议只保留 HTTPS 或前置反向代理"
+                : $"全部入口均为明文 HTTP（{bind}:{cfg.Port}），密码与 Bearer 令牌在链路上可被嗅探；" +
+                  "可在 server.json 配 https:{enabled:true,certPath:...}，或用 `--gen-cert` 生成自签证书，或置于 HTTPS 反向代理之后"));
+
+        // ⑧ X-Forwarded-For 的信任边界
+        list.Add(new SecurityCheck("trusted-proxies", "X-Forwarded-For 只在受信代理下采信",
+            !(wildcard && proxies.Count > 0 && proxies.Contains("0.0.0.0")),
+            proxies.Count == 0 ? "ok" : (wildcard ? "warn" : "ok"),
+            proxies.Count == 0
+                ? "未配置受信代理：完全忽略 X-Forwarded-For，一律取连接对端地址，攻击者伪造该头无法绕过限流"
+                : $"受信代理: {string.Join(", ", proxies)}；仅这些地址发来的 X-Forwarded-For 被采信" +
+                  (wildcard ? "。当前绑定通配地址，请确认该列表没有把不可信网段算进去" : "")));
+
+        // ⑨ 安全响应头
+        list.Add(new SecurityCheck("security-headers", "已附加安全响应头",
+            cfg.SecurityHeaders, cfg.SecurityHeaders ? "ok" : "warn",
+            cfg.SecurityHeaders
+                ? "已发送 CSP / X-Frame-Options / X-Content-Type-Options / Referrer-Policy；HTTPS 下另加 HSTS"
+                : "securityHeaders 已被关闭：页面缺少 CSP 与防点击劫持头"));
 
         return list.ToArray();
     }

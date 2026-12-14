@@ -256,17 +256,22 @@ internal static class Features
         return false;
     }
 
-    /// <summary>客户端 IP：优先 X-Forwarded-For 首个地址，其次连接对端。</summary>
+    /// <summary>
+    /// 客户端 IP：只有当连接对端在受信反向代理白名单里时才采信 X-Forwarded-For，
+    /// 否则一律用连接对端地址 —— 防止攻击者直接伪造该头绕过限流。
+    /// 白名单由 server.json 的 trustedProxies 配置，默认为空（一个都不信）。
+    /// </summary>
     internal static string ClientIp(HttpContext ctx)
     {
+        var remote = ctx.Connection.RemoteIpAddress?.ToString() ?? "-";
         var fwd = ctx.Request.Headers["X-Forwarded-For"].ToString();
-        if (fwd.Length > 0)
+        if (fwd.Length > 0 && TrustedProxies.IsTrusted(remote))
         {
             var comma = fwd.IndexOf(',');
             var first = (comma < 0 ? fwd : fwd[..comma]).Trim();
             if (first.Length > 0) return first;
         }
-        return ctx.Connection.RemoteIpAddress?.ToString() ?? "-";
+        return remote;
     }
 
     /// <summary>导航 HTML 片段（供 Shell 使用）。</summary>

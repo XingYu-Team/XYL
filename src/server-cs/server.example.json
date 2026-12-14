@@ -1,0 +1,17 @@
+{
+  "bind": "127.0.0.1",
+  "port": 7010,
+
+  "adminPasswordFile": "admin.password",
+
+  "https": {
+    "enabled": false,
+    "port": 7011,
+    "certPath": "cert.pfx",
+    "certPassword": ""
+  },
+
+  "trustedProxies": [],
+  "adminTokenMinutes": 120,
+  "securityHeaders": true
+}

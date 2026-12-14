@@ -30,10 +30,37 @@ internal sealed class ServerConfig
     internal string Bind { get; private init; } = "127.0.0.1";
     internal int Port { get; private init; } = 7010;
 
-    /// <summary>管理台密码；空串表示未配置 = 管理台关闭（不提供任何默认弱密码）。</summary>
+    /// <summary>
+    /// 管理台密码凭据。可能是 PBKDF2 哈希（推荐，前缀 pbkdf2-sha256$），
+    /// 也可能是历史遗留的明文（兼容但会在启动时 WARN）。
+    /// 空串表示未配置 = 管理台关闭（不提供任何默认弱密码）。
+    /// </summary>
     internal string AdminPassword { get; private init; } = "";
 
+    /// <summary>密码从哪里来：none / plain / hash / file，仅用于日志与自检展示。</summary>
+    internal string AdminPasswordSource { get; private init; } = "none";
+
+    internal bool AdminPasswordIsHashed => PasswordVault.LooksHashed(AdminPassword);
+
     internal bool AdminEnabled => AdminPassword.Length > 0;
+
+    /// <summary>是否监听 HTTPS（需要 certPath 指向可用的 PFX）。</summary>
+    internal bool HttpsEnabled { get; private init; }
+
+    internal int HttpsPort { get; private init; } = 7011;
+
+    internal string CertPath { get; private init; } = "";
+
+    internal string CertPassword { get; private init; } = "";
+
+    /// <summary>管理员令牌有效期（分钟）。</summary>
+    internal int AdminTokenMinutes { get; private init; } = 120;
+
+    /// <summary>受信反向代理（只有它们的 X-Forwarded-For 被采信）。默认为空 = 一个都不信。</summary>
+    internal IReadOnlyList<string> TrustedProxies { get; private init; } = Array.Empty<string>();
+
+    /// <summary>是否附加安全响应头（CSP / nosniff / frame-options 等）。</summary>
+    internal bool SecurityHeaders { get; private init; } = true;
 
     /// <summary>下游重写用的主机名：绑定通配地址时回落到 127.0.0.1。</summary>
     internal string RewriteHost =>
@@ -48,6 +75,7 @@ internal sealed class ServerConfig
             Log.Info("未找到 server.json，使用默认配置 127.0.0.1:7010");
             return new ServerConfig();
         }
+        var dir = Path.GetDirectoryName(path) ?? ".";
         try
         {
             using var doc = JsonDocument.Parse(File.ReadAllText(path));
@@ -60,15 +88,127 @@ internal sealed class ServerConfig
             }
             var bind = root.TryGetProperty("bind", out var be) && be.ValueKind == JsonValueKind.String
                 ? be.GetString() : null;
-            var admin = root.TryGetProperty("adminPassword", out var ae) && ae.ValueKind == JsonValueKind.String
-                ? ae.GetString() : null;
+
+            // 密码三种来源：adminPassword（明文或哈希串）、adminPasswordFile（内容为密码/哈希）
+            var admin = "";
+            var source = "none";
+            if (root.TryGetProperty("adminPassword", out var ae) && ae.ValueKind == JsonValueKind.String)
+            {
+                admin = (ae.GetString() ?? "").Trim();
+                if (admin.Length > 0) source = PasswordVault.LooksHashed(admin) ? "hash" : "plain";
+            }
+            if (root.TryGetProperty("adminPasswordFile", out var af) && af.ValueKind == JsonValueKind.String)
+            {
+                var fileSpec = af.GetString() ?? "";
+                if (fileSpec.Length > 0)
+                {
+                    var full = Path.IsPathRooted(fileSpec) ? fileSpec : Path.Combine(dir, fileSpec);
+                    try
+                    {
+                        var fromFile = File.ReadAllText(full).Trim();
+                        if (fromFile.Length > 0)
+                        {
+                            admin = fromFile;
+                            source = PasswordVault.LooksHashed(fromFile) ? "hash" : "file";
+                        }
+                        else
+                        {
+                            Log.Warn($"adminPasswordFile 内容为空: {full}");
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warn($"读取 adminPasswordFile 失败（{ex.Message}），管理台将不可用");
+                    }
+                }
+            }
+
+            // HTTPS
+            var httpsEnabled = false;
+            var httpsPort = 7011;
+            var certPath = "";
+            var certPassword = "";
+            if (root.TryGetProperty("https", out var he) && he.ValueKind == JsonValueKind.Object)
+            {
+                if (he.TryGetProperty("enabled", out var en) && en.ValueKind == JsonValueKind.True) httpsEnabled = true;
+                if (he.TryGetProperty("port", out var hp) && hp.ValueKind == JsonValueKind.Number)
+                {
+                    var v = hp.GetInt32();
+                    if (v is >= 1 and <= 65535 && v != port) httpsPort = v; else Log.Warn("https.port 非法或与 port 冲突，回退 7011");
+                }
+                if (he.TryGetProperty("certPath", out var cp) && cp.ValueKind == JsonValueKind.String)
+                    certPath = cp.GetString() ?? "";
+                if (he.TryGetProperty("certPassword", out var cw) && cw.ValueKind == JsonValueKind.String)
+                    certPassword = cw.GetString() ?? "";
+            }
+            if (httpsEnabled)
+            {
+                if (certPath.Length == 0)
+                {
+                    Log.Warn("https.enabled=true 但未配置 https.certPath，HTTPS 监听已跳过（可用 --gen-cert 生成自签证书）");
+                    httpsEnabled = false;
+                }
+                else
+                {
+                    var full = Path.IsPathRooted(certPath) ? certPath : Path.Combine(dir, certPath);
+                    if (!File.Exists(full))
+                    {
+                        Log.Warn($"HTTPS 证书不存在: {full}，HTTPS 监听已跳过");
+                        httpsEnabled = false;
+                    }
+                    certPath = full;
+                }
+            }
+
+            // 受信代理
+            var proxies = new List<string>();
+            if (root.TryGetProperty("trustedProxies", out var tp) && tp.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var e in tp.EnumerateArray())
+                {
+                    if (e.ValueKind == JsonValueKind.String)
+                    {
+                        var s = (e.GetString() ?? "").Trim();
+                        if (s.Length > 0) proxies.Add(s);
+                    }
+                }
+            }
+
+            // 管理员令牌 TTL
+            var ttl = 120;
+            if (root.TryGetProperty("adminTokenMinutes", out var tm) && tm.ValueKind == JsonValueKind.Number)
+            {
+                var v = tm.GetInt32();
+                if (v is >= 5 and <= 1440) ttl = v; else Log.Warn("adminTokenMinutes 越界（5-1440），回退 120");
+            }
+
+            // 安全响应头
+            var secHeaders = true;
+            if (root.TryGetProperty("securityHeaders", out var sh) &&
+                (sh.ValueKind == JsonValueKind.True || sh.ValueKind == JsonValueKind.False))
+                secHeaders = sh.ValueKind == JsonValueKind.True;
+
             var cfg = new ServerConfig
             {
                 Port = port,
                 Bind = string.IsNullOrEmpty(bind) ? "127.0.0.1" : bind!,
-                AdminPassword = admin ?? "",
+                AdminPassword = admin,
+                AdminPasswordSource = source,
+                HttpsEnabled = httpsEnabled,
+                HttpsPort = httpsPort,
+                CertPath = certPath,
+                CertPassword = certPassword,
+                AdminTokenMinutes = ttl,
+                TrustedProxies = proxies,
+                SecurityHeaders = secHeaders,
             };
-            Log.Info($"已加载 server.json: bind={cfg.Bind} port={cfg.Port}");
+            Log.Info($"已加载 server.json: bind={cfg.Bind} port={cfg.Port}" +
+                     (cfg.HttpsEnabled ? $" https={cfg.HttpsPort}" : "") +
+                     $" 管理员凭据={cfg.AdminPasswordSource}");
+            if (source == "plain")
+                Log.Warn("管理员密码以**明文**存在 server.json；建议改用 --hash-password 生成哈希串，或把密码放进 adminPasswordFile 并限制文件权限");
+            if (source == "file")
+                Log.Warn("管理员密码来自独立文件 adminPasswordFile（建议限制该文件权限，且不要提交进版本库）");
             return cfg;
         }
         catch (Exception ex)
@@ -277,14 +417,22 @@ internal static class Program
         // "The system cannot write to the specified device."），一旦触发就把正常输出搞坏。
         // 重定向到文件时 .NET 默认也写 UTF-8 字节，同样无需补偿。
         var baseDir = AppContext.BaseDirectory;
+
+        // 命令行子命令（不启动服务）：安全相关的离线工具
+        if (TryRunCli(args, baseDir, out var cliExit)) return cliExit;
+
         Log.Info($"运行目录: {baseDir}");
         var cfg = ServerConfig.Load(Path.Combine(baseDir, "server.json"));
+
+        // 受信代理必须在任何请求进来之前配置好（ClientIp 会读它）
+        TrustedProxies.Configure(cfg.TrustedProxies);
+
         var app = new AppCtx
         {
             Accounts = new Accounts(Path.Combine(baseDir, "users.json")),
             Meta = new Meta(Path.Combine(baseDir, "cache"), cfg.Origin),
             Ygg = new Yggdrasil(),
-            Admin = new AdminAuth(cfg.AdminPassword),
+            Admin = new AdminAuth(cfg.AdminPassword, cfg.AdminTokenMinutes),
             Config = cfg,
             StartedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
         };
@@ -296,14 +444,16 @@ internal static class Program
         // 管理台默认关闭：没配 adminPassword 就彻底不提供服务（绝不给默认弱密码）
         if (cfg.AdminEnabled)
         {
-            Log.Info("管理台已启用: /admin（管理员令牌有效期 2 小时）");
+            Log.Info($"管理台已启用: /admin（管理员令牌有效期 {cfg.AdminTokenMinutes} 分钟，" +
+                     $"密码存储={cfg.AdminPasswordSource}）");
         }
         else
         {
-            Log.Warn("未配置 adminPassword，管理台已禁用（/admin 页面与 /api/v1/admin/* 均不可用）");
+            Log.Warn("未配置管理员凭据，管理台已禁用（/admin 页面与 /api/v1/admin/* 均不可用）");
         }
 
-        Log.Info($"xyl_server 就绪，监听 {cfg.Bind}:{cfg.Port}，重写基址 {cfg.Origin}");
+        Log.Info($"xyl_server 就绪，监听 {cfg.Bind}:{cfg.Port}" +
+                 (cfg.HttpsEnabled ? $" 与 https:{cfg.HttpsPort}" : "") + $"，重写基址 {cfg.Origin}");
         Log.Info("Yggdrasil 端点前缀: /api/yggdrasil/");
 
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
@@ -318,7 +468,21 @@ internal static class Program
         builder.WebHost.ConfigureKestrel(k =>
         {
             k.AddServerHeader = false;
-            k.Listen(IPAddress.Parse(cfg.Bind), cfg.Port);
+            var bindIp = IPAddress.Parse(cfg.Bind);
+            k.Listen(bindIp, cfg.Port);
+            if (cfg.HttpsEnabled)
+            {
+                try
+                {
+                    k.Listen(bindIp, cfg.HttpsPort, lo =>
+                        lo.UseHttps(cfg.CertPath, cfg.CertPassword));
+                    Log.Info($"HTTPS 已启用: https://{cfg.Bind}:{cfg.HttpsPort}（证书 {cfg.CertPath}）");
+                }
+                catch (Exception ex)
+                {
+                    Log.Error($"HTTPS 监听配置失败，仅保留 HTTP: {ex.Message}");
+                }
+            }
         });
 
         var server = builder.Build();
@@ -328,6 +492,79 @@ internal static class Program
         await server.RunAsync();
         Log.Info("已退出");
         return 0;
+    }
+
+    /// <summary>
+    /// 离线安全工具（不启动服务）：
+    ///   --hash-password &lt;password&gt;        生成可写进 server.json 的 PBKDF2 哈希串
+    ///   --gen-cert &lt;pfx路径&gt; [密码] [SAN...]  生成自签 TLS 证书
+    ///   --help                             用法
+    /// 返回 false 表示"没有匹配的子命令"，继续正常启动服务。
+    /// </summary>
+    private static bool TryRunCli(string[] args, string baseDir, out int exitCode)
+    {
+        exitCode = 0;
+        if (args.Length == 0) return false;
+        var cmd = args[0];
+
+        if (cmd is "--help" or "-h" or "/?")
+        {
+            Console.WriteLine("""
+                xyl_server —— XYL 服务端
+
+                启动（默认）:
+                  xyl_server.exe
+
+                离线安全工具:
+                  xyl_server.exe --hash-password <密码>
+                      生成 PBKDF2-SHA256 哈希串，填进 server.json 的 adminPassword
+                      （也可以用 adminPasswordFile 指向一个只含密码的文件）
+
+                  xyl_server.exe --gen-cert <pfx路径> [密码] [SAN...]
+                      生成自签 TLS 证书（默认 SAN: localhost,127.0.0.1）
+                      例: xyl_server.exe --gen-cert cert.pfx pfx-pass localhost 127.0.0.1 192.168.1.10
+
+                配置项（server.json）:
+                  bind / port / adminPassword / adminPasswordFile /
+                  https:{enabled,port,certPath,certPassword} /
+                  trustedProxies:[...] / adminTokenMinutes / securityHeaders
+                """);
+            return true;
+        }
+
+        if (cmd == "--hash-password")
+        {
+            if (args.Length < 2)
+            {
+                Console.WriteLine("用法: xyl_server.exe --hash-password <密码>");
+                exitCode = 2;
+                return true;
+            }
+            Console.WriteLine(PasswordVault.Hash(args[1]));
+            Console.WriteLine("# 把上面这行填进 server.json 的 adminPassword 字段（该串以 pbkdf2-sha256$ 开头）");
+            return true;
+        }
+
+        if (cmd == "--gen-cert")
+        {
+            if (args.Length < 2)
+            {
+                Console.WriteLine("用法: xyl_server.exe --gen-cert <pfx路径> [密码] [SAN...]");
+                exitCode = 2;
+                return true;
+            }
+            var pfx = Path.IsPathRooted(args[1]) ? args[1] : Path.Combine(baseDir, args[1]);
+            var pw = args.Length >= 3 ? args[2] : "";
+            var sans = args.Length >= 4
+                ? args[3..]
+                : new[] { "localhost", "127.0.0.1" };
+            var okCert = CertTool.Generate(pfx, pw, sans, out var msg);
+            Console.WriteLine(msg);
+            exitCode = okCert ? 0 : 1;
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -344,6 +581,20 @@ internal static class Program
             h["Access-Control-Allow-Headers"] = "Content-Type, Authorization";
             h["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS";
             h["Connection"] = "close";
+            // 安全响应头（可通过 server.json 的 securityHeaders:false 关闭）。
+            // CSP 允许 'unsafe-inline'：面板页面用的是内嵌 <script>/<style>，没有外部资源。
+            if (app.Config.SecurityHeaders)
+            {
+                h["X-Content-Type-Options"] = "nosniff";
+                h["X-Frame-Options"] = "DENY";
+                h["Referrer-Policy"] = "no-referrer";
+                h["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()";
+                h["Content-Security-Policy"] =
+                    "default-src 'self'; script-src 'self' 'unsafe-inline'; " +
+                    "style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
+                    "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+                if (ctx.Request.IsHttps) h["Strict-Transport-Security"] = "max-age=31536000";
+            }
             return Task.CompletedTask;
         });
         try

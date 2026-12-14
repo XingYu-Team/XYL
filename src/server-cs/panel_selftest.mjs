@@ -32,6 +32,7 @@ async function req(method, p, opt = {}) {
   const headers = {};
   if (opt.token) headers['Authorization'] = 'Bearer ' + opt.token;
   if (opt.body !== undefined) headers['Content-Type'] = 'application/json';
+  if (opt.headers) Object.assign(headers, opt.headers);
   const r = await fetch(BASE + p, {
     method,
     headers,
@@ -222,8 +223,33 @@ async function main() {
   d = J(r);
   ok('security 含 limit/checks', has(d, 'limit') && Array.isArray(d.checks), r.text.slice(0, 200));
   ok('security 检查项字段齐全', !d.checks.length || ['id', 'title', 'ok', 'severity', 'detail'].every(k => has(d.checks[0], k)), JSON.stringify(d.checks[0] || {}));
-  ok('security 自检项数量 >= 5', (d.checks || []).length >= 5, (d.checks || []).length);
-  ok('自检发现"默认管理员密码"问题', (d.checks || []).some(c => /admin/i.test(c.id) && c.ok === false), JSON.stringify((d.checks || []).map(c => [c.id, c.ok])));
+  ok('security 自检项数量 >= 9', (d.checks || []).length >= 9, (d.checks || []).length);
+  ok('自检含新增项 secret-storage/tls/trusted-proxies/security-headers',
+    ['secret-storage', 'tls', 'trusted-proxies', 'security-headers'].every(id => (d.checks || []).some(c => c.id === id)),
+    (d.checks || []).map(c => c.id).join(','));
+  ok('自检 9 项全部 ok（哈希密码 + HTTPS + 不信任 XFF + 安全响应头）',
+    (d.checks || []).length > 0 && (d.checks || []).every(c => c.ok),
+    (d.checks || []).filter(c => !c.ok).map(c => c.id + '=' + c.severity).join(','));
+
+  // 安全响应头（CSP / nosniff / 防点击劫持 等）
+  {
+    const pg = await req('GET', '/admin');
+    for (const h of ['x-content-type-options', 'x-frame-options', 'referrer-policy',
+                     'content-security-policy', 'permissions-policy']) {
+      ok(`/admin 带安全响应头 ${h}`, !!pg.headers.get(h), pg.headers.get(h));
+    }
+  }
+
+  // X-Forwarded-For 默认不被采信：伪造该头后，审计里记录的仍是连接对端地址
+  {
+    await req('POST', '/api/v1/admin/kick', {
+      token: admin, body: { username: 'Ghost-Xff-1' }, headers: { 'X-Forwarded-For': '9.9.9.9' },
+    });
+    const au = await req('GET', '/api/v1/admin/audit?limit=30', { token: admin });
+    const hit = ((J(au).items) || []).find(i => /kick/.test(i.path));
+    ok('伪造 X-Forwarded-For 不被采信（审计记为连接对端）',
+      !!hit && hit.ip === '127.0.0.1', hit ? hit.ip : '(未找到 kick 记录)');
+  }
 
   // 限流：只统计"已存在账号 + 错密码"造成的失败。
   // （本项目 /api/v1/auth/login 对不存在的用户名会自动注册并返回 200，

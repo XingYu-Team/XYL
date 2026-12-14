@@ -38,6 +38,10 @@ obj/
 # ---- 运行期数据：含密码哈希与管理员明文密码，绝不入库 ----
 users.json
 server.json
+admin.password
+*.pfx
+*.pem
+*.key
 users.json.tmp
 /audit.jsonl*
 /cache/

@@ -9,13 +9,22 @@ namespace Xyl;
 
 internal sealed class AdminAuth
 {
-    private const int TtlSeconds = 2 * 60 * 60;
+    /// <summary>默认有效期（分钟）。可由 server.json 的 adminTokenMinutes 覆盖。</summary>
+    private const int DefaultTtlMinutes = 120;
 
+    private readonly int _ttlSeconds;
     private string _password;
     private readonly object _lock = new();
     private readonly Dictionary<string, long> _tokens = new(StringComparer.Ordinal);
 
-    internal AdminAuth(string? password) => _password = password ?? "";
+    internal AdminAuth(string? password, int ttlMinutes = DefaultTtlMinutes)
+    {
+        _password = password ?? "";
+        _ttlSeconds = Math.Clamp(ttlMinutes, 5, 1440) * 60;
+    }
+
+    /// <summary>当前令牌有效期（分钟），供自检页展示。</summary>
+    internal int TtlMinutes => _ttlSeconds / 60;
 
     /// <summary>是否配置了管理员密码。未配置 = 管理台整体关闭。</summary>
     internal bool Enabled => _password.Length > 0;
@@ -23,7 +32,8 @@ internal sealed class AdminAuth
     internal bool VerifyPassword(string password)
     {
         if (!Enabled || password.Length == 0) return false;
-        return FixedTimeEquals(password, _password);
+        // 交给 PasswordVault：支持 PBKDF2 哈希（推荐）与历史明文两种存储形式
+        return PasswordVault.Verify(password, _password);
     }
 
     /// <summary>签发管理员令牌；未启用返回 null。</summary>
@@ -35,7 +45,7 @@ internal sealed class AdminAuth
         lock (_lock)
         {
             PurgeLocked(now);
-            _tokens[token] = now + TtlSeconds;
+            _tokens[token] = now + _ttlSeconds;
         }
         return token;
     }
@@ -105,7 +115,6 @@ internal sealed class AdminAuth
         }
     }
 
-    private static bool FixedTimeEquals(string a, string b) =>
-        a.Length == b.Length &&
-        CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(a), Encoding.ASCII.GetBytes(b));
+    // 注：密码比较已统一交给 PasswordVault.Verify（支持 PBKDF2 哈希与明文兼容路径），
+    // 此处不再自行实现定时安全比较，避免两处语义漂移。
 }

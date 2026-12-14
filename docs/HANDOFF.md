@@ -53,24 +53,40 @@ cache 危险操作保护、公开状态页不泄露敏感字段、限流 429 + R
 2. **不能用「`after=最大seq` 应返回空」测日志增量**：日志里含 ACCESS 记录，测试请求自身结束后也会追加一行，
    所以永远不空。正确断言是"返回行的 `seq` 全部 > `after`"（不重复旧行），而不是"零行"。
 
-## 4. 需要留意的坑
+## 4. 安全项：已真正补上（2026-12-14）
 
-1. **`server.json` 里管理员密码仍是测试值 `adminpw-test`**（`build-server-cs\out\server.json`），上线前必须改。
-   `security` 页的自检第 ① 项已经会把它标红。
-2. 面板安全欠账仍有：管理员密码明文存 `server.json`、无 TLS、管理员令牌存 `localStorage`、
-   限流用的 `X-Forwarded-For` 可伪造（直接暴露公网时换头可绕过）。这些在 `/admin/security` 的自检里都标了
-   `warn` / `err`，但**没有真正解决**——真要上公网必须先加 HTTPS 反向代理。
-3. **DSH 进程意外 quit 会把所有并行子智能体一起带走**（2026-12-11 发生过：有人用 DSH 访问 `chrome://quit`，
+详见 [SECURITY.md](SECURITY.md)。以下三条原先的欠账**已实现并实测**：
+
+1. **管理员密码不再明文**：新增 `--hash-password` 生成 PBKDF2-SHA256 哈希（120k 轮），也支持
+   `adminPasswordFile` 指向独立密码文件；实测「哈希存储 + 明文登录」返回 200，错密码仍 401。
+   启动日志会打印 `管理员凭据=hash`，明文配置会 WARN。
+2. **TLS 真的能开**：新增 `--gen-cert` 用 .NET 自带 API 生成自签 PFX（不依赖 makecert/PowerShell PKI），
+   `server.json` 的 `https:{enabled,port,certPath,certPassword}` 打开后 Kestrel 双栈监听；
+   实测 `https://127.0.0.1:7011/api/v1/health` 返回 200。
+   ⚠️ 用 Node/OpenSSL 3 直连会握手失败（Win7 SChannel 套件太老），**这是环境限制不是配置错误**，
+   测 HTTPS 请用 Windows 客户端或浏览器。
+3. **`X-Forwarded-For` 不再可伪造**：默认**完全忽略**该头，只有 `trustedProxies` 白名单里的对端发来的才采信；
+   实测伪造 `X-Forwarded-For: 9.9.9.9` 后，审计里记录的仍是 `127.0.0.1`。
+4. 顺带补上：**安全响应头**（CSP / X-Frame-Options / nosniff / Referrer-Policy / Permissions-Policy，
+   HTTPS 下加 HSTS）、**管理员令牌 TTL 可配**（`adminTokenMinutes`，默认 120）。
+5. `/admin/security` 自检扩到 **9 项**，当前配置下全绿。
+
+**仍然存在的残余风险**（自检里标 warn，代码未消除，详见 SECURITY.md 第 4 节）：
+管理员令牌存 `localStorage`、运行期改密不回写配置文件、限流状态只在内存、审计文件可被篡改、
+面板无 CSRF token（管理接口走 Bearer 故不受影响）。
+
+## 5. 其他需要留意的坑
+1. **DSH 进程意外 quit 会把所有并行子智能体一起带走**（2026-12-11 发生过：有人用 DSH 访问 `chrome://quit`，
    这是 Chromium 的"退出浏览器"特权 URL，导航过去即退出浏览器进程，宿主随之被杀）：
    - **诊断顺序**：一批任务"同时失败、都停在同一步、又没有任何报错"时，先查宿主进程是否整体崩了，
      不要急着归因为"某个机制不可靠"——个体的失败不会这么整齐。
    - **写法**：子智能体应**写完一个文件立刻返回**，别攒到最后一起报；这样宿主崩溃时已完成的成果能保住。
      2026-12-14 这一轮 4 个全部一次到位（logs/users/cache/security），就是因为加了这条约束。
-4. 8 个功能的 HTML/JS 都**没有在真浏览器里逐页点过**——验证靠的是集成测试（页面 200、带 ALI、结构正确、
+2. 8 个功能的 HTML/JS 都**没有在真浏览器里逐页点过**——验证靠的是集成测试（页面 200、带 ALI、结构正确、
    零 `innerHTML`、令牌只出前缀）与代码审查。样式细节（布局、暗色日志区观感）未经人眼确认。
-5. `GET /` 是 200 + meta refresh 到面板（不是 302）；ALI 头只加在 HTML 页，JSON 响应不加。
+3. `GET /` 是 200 + meta refresh 到面板（不是 302）；ALI 头只加在 HTML 页，JSON 响应不加。
 
-## 5. 相关文件
+## 6. 相关文件
 
 - `src/server-cs/Features.cs` — 功能注册/分发/钩子骨架（新增功能不用改它）
 - `src/server-cs/Metrics.cs` — 请求指标
