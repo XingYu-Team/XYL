@@ -4,7 +4,7 @@
 
 ## 1. 当前状态（已实测，不是推测）
 
-**36 个面板功能**，全部通过集成测试（400 项断言）。清单以运行时为准：`GET /api/v1/admin/features`。
+**37 个面板功能**，全部通过集成测试（411 项断言）。清单以运行时为准：`GET /api/v1/admin/features`。
 
 | 功能 id | 名称 |
 |---|---|
@@ -16,6 +16,7 @@
 | `bans` | 封禁管理 |
 | `bansx` | 封禁检索 |
 | `cache` | 版本缓存 |
+| `certlife` | 证书 |
 | `configview` | 生效配置 |
 | `dashboard` | 仪表盘 |
 | `deploy` | 部署助手 |
@@ -45,12 +46,10 @@
 | `userskin` | 皮肤自助上传 |
 | `ygtest` | Yggdrasil 自检 |
 
-**基础设施**：`Features.cs`（反射装配 + Pre/Observe/LogTee 三钩子）、`Metrics.cs`、`Shell.cs`、
-`SkinStore.cs`（皮肤库 + Yggdrasil textures）、`ServerSecurity.cs`（密码哈希/受信代理/自签证书）、
-面板 UI kit、共享原语（`Accounts`/`Meta`/`AdminAuth`/`BanStore`）。
+**基础设施**：`Features.cs`（反射装配 + Pre/Observe/LogTee 三钩子）、`Metrics.cs`、`Shell.cs`、`SkinStore.cs`、`ServerSecurity.cs`、面板 UI kit、共享原语。
 
-**客户端**（C++/CEF，cmake 编译通过）：Java 候选链探测 + 版本预检、游戏退出码监控、RPC 阻塞 HTTP 移出
-UI 线程、最大化图标同步、**版本设置**（内存/JVM 参数/分辨率）、单实例互斥、assets 体积与 sha1 校验、日志轮转。
+**客户端**（C++/CEF，cmake 编译通过，累计 21 项改进）：Java 候选链与版本预检、退出码监控、RPC 异步化、版本设置（内存/JVM/分辨率）、单实例互斥、assets 体积+sha1 校验、日志轮转、WinINet 超时、跨线程 CEF 收口、启动互斥、serverBase 转义。
+
 ## 2. 怎么跑起来（这一步最容易忘）
 
 ```bat
@@ -70,7 +69,7 @@ build-server-cs\out\xyl_server.exe
 node src\server-cs\panel_selftest.mjs http://127.0.0.1:7010 adminpw-test
 ```
 
-400 项断言，覆盖：主要功能页 200 + ALI 头 + 非 JSON 信封、功能清单、metrics 字段、logs 增量语义与下载头、
+411 项断言，覆盖：主要功能页 200 + ALI 头 + 非 JSON 信封、功能清单、metrics 字段、logs 增量语义与下载头、
 users 增删/CSV/重复建号/无 token 401、sessions 前缀吊销与吊销后令牌失效、audit 留痕 + CSV、
 cache 危险操作保护、公开状态页不泄露敏感字段、限流 429 + Retry-After、管理员改密与恢复、
 皮肤上传→profile textures→纹理 URL→删除、备份创建/下载/路径穿越/恢复/删除、

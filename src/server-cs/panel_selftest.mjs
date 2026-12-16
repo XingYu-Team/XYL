@@ -974,6 +974,30 @@ async function main() {
   r = await req('GET', '/api/v1/admin/pwcheck');
   ok('pwcheck 无 token 401', r.status === 401, r.status);
 
+  // ---------------------------------------------------------------- 证书
+  section('41d. 证书生命周期');
+  r = await req('GET', '/admin/cert');
+  ok('/admin/cert 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
+  r = await req('GET', '/api/v1/admin/cert', { token: admin });
+  ok('cert 200', r.status === 200, r.status + ' ' + r.text.slice(0, 160));
+  {
+    const c = J(r);
+    ok('cert 含 subject/notAfter/daysLeft/level',
+      ['subject', 'notAfter', 'daysLeft', 'level'].every(k => has(c, k)), r.text.slice(0, 160));
+    ok('level 取值合法', ['ok', 'warn', 'err'].includes(c.level), c.level);
+    ok('daysLeft 是数字且证书可用', typeof c.daysLeft === 'number' && c.daysLeft > 0, c.daysLeft);
+    ok('cert 带握手自检结果', has(c, 'probe') && has(c.probe, 'state'), JSON.stringify(c.probe || {}));
+    // 绝不能泄露口令或密钥材料（hasPrivateKey 只是布尔标记，允许）
+    ok('cert 响应不含口令/私钥材料',
+      !/pfx-pass|"password"|BEGIN (RSA )?PRIVATE KEY/.test(r.text), '疑似泄露');
+  }
+  r = await req('POST', '/api/v1/admin/cert/mint', { token: admin, body: { confirm: 'no', commonName: 'localhost', years: 2 } });
+  ok('cert/mint confirm 不符 400', r.status === 400 && /CONFIRM/.test(r.text), r.status + ' ' + r.text.slice(0, 120));
+  r = await req('POST', '/api/v1/admin/cert/mint', { token: admin, body: { confirm: 'MINT', commonName: 'in valid', years: 2 } });
+  ok('cert/mint 非法 commonName 400', r.status === 400, r.status + ' ' + r.text.slice(0, 120));
+  r = await req('GET', '/api/v1/admin/cert');
+  ok('cert 无 token 401', r.status === 401, r.status);
+
   // ---------------------------------------------------------------- 清理测试用户
   section('42. 清理');
   const adminTok = admin;
