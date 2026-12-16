@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "../core/xy_core.h"
 #include "../logger/xy_logger.h"
 #include "xyl_common.h"
 #include "xyl_launch.h"
@@ -516,6 +517,456 @@ std::string BuildJavaCandidatesJson() {
            "\",\"candidates\":[" + items + "]}}";
 }
 
+// ---------------------------- 版本设置（client.json） ----------------------------
+//
+// 磁盘位置：<exe目录>\XYLData\Config\client.json
+//   - 目录由 API.OS 的 XY::OS::ConfigDir() 决定（内部已递归创建），
+//     本文件只负责拼最后一段文件名，不手拼目录；
+//   - 与 xyl_launch.cpp 的 LoadBootSettings 是**同一份文件的两端**：
+//     这里负责读写与校验，那边只读 memoryMb / jvmArgs / width+height 做注入。
+//     改字段名要两边一起改。
+// 写入策略：先写 client.json.tmp，再 MoveFileEx 原子替换。这样即使进程在写盘
+// 中间被杀，磁盘上要么是旧的完整版本、要么是新的完整版本，不会留下半截 JSON
+// 把玩家的设置永久弄坏。
+// 页面契约（另一个 agent 实现 UI，字段名与顺序必须严格一致）：
+//   {"javaExe":"C:\\...\\javaw.exe","javaAuto":true,"memoryMb":2048,
+//    "jvmArgs":["-XX:+UseG1GC"],"width":854,"height":480,"versionId":""}
+
+const char kClientConfigName[] = "client.json";
+
+const int kMemoryMinMb = 512;
+const int kMemoryMaxMb = 16384;
+const int kMemoryStepMb = 256;
+const int kWidthMinPx = 640;
+const int kWidthMaxPx = 3840;
+const int kHeightMinPx = 480;
+const int kHeightMaxPx = 2160;
+const std::size_t kJvmArgsLimit = 20;
+const std::size_t kJvmArgMaxLen = 200;
+
+// 版本设置的内存模型。字段名与磁盘 JSON / 页面契约一一对应：
+//   javaExe -> java_exe、javaAuto -> java_auto、memoryMb -> memory_mb、
+//   jvmArgs -> jvm_args、width / height、versionId -> version_id
+struct ClientSettings {
+  std::string java_exe;
+  bool java_auto = true;
+  int memory_mb = 2048;
+  std::vector<std::string> jvm_args;
+  int width = 854;
+  int height = 480;
+  std::string version_id;
+};
+
+bool IsSpaceChar(char c) {
+  return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+std::string TrimText(const std::string& in) {
+  std::size_t begin = 0;
+  std::size_t end = in.size();
+  while (begin < end && IsSpaceChar(in[begin])) {
+    ++begin;
+  }
+  while (end > begin && IsSpaceChar(in[end - 1])) {
+    --end;
+  }
+  return in.substr(begin, end - begin);
+}
+
+// 控制字符（NUL / TAB / LF / CR / DEL 等）：既能破坏命令行参数，也能破坏 JSON，
+// 一律拒收。UTF-8 多字节的中文高位字节 >= 0x80，不受影响。
+bool HasControlChar(const std::string& s) {
+  for (char c : s) {
+    const unsigned char u = static_cast<unsigned char>(c);
+    if (u < 0x20 || u == 0x7F) {
+      return true;
+    }
+  }
+  return false;
+}
+
+int ClampInt(long long value, int lo, int hi) {
+  if (value < static_cast<long long>(lo)) {
+    return lo;
+  }
+  if (value > static_cast<long long>(hi)) {
+    return hi;
+  }
+  return static_cast<int>(value);
+}
+
+// memoryMb：先夹到 [512,16384]，再按 256 就近取整。
+// 上下界本身是 256 的整数倍，所以夹取后仍然是"取整"后的值。
+int NormalizeMemoryMb(long long value) {
+  long long mb = value;
+  if (mb < kMemoryMinMb) {
+    mb = kMemoryMinMb;
+  }
+  if (mb > kMemoryMaxMb) {
+    mb = kMemoryMaxMb;
+  }
+  mb = ((mb + kMemoryStepMb / 2) / kMemoryStepMb) * kMemoryStepMb;
+  return ClampInt(mb, kMemoryMinMb, kMemoryMaxMb);
+}
+
+std::string ClientConfigPath() {
+  const std::string dir = XY::OS::ConfigDir();
+  if (dir.empty()) {
+    return std::string();
+  }
+  return xyl::JoinPath(dir, kClientConfigName);
+}
+
+// xyjson_ 的 C 接口没有"取布尔值"的导出，这里对**扁平**对象做一次原文扫描。
+// 只有 "key" 后面紧跟 ':' 再紧跟 true/false 才算命中，避免误吞嵌套对象里的同名键。
+enum class BoolField { kAbsent, kTrue, kFalse, kInvalid };
+
+BoolField FindBoolField(const std::string& text, const std::string& key) {
+  const std::string marker = "\"" + key + "\"";
+  std::size_t pos = 0;
+  while ((pos = text.find(marker, pos)) != std::string::npos) {
+    std::size_t i = pos + marker.size();
+    while (i < text.size() && IsSpaceChar(text[i])) {
+      ++i;
+    }
+    if (i < text.size() && text[i] == ':') {
+      ++i;
+      while (i < text.size() && IsSpaceChar(text[i])) {
+        ++i;
+      }
+      if (i + 4 <= text.size() && text.compare(i, 4, "true") == 0) {
+        return BoolField::kTrue;
+      }
+      if (i + 5 <= text.size() && text.compare(i, 5, "false") == 0) {
+        return BoolField::kFalse;
+      }
+      return BoolField::kInvalid;
+    }
+    pos += marker.size();
+  }
+  return BoolField::kAbsent;
+}
+
+// 取字符串字段：found 表示"键存在且类型是字符串"，两者都不满足时 found=false。
+std::string GetStringField(void* object, const char* key, bool& found) {
+  found = false;
+  if (object == nullptr || key == nullptr) {
+    return std::string();
+  }
+  void* node = xyjson_find(object, key);
+  if (node == nullptr || xyjson_type(node) != 3) {
+    return std::string();
+  }
+  std::vector<char> buf(8192, '\0');
+  std::size_t len = 0;
+  if (!xyjson_get_string(object, key, buf.data(), buf.size(), &len)) {
+    return std::string();
+  }
+  found = true;
+  return std::string(buf.data(), len);
+}
+
+// 读 client.json。返回 false 表示文件缺失或已损坏，调用方直接使用默认值即可；
+// corrupt 用于区分"没有文件"（正常）与"文件坏了"（要留一行日志）。
+bool LoadClientSettings(ClientSettings& out, bool* corrupt = nullptr) {
+  out = ClientSettings();
+  if (corrupt != nullptr) {
+    *corrupt = false;
+  }
+  const std::string path = ClientConfigPath();
+  if (path.empty()) {
+    return false;
+  }
+  std::vector<char> raw;
+  if (!XY::OS::ReadFileBytes(path, raw) || raw.empty()) {
+    return false;
+  }
+  const std::string text(raw.begin(), raw.end());
+
+  char parse_err[256] = {};
+  void* root = xyjson_parse(text.c_str(), parse_err, sizeof(parse_err));
+  if (root == nullptr) {
+    if (corrupt != nullptr) {
+      *corrupt = true;
+    }
+    XY::Log::Write(XY::Log::kWarn, "settings",
+                   ("client.json 解析失败，按默认设置处理: " +
+                    std::string(parse_err))
+                       .c_str(),
+                   false);
+    return false;
+  }
+  if (xyjson_type(root) != 5) {
+    xyjson_free(root);
+    if (corrupt != nullptr) {
+      *corrupt = true;
+    }
+    return false;
+  }
+
+  bool found = false;
+  out.java_exe = TrimText(GetStringField(root, "javaExe", found));
+  out.version_id = TrimText(GetStringField(root, "versionId", found));
+
+  if (FindBoolField(text, "javaAuto") == BoolField::kFalse) {
+    out.java_auto = false;
+  }
+
+  int ok = 0;
+  const long long memory = xyjson_get_int(root, "memoryMb", &ok);
+  if (ok != 0) {
+    out.memory_mb = NormalizeMemoryMb(memory);
+  }
+  const long long width = xyjson_get_int(root, "width", &ok);
+  if (ok != 0) {
+    out.width = ClampInt(width, kWidthMinPx, kWidthMaxPx);
+  }
+  const long long height = xyjson_get_int(root, "height", &ok);
+  if (ok != 0) {
+    out.height = ClampInt(height, kHeightMinPx, kHeightMaxPx);
+  }
+
+  void* args = xyjson_find(root, "jvmArgs");
+  if (args != nullptr && xyjson_type(args) == 4) {
+    const int count = xyjson_size(args);
+    for (int i = 0; i < count && out.jvm_args.size() < kJvmArgsLimit; ++i) {
+      void* item = xyjson_at(args, i);
+      if (item == nullptr || xyjson_type(item) != 3) {
+        continue;
+      }
+      std::vector<char> buf(4096, '\0');
+      std::size_t len = 0;
+      if (!xyjson_string_value(item, buf.data(), buf.size(), &len)) {
+        continue;
+      }
+      const std::string arg = TrimText(std::string(buf.data(), len));
+      if (arg.empty() || arg.size() > kJvmArgMaxLen || HasControlChar(arg)) {
+        continue;
+      }
+      out.jvm_args.push_back(arg);
+    }
+  }
+
+  xyjson_free(root);
+  return true;
+}
+
+// 序列化为 settings 的 data 段（也是 client.json 文件内容本身）。
+// 字段名与顺序严格按页面契约；字符串一律过 JsonEscape（关键：\ -> \\）。
+std::string BuildClientSettingsData(const ClientSettings& s) {
+  std::string args;
+  for (std::size_t i = 0; i < s.jvm_args.size(); ++i) {
+    if (i > 0) {
+      args += ',';
+    }
+    args += "\"" + JsonEscape(s.jvm_args[i]) + "\"";
+  }
+  std::string out = "{\"javaExe\":\"" + JsonEscape(s.java_exe) + "\",";
+  out += "\"javaAuto\":";
+  out += s.java_auto ? "true" : "false";
+  out += ",\"memoryMb\":" + std::to_string(s.memory_mb);
+  out += ",\"jvmArgs\":[" + args + "]";
+  out += ",\"width\":" + std::to_string(s.width);
+  out += ",\"height\":" + std::to_string(s.height);
+  out += ",\"versionId\":\"" + JsonEscape(s.version_id) + "\"}";
+  return out;
+}
+
+// 原子落盘：写 .tmp 成功后整文件替换；失败时删掉 .tmp，旧文件保持原状。
+bool SaveClientSettings(const ClientSettings& s) {
+  const std::string path = ClientConfigPath();
+  if (path.empty()) {
+    return false;
+  }
+  const std::string text = BuildClientSettingsData(s) + "\r\n";
+  const std::string tmp = path + ".tmp";
+  if (!XY::OS::WriteFileText(tmp, text)) {
+    return false;
+  }
+  const std::wstring wtmp = xyl::Utf8ToWide(tmp);
+  const std::wstring wdst = xyl::Utf8ToWide(path);
+  if (!wtmp.empty() && !wdst.empty() &&
+      MoveFileExW(wtmp.c_str(), wdst.c_str(),
+                  MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    return true;
+  }
+  DeleteFileW(wtmp.c_str());
+  return false;
+}
+
+void RespondSettingsOk(XyCefRespondFn respond, void* ctx,
+                       const ClientSettings& s) {
+  const std::string json =
+      "{\"ok\":true,\"data\":" + BuildClientSettingsData(s) + "}";
+  respond(ctx, 1, json.c_str());
+}
+
+// 失败响应。注意 respond 的第二个参数用 1（通道成功）：
+// 页面侧 rpc() 只把 onSuccess 的正文 JSON.parse 成信封再读 ok 字段，
+// 传 0 会把这段 JSON 变成一句 Error 字符串，契约里的 error.code 就丢了。
+void RespondSettingsError(XyCefRespondFn respond, void* ctx, const char* code,
+                          const std::string& message) {
+  const std::string json = "{\"ok\":false,\"error\":{\"code\":\"" +
+                           JsonEscape(code) + "\",\"message\":\"" +
+                           JsonEscape(message) + "\"}}";
+  respond(ctx, 1, json.c_str());
+  XY::Log::Write(XY::Log::kWarn, "settings",
+                 ("设置请求被拒绝: " + std::string(code) + " " + message)
+                     .c_str(),
+                 false);
+}
+
+// 把请求体合并进当前设置（字段全部可选，缺省即保持原值）。
+// 返回 false 表示应当回 400，原因写在 message 里。
+bool ApplySettingsPatch(const std::string& req, ClientSettings& s,
+                        std::string& message) {
+  message.clear();
+  if (TrimText(req).empty()) {
+    // 空 body：什么都不改，直接回当前设置（避免误清空）
+    return true;
+  }
+
+  char parse_err[256] = {};
+  void* root = xyjson_parse(req.c_str(), parse_err, sizeof(parse_err));
+  if (root == nullptr) {
+    message = "请求体不是合法 JSON: " + std::string(parse_err);
+    return false;
+  }
+  if (xyjson_type(root) != 5) {
+    xyjson_free(root);
+    message = "请求体必须是 JSON 对象";
+    return false;
+  }
+
+  auto fail = [&root, &message](const std::string& why) {
+    message = why;
+    xyjson_free(root);
+    return false;
+  };
+
+  // ---- 字符串字段 ----
+  if (xyjson_has(root, "javaExe") &&
+      xyjson_type(xyjson_find(root, "javaExe")) != 3) {
+    return fail("javaExe 必须是字符串");
+  }
+  if (xyjson_has(root, "versionId") &&
+      xyjson_type(xyjson_find(root, "versionId")) != 3) {
+    return fail("versionId 必须是字符串");
+  }
+  bool found = false;
+  const std::string java_exe = TrimText(GetStringField(root, "javaExe", found));
+  if (found) {
+    if (HasControlChar(java_exe)) {
+      return fail("javaExe 含换行或其他控制字符");
+    }
+    s.java_exe = java_exe;
+  }
+  const std::string version_id =
+      TrimText(GetStringField(root, "versionId", found));
+  if (found) {
+    if (HasControlChar(version_id)) {
+      return fail("versionId 含换行或其他控制字符");
+    }
+    s.version_id = version_id;
+  }
+
+  // ---- javaAuto（布尔，走原文扫描）----
+  const BoolField auto_field = FindBoolField(req, "javaAuto");
+  if (auto_field == BoolField::kInvalid) {
+    return fail("javaAuto 必须是布尔值");
+  }
+  if (auto_field == BoolField::kTrue) {
+    s.java_auto = true;
+  } else if (auto_field == BoolField::kFalse) {
+    s.java_auto = false;
+  }
+
+  // ---- 整数字段：1=命中、0=不存在、-1=类型不对 ----
+  auto read_int = [&root](const char* key, long long& value) -> int {
+    if (!xyjson_has(root, key)) {
+      return 0;
+    }
+    if (xyjson_type(xyjson_find(root, key)) != 2) {
+      return -1;
+    }
+    int ok = 0;
+    value = xyjson_get_int(root, key, &ok);
+    return ok != 0 ? 1 : -1;
+  };
+
+  long long value = 0;
+  int state = read_int("memoryMb", value);
+  if (state < 0) {
+    return fail("memoryMb 必须是整数");
+  }
+  if (state > 0) {
+    s.memory_mb = NormalizeMemoryMb(value);
+  }
+  state = read_int("width", value);
+  if (state < 0) {
+    return fail("width 必须是整数");
+  }
+  if (state > 0) {
+    s.width = ClampInt(value, kWidthMinPx, kWidthMaxPx);
+  }
+  state = read_int("height", value);
+  if (state < 0) {
+    return fail("height 必须是整数");
+  }
+  if (state > 0) {
+    s.height = ClampInt(value, kHeightMinPx, kHeightMaxPx);
+  }
+
+  // ---- jvmArgs：全量替换（不是追加），逐项 trim / 去空 / 限长 / 拒控制字符 ----
+  if (xyjson_has(root, "jvmArgs")) {
+    void* arr = xyjson_find(root, "jvmArgs");
+    if (arr == nullptr || xyjson_type(arr) != 4) {
+      return fail("jvmArgs 必须是字符串数组");
+    }
+    std::vector<std::string> args;
+    const int count = xyjson_size(arr);
+    for (int i = 0; i < count; ++i) {
+      void* item = xyjson_at(arr, i);
+      if (item == nullptr || xyjson_type(item) != 3) {
+        return fail("jvmArgs 的每一项都必须是字符串");
+      }
+      std::vector<char> buf(4096, '\0');
+      std::size_t len = 0;
+      if (!xyjson_string_value(item, buf.data(), buf.size(), &len)) {
+        return fail("jvmArgs 的某一项过长");
+      }
+      const std::string arg = TrimText(std::string(buf.data(), len));
+      if (arg.empty()) {
+        continue;  // 空项直接丢弃，不算错误
+      }
+      if (HasControlChar(arg)) {
+        return fail("jvmArgs 的某一项含换行或其他控制字符");
+      }
+      if (arg.size() > kJvmArgMaxLen) {
+        return fail("jvmArgs 的单项长度不能超过 200 字符");
+      }
+      args.push_back(arg);
+    }
+    if (args.size() > kJvmArgsLimit) {
+      return fail("jvmArgs 最多 20 条");
+    }
+    s.jvm_args = args;
+  }
+
+  // ---- 合并后的最终校验：固定 java 时必须真实存在，否则启动一定失败 ----
+  if (!s.java_auto) {
+    if (s.java_exe.empty()) {
+      return fail("javaAuto=false 时必须提供 javaExe");
+    }
+    if (!XY::OS::FileExists(s.java_exe)) {
+      return fail("javaExe 指向的文件不存在: " + s.java_exe);
+    }
+  }
+
+  xyjson_free(root);
+  return true;
+}
+
 void RunLaunchWorker(std::string version_id, std::string username,
                      std::string uuid, std::string access_token) {
   xyl::LogSink sink = [](const std::string& line) {
@@ -544,9 +995,21 @@ void RunLaunchWorker(std::string version_id, std::string username,
   opt.username = username;
   opt.uuid = uuid;
   opt.access_token = access_token;
-  // 走新的候选链：JAVA_HOME -> 自带 runtime/jre/jdk -> ProgramFiles -> PATH
+  // java 选择：版本设置里固定了就用它，否则走自动候选链
+  // （JAVA_HOME -> 自带 runtime/jre/jdk -> ProgramFiles -> PATH）。
+  ClientSettings launch_settings;
+  LoadClientSettings(launch_settings);  // 失败即默认值（javaAuto=true）
   std::string java_source;
-  opt.java_exe = ResolveJavaExe(&java_source);
+  if (!launch_settings.java_auto && !launch_settings.java_exe.empty() &&
+      XY::OS::FileExists(launch_settings.java_exe)) {
+    opt.java_exe = launch_settings.java_exe;
+    java_source = "版本设置";
+  } else {
+    if (!launch_settings.java_auto) {
+      sink("[!] 版本设置里的 javaExe 已失效，回退到自动探测");
+    }
+    opt.java_exe = ResolveJavaExe(&java_source);
+  }
   opt.game_dir = xyl::JoinPath(xyl::JoinPath(xyl::GameRoot(), "instances"), ver.id);
   std::string base = ServerBase();
   if (base.empty() || base.back() != '/') {
@@ -615,6 +1078,64 @@ extern "C" int xyl_launch_command(const char* path, const char* body,
     const std::string json =
         "{\"ok\":true,\"data\":{\"serverBase\":\"" + saved + "\"}}";
     respond(respond_ctx, 1, json.c_str());
+    return 1;
+  }
+
+  // ---- 版本设置（client.json）：页面读写 + 启动注入的数据源 ----
+  if (p == "/xyl/settings/get") {
+    ClientSettings settings;
+    bool corrupt = false;
+    const bool loaded = LoadClientSettings(settings, &corrupt);
+    if (!loaded) {
+      // 文件缺失（首次运行，正常）或损坏：都用默认值，页面照常渲染。
+      XY::Log::Write(XY::Log::kDebug, "settings",
+                     corrupt ? "client.json 已损坏，返回默认设置"
+                             : "client.json 不存在，返回默认设置",
+                     false);
+    }
+    // 自动模式下把探测到的 java 路径回填给页面展示（**不落盘**），
+    // 否则页面上的"Java 路径"是一格空白，用户没法判断当前用的是哪个 JDK。
+    if (settings.java_auto && settings.java_exe.empty()) {
+      std::string source;
+      const std::string found = ResolveJavaExe(&source);
+      if (!found.empty()) {
+        settings.java_exe = found;
+      }
+    }
+    RespondSettingsOk(respond, respond_ctx, settings);
+    return 1;
+  }
+
+  if (p == "/xyl/settings/set") {
+    // 以磁盘上的现有设置为基准做增量合并（字段全部可选）
+    ClientSettings settings;
+    LoadClientSettings(settings);
+    std::string message;
+    const std::string req = (body != nullptr) ? body : "";
+    if (!ApplySettingsPatch(req, settings, message)) {
+      RespondSettingsError(respond, respond_ctx, "BAD_REQUEST", message);
+      return 1;
+    }
+    if (!SaveClientSettings(settings)) {
+      RespondSettingsError(respond, respond_ctx, "SAVE_FAILED",
+                           "写入 client.json 失败");
+      return 1;
+    }
+    // 回读落盘结果再回给页面：确保页面看到的就是下次启动真正会用的值
+    // （例如 3000 会被夹到 3072、width 会被夹到 640 等）。
+    ClientSettings saved;
+    if (!LoadClientSettings(saved)) {
+      saved = settings;
+    }
+    XY::Log::Write(XY::Log::kInfo, "settings",
+                   ("已保存版本设置: memoryMb=" + std::to_string(saved.memory_mb) +
+                    " jvmArgs=" + std::to_string(saved.jvm_args.size()) + " 条 " +
+                    std::to_string(saved.width) + "x" +
+                    std::to_string(saved.height) +
+                    (saved.java_auto ? " java=auto" : " java=manual"))
+                       .c_str(),
+                   false);
+    RespondSettingsOk(respond, respond_ctx, saved);
     return 1;
   }
 

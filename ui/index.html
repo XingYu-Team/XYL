@@ -119,13 +119,77 @@
 
           <!-- 版本设置 -->
           <div class="subpage" id="sub-versionsettings">
+
             <div class="card">
-              <h2>版本设置</h2>
-              <p class="placeholder">
-                该页面尚未实现。<br />
-                规划内容：Java 运行时选择、内存分配、JVM 参数、游戏分辨率、窗口模式等。
-              </p>
+              <div class="card-head">
+                <h2>版本设置</h2>
+                <button id="vsReload" class="ghost">重新读取</button>
+              </div>
+              <p class="hint" id="vsStatus"></p>
             </div>
+
+            <!-- 内存 -->
+            <div class="card">
+              <h2>内存</h2>
+              <div class="vs-row">
+                <input id="vsMemory" class="vs-range" type="range"
+                       min="512" max="16384" step="256" value="2048"
+                       aria-label="内存分配" />
+                <span class="vs-value" id="vsMemoryVal">2048 MB</span>
+              </div>
+              <p class="hint">模组多就往 4GB 以上给</p>
+            </div>
+
+            <!-- Java -->
+            <div class="card">
+              <h2>Java 运行时</h2>
+              <label>
+                <span>Java 路径</span>
+                <input id="vsJavaExe" type="text" readonly spellcheck="false"
+                       placeholder="（未探测到，可点下方自动探测）" />
+              </label>
+              <div class="vs-actions">
+                <button id="vsJavaProbe" class="ghost">自动探测</button>
+                <button id="vsJavaAuto" class="ghost">恢复自动</button>
+              </div>
+              <label class="hidden" id="vsJavaPickWrap">
+                <span>探测到的可用 Java</span>
+                <select id="vsJavaPick"></select>
+              </label>
+              <p class="hint" id="vsJavaHint"></p>
+            </div>
+
+            <!-- JVM 参数 -->
+            <div class="card">
+              <h2>JVM 参数</h2>
+              <textarea id="vsJvmArgs" class="vs-textarea" spellcheck="false"
+                        rows="6" placeholder="-XX:+UseG1GC&#10;-XX:+AlwaysPreTouch"></textarea>
+              <p class="hint">一行一条，保存时忽略空行</p>
+            </div>
+
+            <!-- 分辨率 -->
+            <div class="card">
+              <h2>分辨率</h2>
+              <div class="vs-res">
+                <label>
+                  <span>宽（640-3840）</span>
+                  <input id="vsResW" type="number" min="640" max="3840" step="1" value="854" />
+                </label>
+                <label>
+                  <span>高（480-2160）</span>
+                  <input id="vsResH" type="number" min="480" max="2160" step="1" value="480" />
+                </label>
+              </div>
+            </div>
+
+            <!-- 操作 -->
+            <div class="card">
+              <div class="vs-actions">
+                <button id="vsSave" class="primary">保存</button>
+              </div>
+              <p class="hint" id="vsHint"></p>
+            </div>
+
           </div>
 
         </div>

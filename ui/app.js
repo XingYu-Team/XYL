@@ -34,6 +34,25 @@
     log: $('log'),
   };
 
+  // 版本设置页（#sub-versionsettings）专用元素，id 统一 vs 前缀，避免撞既有 id
+  const vsEl = {
+    status: $('vsStatus'),
+    memory: $('vsMemory'),
+    memoryVal: $('vsMemoryVal'),
+    javaExe: $('vsJavaExe'),
+    javaProbe: $('vsJavaProbe'),
+    javaAuto: $('vsJavaAuto'),
+    javaPickWrap: $('vsJavaPickWrap'),
+    javaPick: $('vsJavaPick'),
+    javaHint: $('vsJavaHint'),
+    jvmArgs: $('vsJvmArgs'),
+    resW: $('vsResW'),
+    resH: $('vsResH'),
+    save: $('vsSave'),
+    reload: $('vsReload'),
+    hint: $('vsHint'),
+  };
+
   let seq = 0;
   let session = null;       // { username, uuid, accessToken }
   let versions = [];        // 版本数组
@@ -119,6 +138,7 @@
           return;
         }
         showSubPage(sub, btn);
+        if (btn === el.btnVersionSettings) vsEnter();
         if (btn === el.btnStart) {
           if (!session) setHero('请先在左侧登录', false);
           else if (!selectedVersion) setHero('请先选择游戏版本', false);
@@ -480,6 +500,289 @@
     }
   }
 
+  // ---------------- 版本设置 ----------------
+  // 后端契约（另一 agent 并行实现）：
+  //   GET  /xyl/settings/get   -> {"ok":true,"data":{javaExe,javaAuto,memoryMb,jvmArgs[],width,height,versionId}}
+  //   POST /xyl/settings/set   -> 同结构（字段可选），回保存后的完整对象
+  //   GET  /xyl/java/candidates -> {"ok":true,"data":{found,source,candidates:[{path,source,exists}]}}
+  // 后端未实现时 rpc 会 reject（或返回 ok:false）：一律降级成提示，不抛异常、不白屏。
+  const VS_MEM_MIN = 512;
+  const VS_MEM_MAX = 16384;
+  const VS_MEM_STEP = 256;
+  const VS_W_MIN = 640;
+  const VS_W_MAX = 3840;
+  const VS_H_MIN = 480;
+  const VS_H_MAX = 2160;
+  let vsJavaAuto = true;   // 与服务端 javaAuto 同步的本地状态
+  let vsReady = false;     // 后端是否就绪（成功读过/写过一次）
+
+  function vsTrim(s) {
+    return String(s == null ? '' : s).replace(/^\s+|\s+$/g, '');
+  }
+
+  function vsClampInt(v, min, max, dflt) {
+    let n = parseInt(String(v == null ? '' : v), 10);
+    if (isNaN(n)) n = dflt;
+    if (n < min) n = min;
+    if (n > max) n = max;
+    return n;
+  }
+
+  // 内存值对齐到 512 + k*256 的格点（滑条 step=256）
+  function vsSnapMemory(v) {
+    let n = vsClampInt(v, VS_MEM_MIN, VS_MEM_MAX, 2048);
+    n = VS_MEM_MIN + Math.round((n - VS_MEM_MIN) / VS_MEM_STEP) * VS_MEM_STEP;
+    if (n < VS_MEM_MIN) n = VS_MEM_MIN;
+    if (n > VS_MEM_MAX) n = VS_MEM_MAX;
+    return n;
+  }
+
+  function vsSetMemoryLabel(v) {
+    if (vsEl.memoryVal) vsEl.memoryVal.textContent = String(v) + ' MB';
+  }
+
+  function vsAutoText() {
+    return vsJavaAuto
+      ? '自动探测：JAVA_HOME → 自带 runtime → 安装目录 → PATH'
+      : '手动指定：保存后固定使用上面的路径';
+  }
+
+  function vsFillForm(d) {
+    const data = d || {};
+    const mem = vsSnapMemory(data.memoryMb);
+    if (vsEl.memory) vsEl.memory.value = String(mem);
+    vsSetMemoryLabel(mem);
+
+    vsJavaAuto = data.javaAuto !== false;
+    if (vsEl.javaExe) vsEl.javaExe.value = data.javaExe || '';
+
+    const lines = [];
+    if (Array.isArray(data.jvmArgs)) {
+      data.jvmArgs.forEach((a) => {
+        const s = vsTrim(a);
+        if (s) lines.push(s);
+      });
+    }
+    if (vsEl.jvmArgs) vsEl.jvmArgs.value = lines.join('\n');
+
+    if (vsEl.resW) vsEl.resW.value = String(vsClampInt(data.width, VS_W_MIN, VS_W_MAX, 854));
+    if (vsEl.resH) vsEl.resH.value = String(vsClampInt(data.height, VS_H_MIN, VS_H_MAX, 480));
+    setHint(vsEl.javaHint, vsAutoText(), '');
+  }
+
+  // 后端未就绪：给出统一提示，页面保持可编辑（保存会失败但不会白屏）
+  function vsNotReady(msg) {
+    vsReady = false;
+    if (vsEl.javaPickWrap) vsEl.javaPickWrap.classList.add('hidden');
+    setHint(vsEl.status,
+      '后端尚未就绪，保存将失败' + (msg ? '（' + msg + '）' : ''), 'err');
+    setHint(vsEl.hint, '', '');
+    log('版本设置：' + (msg || '后端尚未就绪'));
+  }
+
+  function vsLoad() {
+    if (!vsEl.memory) return Promise.resolve();
+    setHint(vsEl.status, '');
+    setHint(vsEl.hint, '读取中…', '');
+    if (typeof window.xylRpc !== 'function') {
+      vsNotReady('xylRpc 未注入');
+      return Promise.resolve();
+    }
+    return rpc('/xyl/settings/get').then((res) => {
+      const json = res.json || {};
+      if (!json.ok) {
+        const err = json.error || {};
+        vsNotReady(err.message || '读取失败');
+        return;
+      }
+      vsReady = true;
+      vsFillForm(json.data || {});
+      setHint(vsEl.status, '');
+      setHint(vsEl.hint, '已读取当前设置', 'ok');
+      log('版本设置已读取');
+    }).catch((e) => {
+      vsNotReady(e && e.message ? e.message : '读取失败');
+    });
+  }
+
+  // 进入页面时调用：只在后端没就绪时自动读，避免覆盖用户未保存的改动
+  function vsEnter() {
+    if (!vsReady) vsLoad();
+  }
+
+  function vsRenderJavaPick(list) {
+    if (!vsEl.javaPick || !vsEl.javaPickWrap) return;
+    const sel = vsEl.javaPick;
+    while (sel.firstChild) sel.removeChild(sel.firstChild);
+    if (!list.length) {
+      vsEl.javaPickWrap.classList.add('hidden');
+      return;
+    }
+    const ph = document.createElement('option');
+    ph.value = '';
+    ph.textContent = '（选择要使用的 Java）';
+    sel.appendChild(ph);
+    for (let i = 0; i < list.length && i < 8; i++) {
+      const c = list[i];
+      const opt = document.createElement('option');
+      opt.value = c.path;
+      opt.textContent = c.path + (c.source ? '  ·  ' + c.source : '');
+      sel.appendChild(opt);
+    }
+    // 若当前显示的路径就在候选里，预选它
+    const cur = vsEl.javaExe ? vsEl.javaExe.value : '';
+    for (let j = 0; j < sel.options.length; j++) {
+      if (cur && sel.options[j].value === cur) { sel.selectedIndex = j; break; }
+    }
+    vsEl.javaPickWrap.classList.remove('hidden');
+  }
+
+  function vsProbeJava() {
+    if (!vsEl.javaProbe) return Promise.resolve();
+    vsEl.javaProbe.disabled = true;
+    setHint(vsEl.javaHint, '正在探测 Java…', '');
+    const done = () => { vsEl.javaProbe.disabled = false; };
+    if (typeof window.xylRpc !== 'function') {
+      done();
+      setHint(vsEl.javaHint, 'xylRpc 未注入，无法探测', 'err');
+      return Promise.resolve();
+    }
+    return rpc('/xyl/java/candidates').then((res) => {
+      const json = res.json || {};
+      if (!json.ok) {
+        const err = json.error || {};
+        setHint(vsEl.javaHint, '探测失败：' + (err.message || '未知错误'), 'err');
+        return;
+      }
+      const d = json.data || {};
+      const all = Array.isArray(d.candidates) ? d.candidates : [];
+      const usable = [];
+      all.forEach((c) => {
+        if (c && c.exists === true && c.path) usable.push(c);
+      });
+      // 自动模式（或输入框还空着）时，先填自动命中的路径，再渲染下拉，
+      // 这样下拉里能预选到当前路径
+      if (d.found && (vsJavaAuto || !vsEl.javaExe.value)) {
+        vsEl.javaExe.value = d.found;
+      }
+      vsRenderJavaPick(usable);
+      if (!usable.length) {
+        setHint(vsEl.javaHint,
+          '未找到可用的 Java（共探测 ' + all.length + ' 个候选），可手动填写路径', 'err');
+      } else {
+        setHint(vsEl.javaHint,
+          '探测到 ' + usable.length + ' 个可用 Java' +
+          (d.source ? '，自动命中 ' + d.source : '') + '；从下拉选一个即改为手动', 'ok');
+      }
+      log('Java 探测：' + usable.length + ' 可用 / 共 ' + all.length + ' 个候选');
+    }).catch((e) => {
+      setHint(vsEl.javaHint,
+        '探测失败：' + (e && e.message ? e.message : '未知错误'), 'err');
+    }).then(done, done);
+  }
+
+  // 下拉选中 → 填入输入框并改为手动模式
+  function vsOnPickChange() {
+    if (!vsEl.javaPick) return;
+    const v = vsEl.javaPick.value;
+    if (!v) return;
+    vsEl.javaExe.value = v;
+    vsJavaAuto = false;
+    setHint(vsEl.javaHint, '已手动指定 Java：' + v + '，保存后生效', '');
+    log('Java 路径改为手动：' + v);
+  }
+
+  function vsRestoreAuto() {
+    vsJavaAuto = true;
+    setHint(vsEl.javaHint, '已恢复自动探测，正在刷新命中的路径…', '');
+    log('Java 恢复自动探测');
+    vsProbeJava();
+  }
+
+  function vsSave() {
+    if (!vsEl.memory) return Promise.resolve();
+    const w = parseInt(String(vsEl.resW ? vsEl.resW.value : ''), 10);
+    const h = parseInt(String(vsEl.resH ? vsEl.resH.value : ''), 10);
+    if (isNaN(w) || w < VS_W_MIN || w > VS_W_MAX) {
+      setHint(vsEl.hint, '宽度需在 ' + VS_W_MIN + ' ~ ' + VS_W_MAX + ' 之间', 'err');
+      return Promise.resolve();
+    }
+    if (isNaN(h) || h < VS_H_MIN || h > VS_H_MAX) {
+      setHint(vsEl.hint, '高度需在 ' + VS_H_MIN + ' ~ ' + VS_H_MAX + ' 之间', 'err');
+      return Promise.resolve();
+    }
+
+    // textarea 一行一条 → 数组（去空行）
+    const args = [];
+    String(vsEl.jvmArgs ? vsEl.jvmArgs.value : '').split(/\r?\n/).forEach((line) => {
+      const s = vsTrim(line);
+      if (s) args.push(s);
+    });
+
+    const mem = vsSnapMemory(vsEl.memory.value);
+    const payload = {
+      javaExe: vsTrim(vsEl.javaExe ? vsEl.javaExe.value : ''),
+      javaAuto: vsJavaAuto === true,
+      memoryMb: mem,
+      jvmArgs: args,
+      width: w,
+      height: h,
+    };
+    if (selectedVersion) payload.versionId = selectedVersion;
+
+    setHint(vsEl.hint, '保存中…', '');
+    if (vsEl.save) vsEl.save.disabled = true;
+    const done = () => { if (vsEl.save) vsEl.save.disabled = false; };
+
+    if (typeof window.xylRpc !== 'function') {
+      done();
+      setHint(vsEl.hint, '后端尚未就绪，保存将失败（xylRpc 未注入）', 'err');
+      return Promise.resolve();
+    }
+
+    return rpc('/xyl/settings/set', 'POST', payload).then((res) => {
+      const json = res.json || {};
+      if (json.ok) {
+        vsReady = true;
+        setHint(vsEl.status, '');
+        if (json.data && typeof json.data === 'object') vsFillForm(json.data);
+        setHint(vsEl.hint,
+          '已保存（' + (vsJavaAuto ? 'Java 自动探测' : 'Java 手动路径') + '）', 'ok');
+        log('版本设置已保存：内存 ' + mem + ' MB，分辨率 ' + w + 'x' + h +
+            '，JVM 参数 ' + args.length + ' 条');
+      } else {
+        const err = json.error || {};
+        const msg = err.message || String(res.raw || '').slice(0, 160);
+        setHint(vsEl.hint, '保存失败：' + msg, 'err');
+        log('版本设置保存失败：' + msg);
+      }
+    }).catch((e) => {
+      vsReady = false;
+      setHint(vsEl.hint,
+        '后端尚未就绪，保存将失败（' + (e && e.message ? e.message : '未知错误') + '）', 'err');
+    }).then(done, done);
+  }
+
+  function initVersionSettings() {
+    if (!vsEl.memory) return;
+    vsEl.memory.addEventListener('input', () => {
+      vsSetMemoryLabel(vsSnapMemory(vsEl.memory.value));
+    });
+    // 松手后把滑条值对齐格点，显示与提交值保持一致
+    vsEl.memory.addEventListener('change', () => {
+      const v = vsSnapMemory(vsEl.memory.value);
+      vsEl.memory.value = String(v);
+      vsSetMemoryLabel(v);
+    });
+    if (vsEl.javaProbe) vsEl.javaProbe.addEventListener('click', () => { vsProbeJava(); });
+    if (vsEl.javaAuto) vsEl.javaAuto.addEventListener('click', () => { vsRestoreAuto(); });
+    if (vsEl.javaPick) vsEl.javaPick.addEventListener('change', () => { vsOnPickChange(); });
+    if (vsEl.save) vsEl.save.addEventListener('click', () => { vsSave(); });
+    if (vsEl.reload) vsEl.reload.addEventListener('click', () => { vsLoad(); });
+    vsSetMemoryLabel(vsSnapMemory(vsEl.memory.value));
+    setHint(vsEl.javaHint, vsAutoText(), '');
+  }
+
   function bind() {
     el.loginBtn.addEventListener('click', doLogin);
     el.password.addEventListener('keydown', (e) => {
@@ -502,6 +805,7 @@
     bind();
     initNavigation();
     initTitlebar();
+    initVersionSettings();
 
     const navs = Array.from(document.querySelectorAll('.nav-item')).map((n) => n.textContent.trim());
     const sides = Array.from(document.querySelectorAll('.side-btn')).map((n) => n.textContent.trim());

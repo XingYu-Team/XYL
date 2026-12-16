@@ -50,6 +50,164 @@ bool FileExists(const std::string& path) {
   return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+// ---------------------------- 客户端启动设置（client.json） ----------------------------
+//
+// 磁盘位置与 xyl_command.cpp 的 /xyl/settings/* 是**同一份文件**：
+//   <exe目录>\XYLData\Config\client.json
+// 那边负责写入与字段校验，这里只读启动需要的三项：memoryMb / jvmArgs / width+height。
+// 铁律：这里任何一步失败（文件缺失、JSON 坏掉、字段类型不对）都**静默回落默认值**，
+// 绝不向调用方报错——设置坏了只是内存回到 2048M，绝不能让游戏启动不了。
+
+const char kClientConfigName[] = "client.json";
+
+const int kMemoryDefaultMb = 2048;
+const int kMemoryMinMb = 512;
+const int kMemoryMaxMb = 16384;
+const int kMemoryStepMb = 256;
+const int kWidthDefault = 854;
+const int kHeightDefault = 480;
+const int kWidthMin = 640;
+const int kWidthMax = 3840;
+const int kHeightMin = 480;
+const int kHeightMax = 2160;
+
+// 与 /xyl/settings/set 的校验口径保持一致：最多 20 条、单条 <=200 字符
+const std::size_t kJvmArgsLimit = 20;
+const std::size_t kJvmArgMaxLen = 200;
+
+struct BootSettings {
+  int memory_mb = kMemoryDefaultMb;
+  std::vector<std::string> jvm_args;
+  int width = kWidthDefault;
+  int height = kHeightDefault;
+};
+
+int ClampInt(long long value, int lo, int hi) {
+  if (value < static_cast<long long>(lo)) {
+    return lo;
+  }
+  if (value > static_cast<long long>(hi)) {
+    return hi;
+  }
+  return static_cast<int>(value);
+}
+
+// 内存统一夹到 [512,16384] 并按 256 取整（就近取整，写入侧口径相同）。
+int NormalizeMemoryMb(long long value) {
+  long long mb = value;
+  if (mb < kMemoryMinMb) {
+    mb = kMemoryMinMb;
+  }
+  if (mb > kMemoryMaxMb) {
+    mb = kMemoryMaxMb;
+  }
+  mb = ((mb + kMemoryStepMb / 2) / kMemoryStepMb) * kMemoryStepMb;
+  return ClampInt(mb, kMemoryMinMb, kMemoryMaxMb);
+}
+
+// -Xms 取 memoryMb 的一半，向下取整到 256 的整数倍（2048 -> 1024，512 -> 256）。
+int HalfMemoryMb(int memory_mb) {
+  const int half = memory_mb / 2;
+  const int floored = (half / kMemoryStepMb) * kMemoryStepMb;
+  return floored > 0 ? floored : kMemoryStepMb;
+}
+
+bool IsSpaceChar(char c) {
+  return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+std::string TrimSpace(const std::string& in) {
+  std::size_t begin = 0;
+  std::size_t end = in.size();
+  while (begin < end && IsSpaceChar(in[begin])) {
+    ++begin;
+  }
+  while (end > begin && IsSpaceChar(in[end - 1])) {
+    --end;
+  }
+  return in.substr(begin, end - begin);
+}
+
+std::string ClientConfigPath() {
+  const std::string dir = XY::OS::ConfigDir();  // 复用助手：不存在时会被创建
+  if (dir.empty()) {
+    return std::string();
+  }
+  return JoinPath(dir, kClientConfigName);
+}
+
+// 读 client.json 里启动相关的三个字段。返回 false 表示"没读到可用设置"，
+// 调用方无条件使用 out 里的默认值即可。
+bool LoadBootSettings(BootSettings& out) {
+  out = BootSettings();
+  const std::string path = ClientConfigPath();
+  if (path.empty()) {
+    return false;
+  }
+
+  std::vector<char> raw;
+  if (!ReadFileBytes(path, raw) || raw.empty()) {
+    return false;
+  }
+  const std::string text(raw.begin(), raw.end());
+
+  char parse_err[256] = {};
+  void* root = xyjson_parse(text.c_str(), parse_err, sizeof(parse_err));
+  if (root == nullptr) {
+    // 文件损坏：只在日志里留一行痕迹，不阻断启动
+    XY::Log::Write(XY::Log::kWarn, "launch",
+                   ("client.json 解析失败，使用默认设置: " +
+                    std::string(parse_err))
+                       .c_str(),
+                   false);
+    return false;
+  }
+  if (xyjson_type(root) != 5) {
+    xyjson_free(root);
+    return false;
+  }
+
+  int ok = 0;
+  const long long memory = xyjson_get_int(root, "memoryMb", &ok);
+  if (ok != 0) {
+    out.memory_mb = NormalizeMemoryMb(memory);
+  }
+
+  const long long width = xyjson_get_int(root, "width", &ok);
+  if (ok != 0) {
+    out.width = ClampInt(width, kWidthMin, kWidthMax);
+  }
+  const long long height = xyjson_get_int(root, "height", &ok);
+  if (ok != 0) {
+    out.height = ClampInt(height, kHeightMin, kHeightMax);
+  }
+
+  // jvmArgs：非字符串元素直接跳过（写入侧已校验，这里只做防御）
+  void* args = xyjson_find(root, "jvmArgs");
+  if (args != nullptr && xyjson_type(args) == 4) {
+    const int count = xyjson_size(args);
+    for (int i = 0; i < count && out.jvm_args.size() < kJvmArgsLimit; ++i) {
+      void* item = xyjson_at(args, i);
+      if (item == nullptr || xyjson_type(item) != 3) {
+        continue;
+      }
+      std::vector<char> buf(4096, '\0');
+      std::size_t len = 0;
+      if (!xyjson_string_value(item, buf.data(), buf.size(), &len)) {
+        continue;
+      }
+      const std::string arg = TrimSpace(std::string(buf.data(), len));
+      if (arg.empty() || arg.size() > kJvmArgMaxLen) {
+        continue;
+      }
+      out.jvm_args.push_back(arg);
+    }
+  }
+
+  xyjson_free(root);
+  return true;
+}
+
 // 删除字符串里所有残留的 ${xxx}，避免把未替换的占位符当参数传给 java。
 std::string StripResidualPlaceholders(const std::string& s) {
   std::string out;
@@ -456,6 +614,20 @@ std::string BuildArguments(const LaunchOptions& opt, const McVersion& ver) {
     classpath += JoinPath(library_root, lib.path);
   }
 
+  // 用户在"版本设置"里的覆盖项。读不到就是默认值（2048M / 854x480），不会失败。
+  // 注意签名是 bool LoadBootSettings(BootSettings&)：出参式返回，
+  // 返回值只表达"是否读到了文件"，这里刻意忽略（两种情况都用 out 里的值）。
+  BootSettings boot;
+  LoadBootSettings(boot);
+
+  // 分辨率优先级：LaunchOptions 里显式给了就用它（目前没有调用方赋值），
+  // 否则用设置里的值，最后兜底到设置默认的 854x480。
+  // 注意：旧实现 opt.width=0 时这里填的是空串，导致 arguments.game 里的
+  // "--width ${resolution_width}" 被替换成空参数直接丢掉，游戏拿到的
+  // 是"--width --height"这种错位参数；现在统一填真实数值。
+  const int resolution_width = opt.width > 0 ? opt.width : boot.width;
+  const int resolution_height = opt.height > 0 ? opt.height : boot.height;
+
   std::vector<std::pair<std::string, std::string>> vars;
   vars.emplace_back("auth_player_name", opt.username);
   vars.emplace_back("version_name", ver.id);
@@ -475,12 +647,45 @@ std::string BuildArguments(const LaunchOptions& opt, const McVersion& ver) {
   vars.emplace_back("launcher_name", "XYL");
   vars.emplace_back("launcher_version", "0.1.0");
   vars.emplace_back("classpath", classpath);
-  vars.emplace_back("resolution_width",
-                    opt.width > 0 ? std::to_string(opt.width) : "");
-  vars.emplace_back("resolution_height",
-                    opt.height > 0 ? std::to_string(opt.height) : "");
+  vars.emplace_back("resolution_width", std::to_string(resolution_width));
+  vars.emplace_back("resolution_height", std::to_string(resolution_height));
 
   std::string args;
+
+  // ---- 用户覆盖项：必须排在所有 jvm_template 参数之前、紧跟 java 可执行文件 ----
+  // 最终命令行形如：
+  //   java.exe -Xmx2048M -Xms1024M [jvmArgs...] [authlib-injector] [jvm_template 原有参数]
+  //            -cp <cp> <主类> [游戏参数]
+  // jvm_template 里的参数（-XX:+UseG1GC / -Djava.library.path 等）是版本自带的合理
+  // 默认值，只做"前面加"，绝不删除或改写。
+  auto append_override = [&args](const std::string& raw) {
+    if (raw.empty()) {
+      return;
+    }
+    if (!args.empty()) {
+      args += " ";
+    }
+    args += QuoteArg(raw);
+  };
+
+  const int memory_mb = boot.memory_mb;
+  const int memory_xms = HalfMemoryMb(memory_mb);
+  append_override("-Xmx" + std::to_string(memory_mb) + "M");
+  append_override("-Xms" + std::to_string(memory_xms) + "M");
+  for (const std::string& extra : boot.jvm_args) {
+    append_override(extra);
+  }
+
+  {
+    // 只写一行 DEBUG：便于玩家反馈 OOM 时确认内存到底注入了多少。
+    const std::string line = "注入 JVM 覆盖参数: -Xmx" +
+                             std::to_string(memory_mb) + "M -Xms" +
+                             std::to_string(memory_xms) + "M，自定义 " +
+                             std::to_string(boot.jvm_args.size()) +
+                             " 条，分辨率 " + std::to_string(resolution_width) +
+                             "x" + std::to_string(resolution_height);
+    XY::Log::Write(XY::Log::kDebug, "launch", line.c_str(), false);
+  }
 
   // authlib-injector 必须作为 jvm 参数注入，且要排在 -cp / 主类之前。
   // 它会在 premain 阶段改写 authlib 的字节码，把认证地址指向我们的服务端。

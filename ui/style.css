@@ -316,6 +316,92 @@ button.ghost:hover:not(:disabled) { background: rgba(40, 54, 84, .6); color: #d6
 
 .placeholder { margin: 0; font-size: 13px; line-height: 1.9; color: #6f7d96; }
 
+/* ---------------- 版本设置（#sub-versionsettings，id 前缀 vs） ---------------- */
+.vs-row { display: flex; align-items: center; gap: 14px; }
+
+/* 覆盖全局 input 的宽度/内边距：滑条自己画 */
+input.vs-range {
+  flex: 1 1 auto;
+  width: auto;
+  height: 22px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  outline: none;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+}
+input.vs-range::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(124, 170, 255, .20);
+  border: 1px solid rgba(124, 170, 255, .14);
+}
+input.vs-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px; height: 16px;
+  margin-top: -6px;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #5aa6f0, #2b6cb0);
+  border: 1px solid #7cc4ff;
+  box-shadow: 0 0 8px rgba(76, 150, 232, .55);
+  cursor: pointer;
+}
+input.vs-range:focus::-webkit-slider-thumb { box-shadow: 0 0 12px rgba(124, 196, 255, .85); }
+
+.vs-value {
+  flex: 0 0 auto;
+  min-width: 86px;
+  text-align: right;
+  font-size: 13.5px; font-weight: 600; color: #cfe0ff;
+  font-variant-numeric: tabular-nums;
+}
+
+.vs-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
+
+select {
+  width: 100%;
+  padding: 9px 11px;
+  background: rgba(9, 13, 24, .85);
+  color: #e6ecf5;
+  border: 1px solid rgba(124, 170, 255, .20);
+  border-radius: 8px;
+  font-size: 13px; font-family: inherit;
+  outline: none;
+}
+select:focus { border-color: #4a8fe0; }
+
+input[readonly] {
+  color: #9fb0c8;
+  background: rgba(9, 13, 24, .55);
+  cursor: default;
+}
+
+textarea.vs-textarea {
+  display: block;
+  width: 100%;
+  min-height: 108px;
+  resize: vertical;
+  padding: 9px 11px;
+  background: rgba(9, 13, 24, .85);
+  color: #e6ecf5;
+  border: 1px solid rgba(124, 170, 255, .20);
+  border-radius: 8px;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 12.5px; line-height: 1.65;
+  outline: none;
+  transition: border-color .15s;
+}
+textarea.vs-textarea::placeholder { color: #5c6982; }
+textarea.vs-textarea:focus { border-color: #4a8fe0; }
+
+.vs-res { display: flex; gap: 14px; flex-wrap: wrap; }
+.vs-res label { margin-bottom: 0; }
+.vs-res input { width: 118px; }
+
+
 /* 滚动条 */
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track { background: transparent; }
