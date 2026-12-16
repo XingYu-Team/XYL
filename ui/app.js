@@ -43,6 +43,21 @@
 
   window.xylLog = function (msg) { log(msg); };
 
+  // native 侧在游戏进程退出时调用（见 src/main/xyl_launch.cpp 的 ProcessWatcher）：
+  //   window.__xylGameExit({ code: -1073741819, text: '0xC0000005', desc: '访问冲突' })
+  // 退出码 0 视为正常关闭，只记一行；非 0 用醒目样式并提示去看日志。
+  window.__xylGameExit = function (e) {
+    const code = e && typeof e.code === 'number' ? e.code : null;
+    const hex = (e && e.text) || (code === null ? '?' : '0x' + (code >>> 0).toString(16).toUpperCase());
+    const desc = (e && e.desc) || '';
+    launching = false;
+    const hint = code === 0
+      ? '游戏已正常退出'
+      : '游戏异常退出：' + hex + (desc ? '（' + desc + '）' : '') + '，请查看上方日志';
+    log(hint);
+    return true;
+  };
+
   function log(msg) {
     const text = String(msg == null ? '' : msg);
     if (text === '__XYL_LAUNCH_OK__') {
@@ -362,6 +377,35 @@
   }
 
   // ---------------- 标题栏 ----------------
+  // 最大化按钮图标：普通窗口为 □(U+25A1)，已最大化为 ❐(U+2750)
+  const ICON_MAXIMIZE = '\u25A1';
+  const ICON_RESTORE = '\u2750';
+
+  // 按窗口最大化状态刷新按钮文字与提示
+  function applyWindowState(maximized) {
+    const btn = $('btnMax');
+    if (!btn) return;
+    btn.textContent = maximized ? ICON_RESTORE : ICON_MAXIMIZE;
+    btn.title = maximized ? '还原' : '最大化';
+  }
+
+  // 主动向宿主查询当前窗口状态（/xyl/window/state 返回 data.maximized）
+  function syncWindowState() {
+    rpc('/xyl/window/state').then((res) => {
+      const d = (res.json && res.json.data) || {};
+      applyWindowState(d.maximized === true);
+    }).catch(() => {});
+  }
+
+  // 最大化开关：/xyl/window/maximize 会回传切换后的 data.maximized
+  function toggleMaximize() {
+    return rpc('/xyl/window/maximize').then((res) => {
+      const d = (res.json && res.json.data) || {};
+      if (typeof d.maximized === 'boolean') applyWindowState(d.maximized);
+      else syncWindowState();
+    }).catch(() => {});
+  }
+
   function initTitlebar() {
     const bar = $('titlebar');
     if (bar) {
@@ -372,7 +416,7 @@
       });
       bar.addEventListener('dblclick', (e) => {
         if (e.target.closest('.win-btns') || e.target.closest('.mainnav')) return;
-        rpc('/xyl/window/maximize').catch(() => {});
+        toggleMaximize();
       });
     }
     const wire = (id, path) => {
@@ -380,8 +424,16 @@
       if (node) node.addEventListener('click', () => { rpc(path).catch(() => {}); });
     };
     wire('btnMin', '/xyl/window/minimize');
-    wire('btnMax', '/xyl/window/maximize');
     wire('btnClose', '/xyl/window/close');
+
+    const maxBtn = $('btnMax');
+    if (maxBtn) {
+      maxBtn.addEventListener('click', () => { toggleMaximize(); });
+    }
+
+    // 系统快捷键 / 双击标题栏等途径也会改变窗口状态：定时轮询 + 尺寸变化时补一次
+    setInterval(syncWindowState, 1200);
+    window.addEventListener('resize', () => { syncWindowState(); });
   }
 
   // ---------------- 服务端地址配置 ----------------
@@ -458,6 +510,7 @@
     try {
       await waitForRpc(5000);
       log('RPC 通道已就绪');
+      syncWindowState(); // 首次进入时对齐最大化按钮图标
       await checkHealth();
     } catch (e) {
       setStatus(false, 'RPC 通道不可用');

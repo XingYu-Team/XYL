@@ -1,9 +1,12 @@
 #include "xyl_launch.h"
 
 #include <cstdio>
+#include <string>
 #include <vector>
 
+#include "../cef/xy_cef.h"      // xycef_execute_in_page / xycef_push_log（纯 C 边界）
 #include "../core/xy_core.h"
+#include "../logger/xy_logger.h"
 #include "xyl_common.h"
 #include "xyl_hash.h"
 #include "xyl_net.h"
@@ -128,6 +131,124 @@ DWORD WINAPI PipeReaderThread(LPVOID param) {
   return 0;
 }
 
+// 进程退出监控线程的上下文。
+// hProcess 的所有权在这里：**只有本结构的监控线程会 CloseHandle 它**，
+// PipeReaderThread 只管管道句柄，两者不碰同一个句柄。
+struct ProcessWatcher {
+  HANDLE process = nullptr;
+  DWORD process_id = 0;
+  LogSink log;  // 拷贝一份，避免调用方栈帧销毁后闭包悬空
+};
+
+// 把退出码格式化成 "0xC0000005" 形式（面板和 JS 都按十六进制展示）。
+std::string HexExitCode(DWORD code) {
+  char buf[16] = {};
+  std::snprintf(buf, sizeof(buf), "0x%08lX",
+                static_cast<unsigned long>(code));
+  return std::string(buf);
+}
+
+// 常见退出码的中文解释；未知退出码返回空串（调用方只给十六进制）。
+// 注意：Win32 异常码（0xC00000xx）以 DWORD 形式出现在 GetExitCodeProcess 里，
+// 面板上常以 -1073741819 这样的有符号十进制显示，两者是同一个值。
+const char* ExitCodeText(DWORD code) {
+  switch (code) {
+    case 0u: return "正常退出";
+    case 1u: return "一般错误";
+    case 2u: return "文件未找到或命令行用法错误";
+    case 3u: return "系统找不到指定路径";
+    case 0x80000003u: return "断点异常（BREAKPOINT）";
+    case 0xC0000005u: return "访问冲突（ACCESS_VIOLATION）";
+    case 0xC0000006u: return "页错误（IN_PAGE_ERROR）";
+    case 0xC0000017u: return "内存不足（NO_MEMORY）";
+    case 0xC000001Du: return "非法指令（ILLEGAL_INSTRUCTION）";
+    case 0xC00000FDu: return "栈溢出（STACK_OVERFLOW）";
+    case 0xC0000135u: return "缺少 DLL（DLL_NOT_FOUND）";
+    case 0xC0000139u: return "DLL 入口点缺失（ENTRYPOINT_NOT_FOUND）";
+    case 0xC0000142u: return "DLL 初始化失败（DLL_INIT_FAILED）";
+    case 0xC0000409u: return "栈缓冲区溢出（STACK_BUFFER_OVERRUN）";
+    default: return "";
+  }
+}
+
+// 进程退出监控线程。
+// 用 WaitForSingleObject(INFINITE) 阻塞等待，既不忙等，也能正确处理
+// "进程刚 CreateProcess 就退出" 与 "进程跑几个小时" 两种情况：
+// 前者立即返回，后者一直挂在等待上，不占 CPU。
+// 收尾顺序：写日志 -> 推页面 -> 关闭进程句柄 -> 释放上下文。
+DWORD WINAPI ProcessWaitThread(LPVOID param) {
+  ProcessWatcher* watcher = static_cast<ProcessWatcher*>(param);
+  const HANDLE process = watcher->process;
+  const DWORD pid = watcher->process_id;
+  const LogSink log = watcher->log;
+
+  std::string text;
+  DWORD exit_code = 0;
+  bool exited = false;
+
+  const DWORD wait = WaitForSingleObject(process, INFINITE);
+  if (wait == WAIT_OBJECT_0) {
+    if (GetExitCodeProcess(process, &exit_code)) {
+      exited = true;
+    } else {
+      const DWORD err = GetLastError();
+      text = "读取游戏进程退出码失败 (pid=" + std::to_string(pid) +
+             ")，GetLastError=" +
+             std::to_string(static_cast<unsigned long>(err));
+    }
+  } else if (wait == WAIT_FAILED) {
+    const DWORD err = GetLastError();
+    text = "等待游戏进程退出失败 (pid=" + std::to_string(pid) +
+           ")，GetLastError=" +
+           std::to_string(static_cast<unsigned long>(err));
+  } else {
+    // 用的是 INFINITE，理论上不会出现 WAIT_TIMEOUT / WAIT_ABANDONED
+    text = "等待游戏进程返回意外结果 (pid=" + std::to_string(pid) +
+           ")，Wait=" + std::to_string(static_cast<unsigned long>(wait));
+  }
+
+  if (exited) {
+    const char* const desc = ExitCodeText(exit_code);
+    text = "游戏进程已退出，退出码 " + HexExitCode(exit_code) + "（十进制 " +
+           std::to_string(static_cast<int>(exit_code)) + "）";
+    if (desc[0] != '\0') {
+      text += "，";
+      text += desc;
+    }
+  }
+
+  // 1) 落盘 + 控制台镜像：即使页面没在监听，也能从日志文件里查到退出码。
+  XY::Log::Write(exited ? XY::Log::kWarn : XY::Log::kError, "launch",
+                 text.c_str(), true);
+  // 2) 走既有日志通道推给页面（xyl_command.cpp 传入的 sink 就是 this）。
+  if (log) {
+    log(text);
+  }
+  // 3) 结构化事件：页面若实现了 window.__xylGameExit 就能直接拿到退出码；
+  //    没实现时 `&&` 短路成空语句，不会抛异常、不会污染控制台。
+  if (exited) {
+    std::string js = "window.__xylGameExit && window.__xylGameExit(";
+    js += "{\"code\":";
+    js += std::to_string(static_cast<int>(exit_code));
+    js += ",\"text\":\"";
+    js += HexExitCode(exit_code);
+    js += "\"";
+    const char* const desc = ExitCodeText(exit_code);
+    if (desc[0] != '\0') {
+      js += ",\"desc\":\"";
+      js += desc;
+      js += "\"";
+    }
+    js += "});";
+    xycef_execute_in_page(js.c_str());
+  }
+
+  // 句柄只在这里关闭：无论等待成功与否都释放，避免泄漏。
+  CloseHandle(process);
+  delete watcher;
+  return 0;
+}
+
 }  // namespace
 
 // 下载 asset index 里登记的全部 objects。
@@ -223,6 +344,8 @@ bool EnsureAssetObjects(const std::string& index_file,
 
 // 游戏数据根目录：<exe目录>/.minecraft
 // （与主流启动器一致，便于直接复用已有存档/资源）
+// 注意：xyl_launch.h 里 GameRoot 的注释写的是 "<exe目录>/mc"，那是过期描述，
+// 与本文件实现不一致；此处以 .cpp 为准，.h 的注释需要维护者另行修正。
 std::string GameRoot() { return JoinPath(ExeDir(), ".minecraft"); }
 
 bool EnsureGameFiles(const LaunchOptions& opt,
@@ -447,8 +570,13 @@ bool LaunchGame(const LaunchOptions& opt,
     return false;
   }
 
+  // 进程句柄不再在这里关闭：所有权移交给监控线程（ProcessWaitThread），
+  // 由它 WaitForSingleObject 后关闭。PipeReaderThread 只持有管道句柄，
+  // 两条线程不会 CloseHandle 同一个句柄。
+  // hThread 创建后就没用了，在本线程立即关闭（不涉及游戏进程生命周期）。
   CloseHandle(pi.hThread);
 
+  // 输出读取线程：只负责 read_pipe（EOF 时自己关闭），与进程句柄无关。
   PipeReader* reader = new PipeReader();
   reader->pipe = read_pipe;
   reader->log = log;  // 拷贝一份，避免调用方栈帧销毁后悬空
@@ -460,7 +588,24 @@ bool LaunchGame(const LaunchOptions& opt,
     delete reader;
   }
 
-  CloseHandle(pi.hProcess);
+  ProcessWatcher* watcher = new ProcessWatcher();
+  watcher->process = pi.hProcess;
+  watcher->process_id = pi.dwProcessId;
+  watcher->log = log;  // 拷贝一份，避免调用方栈帧销毁后悬空
+  HANDLE wait_thread =
+      CreateThread(nullptr, 0, ProcessWaitThread, watcher, 0, nullptr);
+  if (wait_thread != nullptr) {
+    CloseHandle(wait_thread);
+  } else {
+    // 没有监控线程 = 没有别的持有者了，只能在本线程关闭句柄。
+    // 只关句柄，不终止游戏进程：游戏仍会正常跑，只是面板看不到退出码。
+    const DWORD err = GetLastError();
+    CloseHandle(pi.hProcess);
+    delete watcher;
+    log("退出监控线程创建失败，面板将看不到退出码，GetLastError=" +
+        std::to_string(static_cast<unsigned long>(err)));
+  }
+
   return true;
 }
 

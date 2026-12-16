@@ -7,10 +7,13 @@
 // 这样 XY.Main 不需要链接 CEF。
 #include "xyl_command.h"
 
+#include <algorithm>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
+#include "../logger/xy_logger.h"
 #include "xyl_common.h"
 #include "xyl_launch.h"
 #include "xyl_mc.h"
@@ -135,25 +138,382 @@ bool LoadVersionJson(const std::string& version_id, std::string& out,
   return true;
 }
 
-std::string ResolveJavaExe() {
-  const std::string exe_dir = xyl::ExeDir();
-  const std::string candidates[] = {
-      xyl::JoinPath(xyl::JoinPath(xyl::JoinPath(exe_dir, "runtime"), "jdk-17"),
-                    "bin/java.exe"),
-      xyl::JoinPath(
-          xyl::JoinPath(xyl::JoinPath(xyl::JoinPath(xyl::JoinPath(exe_dir,
-                                                                 "testdata"),
-                                                    "jdk17"),
-                                      "jdk-17.0.21.1-full"),
-                        "bin"),
-          "java.exe"),
-  };
-  for (const auto& path : candidates) {
-    if (XY::OS::FileExists(path)) {
-      return path;
+// ---------------------------- Java 运行时探测 ----------------------------
+//
+// 探测顺序的设计理由：越"贴近本程序、越可预期"的来源越靠前。
+//   1. JAVA_HOME —— 用户/安装器显式指定，语义最明确；
+//   2. <exe>\runtime|jre|jdk —— 整合包自带的便携运行时，随包分发、版本可控；
+//   3. <exe>\testdata\jdk17 —— 仅保留给端到端自测脚本的旧路径（兼容用）；
+//   4. %ProgramFiles%\<发行商> —— 系统级安装的 JDK，版本可能不受控但通常可用；
+//   5. 注册表 —— 本次未实现（见下方说明）；
+//   6. PATH —— 最不确定的兜底，放最后。
+//
+// 全部只用 Win32（GetEnvironmentVariableW / FindFirstFileW / GetFileAttributesW），
+// 不产生异常，可在 CEF 回调线程里安全调用；UTF-8 与宽字符互转复用 xyl_common.h
+// 已有的包装，不重复造轮子。
+
+// 单条候选：绝对路径 + 来源标签（来源要能直接进 JSON 给页面展示）
+struct JavaCandidate {
+    std::string path;
+    std::string source;
+    bool exists = false;
+};
+
+// 候选条数上限：页面只展示这么多，避免把 PATH 里几十个目录全铺出来
+const std::size_t kJavaCandidateLimit = 20;
+
+// JSON 字符串转义。Windows 路径不会含双引号，但反斜杠**必须**转成 \\：
+// 否则页面 JSON.parse 会把 "\r" "\n" "\t" 之类的两字符序列当成控制字符，
+// 整个响应直接解析失败（这是本命令最关键的安全点）。
+std::string JsonEscape(const std::string& in) {
+    std::string out;
+    out.reserve(in.size() + 8);
+    for (char c : in) {
+        if (c == '\\') {
+            out += "\\\\";
+        } else if (c == '"') {
+            out += "\\\"";
+        } else if (static_cast<unsigned char>(c) < 0x20) {
+            out.push_back(' ');  // 控制字符兜底，宁可丢字符也不要产生非法 JSON
+        } else {
+            out.push_back(c);  // 其余字节（含 UTF-8 中文）原样透传
+        }
     }
-  }
-  return std::string();
+    return out;
+}
+
+// 读环境变量（宽字符读、UTF-8 出）。变量不存在或为空时返回空串。
+std::string ReadEnv(const wchar_t* name) {
+    const DWORD need = GetEnvironmentVariableW(name, nullptr, 0);
+    if (need == 0) {
+        return std::string();
+    }
+    std::vector<wchar_t> buf(static_cast<std::size_t>(need), L'\0');
+    const DWORD len = GetEnvironmentVariableW(name, buf.data(), need);
+    if (len == 0 || len >= need) {
+        return std::string();
+    }
+    return xyl::WideToUtf8(std::wstring(buf.data(), len));
+}
+
+// 目录是否存在（UTF-8 进）。路径含中文/空格都由 UTF-8->宽字符转换处理。
+bool DirExists(const std::string& path) {
+    if (path.empty()) {
+        return false;
+    }
+    const std::wstring w = xyl::Utf8ToWide(path);
+    if (w.empty()) {
+        return false;
+    }
+    const DWORD attr = GetFileAttributesW(w.c_str());
+    return attr != INVALID_FILE_ATTRIBUTES &&
+           (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+// 抠出名字里的数字段："jdk-17.0.21.1" -> {17,0,21,1}，"jre1.8.0_301" -> {1,8,0,301}。
+// 为什么要抠数字：纯字符串比较会把 "jdk-8u392" 排到 "jdk-17.0.21.1" 前面，正好与新到旧相反。
+std::vector<long long> VersionNumbers(const std::string& name) {
+    std::vector<long long> nums;
+    long long cur = -1;
+    for (char ch : name) {
+        if (ch >= '0' && ch <= '9') {
+            if (cur < 0) {
+                cur = 0;
+            }
+            // 防御：异常长的数字段封顶，避免溢出后排序结果错乱
+            if (cur < 1000000000LL) {
+                cur = cur * 10 + (ch - '0');
+            }
+        } else if (cur >= 0) {
+            nums.push_back(cur);
+            cur = -1;
+        }
+    }
+    if (cur >= 0) {
+        nums.push_back(cur);
+    }
+    return nums;
+}
+
+// 新到旧比较：数字段逐个降序；邻居相同则段数多者更新（17.0.21.1 > 17.0.21）；
+// 完全相同则按名字倒序，保证 std::sort 的比较严格弱序、结果稳定。
+bool VersionNewer(const std::string& a, const std::string& b) {
+    const std::vector<long long> na = VersionNumbers(a);
+    const std::vector<long long> nb = VersionNumbers(b);
+    const std::size_t n = na.size() < nb.size() ? na.size() : nb.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        if (na[i] != nb[i]) {
+            return na[i] > nb[i];
+        }
+    }
+    if (na.size() != nb.size()) {
+        return na.size() > nb.size();
+    }
+    return a > b;
+}
+
+// 列出目录下的一级子目录名（UTF-8），按版本从新到旧。读不到就返回空。
+std::vector<std::string> ListSubDirs(const std::string& dir) {
+    std::vector<std::string> names;
+    const std::wstring wdir = xyl::Utf8ToWide(dir);
+    if (wdir.empty()) {
+        return names;
+    }
+    std::wstring pattern = wdir;
+    if (!pattern.empty() && pattern.back() != L'\\' && pattern.back() != L'/') {
+        pattern.push_back(L'\\');
+    }
+    pattern += L'*';
+
+    WIN32_FIND_DATAW fd = {};
+    HANDLE h = FindFirstFileW(pattern.c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) {
+        return names;
+    }
+    do {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            continue;
+        }
+        // 跳过 "." 与 ".."
+        if (fd.cFileName[0] == L'.' &&
+            (fd.cFileName[1] == L'\0' ||
+             (fd.cFileName[1] == L'.' && fd.cFileName[2] == L'\0'))) {
+            continue;
+        }
+        const std::string name = xyl::WideToUtf8(fd.cFileName);
+        if (!name.empty()) {
+            names.push_back(name);
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+
+    std::sort(names.begin(), names.end(), VersionNewer);
+    return names;
+}
+
+// 去掉目录末尾的分隔符："C:\Java\" -> "C:\Java"。
+// 否则拼接后会得到 "C:\Java\\bin\javaw.exe"，Windows 虽能接受，但展示与日志很脏。
+std::string TrimTrailingSep(const std::string& dir) {
+    std::string out = dir;
+    while (!out.empty() && (out.back() == '\\' || out.back() == '/')) {
+        out.pop_back();
+    }
+    return out;
+}
+
+// 追加 <home>\bin\javaw.exe 与 <home>\bin\java.exe 两条候选。
+// 为什么先 javaw：MC 是 GUI 程序，javaw 不会在桌面上留一个黑框控制台；
+// 个别精简 JRE 不带 javaw，再退 java.exe（也是本文件历史上的用法）。
+void AddHomeCandidates(std::vector<JavaCandidate>& out, const std::string& home,
+                       const char* source) {
+    const std::string root = TrimTrailingSep(home);
+    if (root.empty()) {
+        return;
+    }
+    const std::string bin = xyl::JoinPath(root, "bin");
+    const char* exes[2] = {"javaw.exe", "java.exe"};
+    for (const char* exe : exes) {
+        if (out.size() >= kJavaCandidateLimit) {
+            return;
+        }
+        JavaCandidate c;
+        c.path = xyl::JoinPath(bin, exe);
+        c.source = source;
+        out.push_back(c);
+    }
+}
+
+// 展开一个"容器目录"：优先认它本身就是 JavaHome（root\bin 存在），
+// 否则把它的每个一级子目录当成 JavaHome（root\jdk-17.0.21.1\bin ...），
+// 子目录按版本从新到旧，因此新版本会先被尝试。
+void AddVersionedRoot(std::vector<JavaCandidate>& out, const std::string& root,
+                      const char* source) {
+    if (!DirExists(root)) {
+        return;
+    }
+    if (DirExists(xyl::JoinPath(root, "bin"))) {
+        AddHomeCandidates(out, root, source);
+    }
+    for (const std::string& sub : ListSubDirs(root)) {
+        if (out.size() >= kJavaCandidateLimit) {
+            return;
+        }
+        const std::string home = xyl::JoinPath(root, sub);
+        if (!DirExists(xyl::JoinPath(home, "bin"))) {
+            continue;
+        }
+        AddHomeCandidates(out, home, source);
+    }
+}
+
+// 按优先级生成完整候选链并填好 exists。
+std::vector<JavaCandidate> ProbeJavaCandidates() {
+    std::vector<JavaCandidate> out;
+    const std::string exe_dir = xyl::ExeDir();
+
+    // 1) JAVA_HOME：用户/安装器显式指定，最可信
+    AddHomeCandidates(out, ReadEnv(L"JAVA_HOME"), "JAVA_HOME");
+
+    // 2) 本程序自带的便携运行时：<exe>\runtime\jdk-17.0.21.1\bin\javaw.exe
+    //    runtime 放整合包自带的多版本；jre / jdk 兼容老的目录布局
+    const char* local_roots[3] = {"runtime", "jre", "jdk"};
+    for (const char* root : local_roots) {
+        AddVersionedRoot(out, xyl::JoinPath(exe_dir, root), root);
+    }
+
+    // 3) 旧自测路径（兼容保留：端到端脚本仍从这里取 JDK）
+    AddHomeCandidates(
+        out,
+        xyl::JoinPath(xyl::JoinPath(xyl::JoinPath(exe_dir, "testdata"), "jdk17"),
+                      "jdk-17.0.21.1-full"),
+        "testdata");
+
+    // 4) 系统级安装：%ProgramFiles% 下各发行商的版本目录
+    const std::string program_files = ReadEnv(L"ProgramFiles");
+    if (!program_files.empty()) {
+        const char* vendors[5] = {"Java", "Eclipse Adoptium", "BellSoft",
+                                  "Amazon Corretto", "Zulu"};
+        for (const char* vendor : vendors) {
+            AddVersionedRoot(out, xyl::JoinPath(program_files, vendor), vendor);
+            if (out.size() >= kJavaCandidateLimit) {
+                break;
+            }
+        }
+    }
+
+    // 5) 注册表 HKLM\SOFTWARE\JavaSoft\Java Runtime Environment / Java Development Kit
+    //    本次**跳过**：XY.Main 的 CMake 里没有链接 advapi32.lib（只有 API.OS 链了），
+    //    而本任务禁止改 CMakeLists.txt，硬调 RegOpenKeyExW 会给本 DLL 留下未解析
+    //    符号的链接风险；另外 32 位进程还需 KEY_WOW64_64KEY 才能看到 64 位 JDK，
+    //    收益不高。需要的机器上靠 JAVA_HOME 或 ProgramFiles 扫描即可覆盖。
+
+    // 6) 最后兜底：PATH 里逐个目录直找 javaw.exe / java.exe
+    const std::string path_env = ReadEnv(L"PATH");
+    std::size_t start = 0;
+    while (!path_env.empty() && start < path_env.size() &&
+           out.size() < kJavaCandidateLimit) {
+        const std::size_t semi = path_env.find(';', start);
+        const std::size_t end =
+            (semi == std::string::npos) ? path_env.size() : semi;
+        std::string dir = path_env.substr(start, end - start);
+        // 去掉可能包裹的引号与首尾空白（有的安装器会写 "C:\Program Files\java\bin"）
+        while (!dir.empty() &&
+               (dir.front() == '"' || dir.front() == ' ' || dir.front() == '\t')) {
+            dir.erase(0, 1);
+        }
+        while (!dir.empty() && (dir.back() == '"' || dir.back() == ' ' ||
+                                dir.back() == '\t' || dir.back() == '\r')) {
+            dir.pop_back();
+        }
+        if (!dir.empty()) {
+            dir = TrimTrailingSep(dir);
+        }
+        if (!dir.empty() && DirExists(dir)) {
+            const char* exes[2] = {"javaw.exe", "java.exe"};
+            for (const char* exe : exes) {
+                if (out.size() >= kJavaCandidateLimit) {
+                    break;
+                }
+                JavaCandidate c;
+                c.path = xyl::JoinPath(dir, exe);
+                c.source = "PATH";
+                out.push_back(c);
+            }
+        }
+        if (semi == std::string::npos) {
+            break;
+        }
+        start = semi + 1;
+    }
+
+    // 统一落一次存在性判定（只做一次，避免在遍历时反复查盘）
+    for (JavaCandidate& c : out) {
+        c.exists = XY::OS::FileExists(c.path);
+    }
+
+    // 各优先级来源贡献了几条候选：只写**一行** DEBUG，方便排查"为什么某一步没探测到"，
+    // 但不按候选逐条刷日志（PATH 一项就可能几十条，刷屏会淹没真正的错误）。
+    std::vector<std::pair<std::string, int>> stats;
+    for (const JavaCandidate& c : out) {
+        bool merged = false;
+        for (auto& kv : stats) {
+            if (kv.first == c.source) {
+                ++kv.second;
+                merged = true;
+                break;
+            }
+        }
+        if (!merged) {
+            stats.push_back(std::make_pair(c.source, 1));
+        }
+    }
+    std::string stats_line = "候选来源统计:";
+    for (const auto& kv : stats) {
+        stats_line += " " + kv.first + "=" + std::to_string(kv.second);
+    }
+    XY::Log::Write(XY::Log::kDebug, "java", stats_line.c_str(), false);
+
+    return out;
+}
+
+// 取第一个真实存在的可执行文件绝对路径；out_source 回传命中的来源。
+// 日志只记两行：命中那一条，或最终"全都没命中"的结论（不刷屏）。
+std::string ResolveJavaExe(std::string* out_source) {
+    const std::vector<JavaCandidate> list = ProbeJavaCandidates();
+    for (const JavaCandidate& c : list) {
+        if (!c.exists) {
+            continue;
+        }
+        if (out_source != nullptr) {
+            *out_source = c.source;
+        }
+        const std::string line =
+            "命中 " + c.path + "（来源 " + c.source + "，共探测 " +
+            std::to_string(list.size()) + " 个候选）";
+        XY::Log::Write(XY::Log::kInfo, "java", line.c_str(), false);
+        return c.path;
+    }
+    const std::string line = "未找到 Java 运行时：共探测 " +
+                             std::to_string(list.size()) + " 个候选，均不存在";
+    XY::Log::Write(XY::Log::kWarn, "java", line.c_str(), true);
+    if (out_source != nullptr) {
+        out_source->clear();
+    }
+    return std::string();
+}
+
+// 拼 /xyl/java/candidates 的响应：沿用本文件"手工拼 JSON"的风格，
+// 所有字符串字段一律过 JsonEscape（关键：\ -> \\）。
+std::string BuildJavaCandidatesJson() {
+    const std::vector<JavaCandidate> list = ProbeJavaCandidates();
+
+    std::string items;
+    std::string found;
+    std::string source;
+    for (std::size_t i = 0; i < list.size(); ++i) {
+        if (i > 0) {
+            items += ',';
+        }
+        const JavaCandidate& c = list[i];
+        if (found.empty() && c.exists) {
+            found = c.path;
+            source = c.source;
+        }
+        items += "{\"path\":\"" + JsonEscape(c.path) + "\",\"source\":\"" +
+                 JsonEscape(c.source) + "\",\"exists\":" +
+                 (c.exists ? "true" : "false") + "}";
+    }
+
+    const std::string hit = found.empty() ? std::string("(无)") : found;
+    XY::Log::Write(XY::Log::kDebug, "java",
+                   ("候选链查询：共 " + std::to_string(list.size()) +
+                    " 条，命中=" + hit)
+                       .c_str(),
+                   false);
+
+    return std::string("{\"ok\":true,\"data\":{\"found\":\"") +
+           JsonEscape(found) + "\",\"source\":\"" + JsonEscape(source) +
+           "\",\"candidates\":[" + items + "]}}";
 }
 
 void RunLaunchWorker(std::string version_id, std::string username,
@@ -184,7 +544,9 @@ void RunLaunchWorker(std::string version_id, std::string username,
   opt.username = username;
   opt.uuid = uuid;
   opt.access_token = access_token;
-  opt.java_exe = ResolveJavaExe();
+  // 走新的候选链：JAVA_HOME -> 自带 runtime/jre/jdk -> ProgramFiles -> PATH
+  std::string java_source;
+  opt.java_exe = ResolveJavaExe(&java_source);
   opt.game_dir = xyl::JoinPath(xyl::JoinPath(xyl::GameRoot(), "instances"), ver.id);
   std::string base = ServerBase();
   if (base.empty() || base.back() != '/') {
@@ -201,7 +563,8 @@ void RunLaunchWorker(std::string version_id, std::string username,
     xycef_push_log("__XYL_LAUNCH_FAILED__");
     return;
   }
-  sink("Java: " + opt.java_exe);
+  sink("Java: " + opt.java_exe +
+       (java_source.empty() ? std::string() : "（来源 " + java_source + "）"));
 
   if (!xyl::EnsureGameFiles(opt, ver, sink, error)) {
     sink("[x] 依赖准备失败: " + error);
@@ -251,6 +614,14 @@ extern "C" int xyl_launch_command(const char* path, const char* body,
     const std::string saved = XY::OS::ServerBase();
     const std::string json =
         "{\"ok\":true,\"data\":{\"serverBase\":\"" + saved + "\"}}";
+    respond(respond_ctx, 1, json.c_str());
+    return 1;
+  }
+
+  // ---- Java 运行时候选链（只读，供页面"环境自检"展示）----
+  // 全量返回按优先级排好的候选与实际存在性，便于用户排查"为什么启动不了"。
+  if (p == "/xyl/java/candidates") {
+    const std::string json = BuildJavaCandidatesJson();
     respond(respond_ctx, 1, json.c_str());
     return 1;
   }
