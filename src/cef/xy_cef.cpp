@@ -8,10 +8,12 @@
 #define XY_MODULE_CEF
 #define XYL_SHARED_BUILD
 
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <utility>
 
 #include <windows.h>
 
@@ -19,6 +21,7 @@
 #include "include/cef_browser.h"
 #include "include/cef_frame.h"
 #include "include/cef_scheme.h"
+#include "include/cef_task.h"
 #include "include/wrapper/cef_message_router.h"
 
 #include "../logger/xy_logger.h"
@@ -57,6 +60,45 @@ XyCefLocalCommandFn g_local_fn = nullptr;
 void* g_local_user = nullptr;
 
 void* g_app_raw = nullptr;  // create_app 交出去的那份引用
+
+// 关停标志。CefShutdown 之后 TID_UI 任务队列已不存在，任何再排队的执行请求
+// 都必须直接丢弃；置位与检查都用原子量，因为调用方全是普通线程。
+std::atomic<bool> g_shutting_down{false};
+
+// 把一次 ExecuteJavaScript 请求从任意线程搬到 UI 线程执行的任务对象。
+//
+// 为什么必须回 UI 线程：CEF 契约规定 CefBrowser / CefFrame 的这类调用只能在
+// 浏览器进程的 UI 线程发起。而本函数的调用方（xyl_launch.cpp 的 PipeReaderThread、
+// ProcessWaitThread，以及 RpcHandler 的 std::thread）都是原生线程，直接在那里调
+// frame->ExecuteJavaScript 属于未定义行为，长局必崩。
+//
+// 持有方式：任务自己持有 CefRefPtr<CefBrowser> 和 js 的拷贝，完全不依赖全局
+// g_client。这样即使排队期间用户关窗、或 xycef_shutdown 把 g_client 置空，
+// 任务手里这份引用依然有效，不会读到悬空对象。
+class XyExecJsTask : public CefTask {
+ public:
+  XyExecJsTask(CefRefPtr<CefBrowser> browser, std::string js)
+      : browser_(browser), js_(std::move(js)) {}
+
+  ~XyExecJsTask() override {}
+
+  void Execute() override {
+    // 只会由 CEF 在 UI 线程回调，这里取 frame 才是安全的。
+    if (!browser_) {
+      return;
+    }
+    CefRefPtr<CefFrame> frame = browser_->GetMainFrame();
+    if (frame) {
+      frame->ExecuteJavaScript(CefString(js_), CefString("xyl://internal"), 0);
+    }
+  }
+
+ private:
+  CefRefPtr<CefBrowser> browser_;
+  const std::string js_;
+
+  IMPLEMENT_REFCOUNTING(XyExecJsTask);
+};
 
 // respond 回调的上下文（栈上，仅在一次同步分发期间有效）
 struct RespondContext {
@@ -195,6 +237,8 @@ bool xycef_initialize(void* hinstance, const char* chromium_data_dir,
   if (!g_app) {
     g_app = new xyl::XylApp();
   }
+  // 允许 initialize/shutdown 成对重入（例如重启渲染进程）：初始化时复位关停标志。
+  g_shutting_down.store(false);
 
   CefMainArgs main_args(static_cast<HINSTANCE>(hinstance));
 
@@ -215,6 +259,9 @@ bool xycef_initialize(void* hinstance, const char* chromium_data_dir,
 }
 
 void xycef_shutdown() {
+  // 先置标志再 CefShutdown：置位之后所有执行请求一律丢弃，
+  // 绝不把任务排进一个已经（或正在）停止的 TID_UI 队列。
+  g_shutting_down.store(true);
   CefShutdown();
   g_client = nullptr;
   g_app = nullptr;
@@ -273,16 +320,42 @@ void xycef_close_browser() {
 }
 
 void xycef_execute_in_page(const char* js) {
-  if (!g_client || js == nullptr) {
+  // 入参空指针保护：调用方（日志推送等）可能传入 nullptr。
+  if (js == nullptr) {
+    return;
+  }
+  // 关停之后到达的请求直接丢弃：消息循环已停，排队不会被执行，
+  // 还可能在 CEF 内部已析构的队列上触发断言。
+  if (g_shutting_down.load()) {
+    return;
+  }
+  if (!g_client) {
     return;
   }
   CefRefPtr<CefBrowser> browser = g_client->GetBrowser();
   if (!browser) {
     return;
   }
-  CefRefPtr<CefFrame> frame = browser->GetMainFrame();
-  if (frame) {
-    frame->ExecuteJavaScript(CefString(js), CefString("xyl://internal"), 0);
+
+  // 先拷贝成 std::string：js 指向调用方的缓冲区，异步执行时早已失效。
+  const std::string code(js);
+
+  if (CefCurrentlyOn(TID_UI)) {
+    // 已经在 UI 线程：直接执行，省掉一次排队往返，日志实时性更好。
+    CefRefPtr<CefFrame> frame = browser->GetMainFrame();
+    if (frame) {
+      frame->ExecuteJavaScript(CefString(code), CefString("xyl://internal"), 0);
+    }
+    return;
+  }
+
+  // 其余线程（PipeReaderThread / ProcessWaitThread / RpcHandler 的 std::thread）
+  // 一律派发到 UI 线程，本函数自身不再触碰任何 CefBrowser/CefFrame 方法。
+  CefRefPtr<XyExecJsTask> task = new XyExecJsTask(browser, code);
+  if (!CefPostTask(TID_UI, task)) {
+    // 消息循环已停止：只记一行告警，本线程不做任何补救性的 CEF 调用。
+    xyl::LogFormat(
+        "[cef] WARN CefPostTask(TID_UI) 失败，丢弃一次 ExecuteJavaScript\n");
   }
 }
 

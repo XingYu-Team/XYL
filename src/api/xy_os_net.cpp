@@ -93,6 +93,98 @@ HINTERNET InetOpenUrl(HINTERNET session, const std::string& url) {
   return InternetOpenUrlW(session, wurl.c_str(), nullptr, 0, flags, 0);
 }
 
+// ---------------- 超时 ----------------
+//
+// 本模块原先直接把 timeout_ms 丢掉，WinINet 侧等于"无限等"：对端半开 TCP、
+// 或 IE 代理配置失效时，下载与拉版本清单永远不返回，启动器就永远停在
+// "正在准备版本"，kDownloadTimeoutMs=600000 事实上不存在。
+//
+// WinINet 的超时是**三档独立的单次等待**（建连 / 发送 / 接收），语义是
+// "这段时间内一个字节都没动"才算超时。它挡不住"慢速续传"——对端每几秒挤
+// 几十字节，每档都还没到点，连接就能拖到天荒地老。所以除了给句柄设三档，
+// 调用侧还必须自己拿 GetTickCount64() 记一个总时限，在读取循环里兜底中止。
+const int kDefaultConnectTimeoutMs = 15000;
+const int kDefaultTransferTimeoutMs = 30000;  // send / recv 的默认档
+const int kDefaultTotalTimeoutMs = 600000;    // timeout_ms<=0 时的总时限
+const int kConnectTimeoutCapMs = 30000;       // 建连单独收口，见下
+
+// 调试输出一行 WARN。本模块不依赖 XY.Logger.dll（os 是底层模块，不能反过来
+// 拉日志依赖），所以走 OutputDebugString：看不见也不影响下载，只在有人挂
+// 调试器 / DebugView 时能看到"超时到底设上了没"。
+void InetWarn(const std::string& text) {
+  const std::wstring w = Utf8ToWide(text.c_str());
+  if (!w.empty()) {
+    OutputDebugStringW(w.c_str());
+    OutputDebugStringW(L"\r\n");
+  }
+}
+
+// 给**请求句柄**（不是 session）设三档超时。
+//
+// 取值策略：
+//   timeout_ms <= 0  → 调用方没给预算，用保守默认（建连 15s、收/发 30s）；
+//   否则             → 建连取 min(timeout_ms, 30s)，收发直接用 timeout_ms。
+// 建连为什么单独收口：timeout_ms 可能是 600000 这种"整包下载预算"，拿它
+// 当建连超时会让"目标 IP 完全不通"这种最常见故障白等十分钟。
+//
+// InternetSetOptionW 失败只记一行 WARN 然后继续：设不上超时最多是卡在
+// 老行为上，没必要因此让整个下载失败——总时限那层还能兜住。
+void ApplyInetTimeouts(HINTERNET request, int timeout_ms) {
+  int connect_ms = 0;
+  int send_ms = 0;
+  int recv_ms = 0;
+  if (timeout_ms <= 0) {
+    connect_ms = kDefaultConnectTimeoutMs;
+    send_ms = kDefaultTransferTimeoutMs;
+    recv_ms = kDefaultTransferTimeoutMs;
+  } else {
+    connect_ms =
+        timeout_ms < kConnectTimeoutCapMs ? timeout_ms : kConnectTimeoutCapMs;
+    send_ms = timeout_ms;
+    recv_ms = timeout_ms;
+  }
+
+  struct TimeoutOption {
+    DWORD option;
+    int value;
+    const char* name;
+  };
+  const TimeoutOption items[] = {
+      {INTERNET_OPTION_CONNECT_TIMEOUT, connect_ms, "CONNECT_TIMEOUT"},
+      {INTERNET_OPTION_SEND_TIMEOUT, send_ms, "SEND_TIMEOUT"},
+      {INTERNET_OPTION_RECEIVE_TIMEOUT, recv_ms, "RECEIVE_TIMEOUT"},
+  };
+  const size_t count = sizeof(items) / sizeof(items[0]);
+  for (size_t i = 0; i < count; ++i) {
+    DWORD value = static_cast<DWORD>(items[i].value);
+    if (InternetSetOptionW(request, items[i].option, &value, sizeof(value)) !=
+        FALSE) {
+      continue;
+    }
+    const DWORD code = GetLastError();
+    InetWarn(std::string("[WARN] InternetSetOptionW ") + items[i].name +
+             " failed: " + LastErrorText(code));
+  }
+}
+
+// 总时限：把 timeout_ms 当作"这次传输总共允许多久"。
+// used_tick 是 GetTickCount64() 的起点（从 InternetOpen 之前就记，把建连、
+// 代理解析、TLS 握手的时间一起算进去）。
+// GetTickCount64 是单调递增的毫秒计数，没有 49.7 天回绕问题，做差即耗时。
+bool TotalTimeoutExpired(ULONGLONG used_tick, int timeout_ms) {
+  const ULONGLONG budget = static_cast<ULONGLONG>(
+      timeout_ms > 0 ? timeout_ms : kDefaultTotalTimeoutMs);
+  return GetTickCount64() - used_tick > budget;
+}
+
+// 统一的超时文案：调用方会把 err 原样写进日志，带上实际耗时才能区分
+// "一开始就连不上"和"下到一半才卡住"。
+std::string TimeoutMessage(const char* what, ULONGLONG start_tick) {
+  const unsigned long long elapsed =
+      static_cast<unsigned long long>(GetTickCount64() - start_tick);
+  return std::string(what) + " timeout after " + std::to_string(elapsed) + "ms";
+}
+
 }  // namespace
 
 extern "C" {
@@ -105,7 +197,8 @@ bool xyos_fetch_string(const char* url, int timeout_ms, char** out_str,
   }
   *out_str = nullptr;
   *out_len = 0;
-  (void)timeout_ms;
+  // 起点放在最前面：建连、代理解析、TLS 握手都算在这份总预算里。
+  const ULONGLONG start_tick = GetTickCount64();
 
   WinInetHandle session;
   session.h = InternetOpenW(L"XYL/0.1", INTERNET_OPEN_TYPE_PRECONFIG, nullptr,
@@ -122,10 +215,18 @@ bool xyos_fetch_string(const char* url, int timeout_ms, char** out_str,
     WriteErr(err, err_cap, msg.c_str());
     return false;
   }
+  // 句柄一拿到就设三档超时（InternetOpenUrlW 内部已经发完请求，这里是最早
+  // 能设的时机；仍早于任何 InternetReadFile）。
+  ApplyInetTimeouts(request.h, timeout_ms);
 
   std::string body;
   std::vector<char> buffer(16384);
   for (;;) {
+    // 三档超时挡不住慢速续传，这里按总时限硬中止。
+    if (TotalTimeoutExpired(start_tick, timeout_ms)) {
+      WriteErr(err, err_cap, TimeoutMessage("request", start_tick).c_str());
+      return false;
+    }
     DWORD read = 0;
     if (!InternetReadFile(request.h, buffer.data(),
                           static_cast<DWORD>(buffer.size()), &read)) {
@@ -167,7 +268,8 @@ bool xyos_download_file(const char* url, const char* dest, int timeout_ms,
   if (out_bytes != nullptr) {
     *out_bytes = 0;
   }
-  (void)timeout_ms;
+  // 起点放在最前面：建连、代理解析、TLS 握手都算在这份总预算里。
+  const ULONGLONG start_tick = GetTickCount64();
 
   WinInetHandle session;
   session.h = InternetOpenW(L"XYL/0.1", INTERNET_OPEN_TYPE_PRECONFIG, nullptr,
@@ -184,6 +286,8 @@ bool xyos_download_file(const char* url, const char* dest, int timeout_ms,
     WriteErr(err, err_cap, msg.c_str());
     return false;
   }
+  // 与 xyos_fetch_string 保持一致：句柄一拿到就设三档超时。
+  ApplyInetTimeouts(request.h, timeout_ms);
 
   const std::wstring wdest = Utf8ToWide(dest);
   HANDLE file = CreateFileW(wdest.c_str(), GENERIC_WRITE, 0, nullptr,
@@ -197,6 +301,12 @@ bool xyos_download_file(const char* url, const char* dest, int timeout_ms,
   long long total = 0;
   std::vector<char> buffer(65536);
   for (;;) {
+    // 三档超时挡不住慢速续传，这里按总时限硬中止；ok 仍为 false，
+    // 下面的清理分支会删掉写了一半的目标文件，返回码语义与原来一致。
+    if (TotalTimeoutExpired(start_tick, timeout_ms)) {
+      WriteErr(err, err_cap, TimeoutMessage("download", start_tick).c_str());
+      break;
+    }
     DWORD read = 0;
     if (!InternetReadFile(request.h, buffer.data(),
                           static_cast<DWORD>(buffer.size()), &read)) {

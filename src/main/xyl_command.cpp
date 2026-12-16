@@ -8,6 +8,9 @@
 #include "xyl_command.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <exception>
 #include <map>
 #include <mutex>
 #include <string>
@@ -1300,8 +1303,41 @@ bool ApplySettingsPatch(const std::string& req, ClientSettings& s,
   return true;
 }
 
+// ---------------------- /xyl/launch 的 native 侧互斥 ----------------------
+//
+// 为什么必须在这里挡住：页面侧的 launching 标志只能在**响应到达的那一刻**复位
+// （见 ui/app.js doLaunch 的 finally），而本命令是"先回 200 再在后台线程里准备"，
+// 于是整个依赖准备期（最多几千个 asset 的下载与校验）按钮都是可点的。
+// 第二次点击会起第二个 RunLaunchWorker，两个线程同时写 instances/<id>/assets/objects，
+// EnsureAssetObjects 会删掉另一边正在写的半截文件，表现为随机缺文件、校验失败。
+// 页面侧已经有 if (launching) return，但那只是 UI 提示；真正的闸门必须落在 native。
+std::atomic<bool> g_launching{false};
+
+// 本次启动流程的开始时间（steady_clock 毫秒）。只用于日志诊断：
+// 拒绝重复请求时把"上一轮已经跑了多久"写进日志，便于区分"正常准备中"和"真的卡死"。
+std::atomic<long long> g_launch_started_ms{0};
+
+long long MonotonicMs() {
+  return static_cast<long long>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+}
+
+// RAII 守卫：RunLaunchWorker 有多条退出路径（正常结束 + 4 个 early return），
+// 任何一处漏写 store(false) 都会让客户端此后再也启动不了（只能重启进程）。
+// 用析构函数收口，路径怎么变都不会漏。
+struct LaunchGuard {
+  ~LaunchGuard() {
+    g_launch_started_ms.store(0);
+    g_launching.store(false);
+  }
+};
+
 void RunLaunchWorker(std::string version_id, std::string username,
                      std::string uuid, std::string access_token) {
+  // 第一行就接管：下面所有 return（含未来新增的分支）都会经过 ~LaunchGuard。
+  LaunchGuard guard;
   xyl::LogSink sink = [](const std::string& line) {
     xycef_push_log(line.c_str());
   };
@@ -1394,26 +1430,36 @@ extern "C" int xyl_launch_command(const char* path, const char* body,
 
   // ---- 服务端地址配置（设置页用）----
   if (p == "/xyl/config/get") {
+    // 回显前必须过 JsonEscape：server.txt 是用户手填文件，
+    // 里面若含 " 或 \ 会直接拼出非法 JSON，页面 JSON.parse 失败后
+    // loadServerConfig 只能走"读取失败"分支（res.json 为 null）。
     const std::string base = XY::OS::ServerBase();
     const std::string json =
-        "{\"ok\":true,\"data\":{\"serverBase\":\"" + base + "\"}}";
+        "{\"ok\":true,\"data\":{\"serverBase\":\"" + JsonEscape(base) + "\"}}";
     respond(respond_ctx, 1, json.c_str());
     return 1;
   }
   if (p == "/xyl/config/set") {
     const std::string req = (body != nullptr) ? body : "";
     const std::string base = ExtractStringField(req, "serverBase");
+    // 两处失败一律走 RespondSettingsError（status 位 1 + ok:false + error.code）。
+    // 原因见该函数上方的注释：respond 的第二参数是"通道成功"，
+    // 传 0 会让页面 rpc() 的 onFailure 收到一句 Error 字符串，
+    // 这里精心写的 code/message 全部丢失，saveServerConfig 只剩"RPC 失败(0)"。
     if (base.empty()) {
-      respond(respond_ctx, 0, "缺少 serverBase 字段");
+      RespondSettingsError(respond, respond_ctx, "BAD_REQUEST",
+                           "缺少 serverBase 字段");
       return 1;
     }
     if (!XY::OS::SetServerBase(base)) {
-      respond(respond_ctx, 0, "保存失败：仅支持 http:// 或 https:// 地址");
+      RespondSettingsError(respond, respond_ctx, "SAVE_FAILED",
+                           "保存失败：仅支持 http:// 或 https:// 地址");
       return 1;
     }
+    // 成功回显的同样是被用户写入的值，转义不能漏
     const std::string saved = XY::OS::ServerBase();
     const std::string json =
-        "{\"ok\":true,\"data\":{\"serverBase\":\"" + saved + "\"}}";
+        "{\"ok\":true,\"data\":{\"serverBase\":\"" + JsonEscape(saved) + "\"}}";
     respond(respond_ctx, 1, json.c_str());
     return 1;
   }
@@ -1488,6 +1534,25 @@ extern "C" int xyl_launch_command(const char* path, const char* body,
     return 0;  // 不是本处理器负责的命令
   }
 
+  // 互斥闸门：必须在解析请求体之前抢，抢不到就直接拒。
+  // exchange 是原子的"测试并置位"，两个并发请求只有一个能拿到 false。
+  // 错误信封与 /xyl/settings/* 保持同一契约（status=1 + ok:false + error.code），
+  // 页面 doLaunch 只读 json.ok，status=0 会把它变成 onFailure 的 Error 字符串。
+  if (g_launching.exchange(true)) {
+    const long long started = g_launch_started_ms.load();
+    if (started > 0) {
+      XY::Log::Write(XY::Log::kWarn, "launch",
+                     ("拒绝重复启动请求：上一轮已进行 " +
+                      std::to_string((MonotonicMs() - started) / 1000) + " 秒")
+                         .c_str(),
+                     false);
+    }
+    respond(respond_ctx, 1,
+            "{\"ok\":false,\"error\":{\"code\":\"BUSY\",\"message\":\"正在准备/"
+            "启动中，请等待当前流程结束\"}}");
+    return 1;
+  }
+
   const std::string req = (body != nullptr) ? body : "";
   std::string version = ExtractStringField(req, "version");
   std::string username = ExtractStringField(req, "username");
@@ -1506,13 +1571,28 @@ extern "C" int xyl_launch_command(const char* path, const char* body,
     token = "0";
   }
 
-  // 先回响应（页面不 await），再起后台线程做繁重工作
+  // 记下起点：只给 BUSY 分支的日志和排障用，不参与任何判定
+  g_launch_started_ms.store(MonotonicMs());
+
+  // 先回响应（页面不 await），再起后台线程做繁重工作。
+  // version 来自请求体，是页面可控字符串，进 JSON 前同样过 JsonEscape。
   const std::string response =
-      "{\"ok\":true,\"data\":{\"accepted\":true,\"version\":\"" + version +
-      "\"}}";
+      "{\"ok\":true,\"data\":{\"accepted\":true,\"version\":\"" +
+      JsonEscape(version) + "\"}}";
   respond(respond_ctx, 1, response.c_str());
 
-  std::thread worker(RunLaunchWorker, version, username, uuid, token);
-  worker.detach();
+  // 线程起不来时（std::system_error：句柄/内存耗尽）worker 根本没执行，
+  // ~LaunchGuard 不会被触发，必须在这里手动放闸，否则进程内再也启动不了。
+  try {
+    std::thread worker(RunLaunchWorker, version, username, uuid, token);
+    worker.detach();
+  } catch (const std::exception& e) {
+    g_launch_started_ms.store(0);
+    g_launching.store(false);
+    XY::Log::Write(XY::Log::kError, "launch",
+                   ("创建工作线程失败: " + std::string(e.what())).c_str(), true);
+    xycef_push_log("__XYL_LAUNCH_FAILED__");
+    return 1;
+  }
   return 1;
 }
