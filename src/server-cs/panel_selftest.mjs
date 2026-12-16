@@ -295,7 +295,7 @@ async function main() {
     await req('POST', '/api/v1/admin/kick', {
       token: admin, body: { username: 'Ghost-Xff-1' }, headers: { 'X-Forwarded-For': '9.9.9.9' },
     });
-    const au = await req('GET', '/api/v1/admin/audit?limit=30', { token: admin });
+    const au = await req('GET', '/api/v1/admin/audit?limit=200', { token: admin });
     const hit = ((J(au).items) || []).find(i => /kick/.test(i.path));
     ok('伪造 X-Forwarded-For 不被采信（审计记为连接对端）',
       !!hit && hit.ip === '127.0.0.1', hit ? hit.ip : '(未找到 kick 记录)');
@@ -858,6 +858,8 @@ async function main() {
     const cfg0 = await req('GET', '/api/v1/admin/skinupload', { token: admin });
     ok('skinupload 配置 200', cfg0.status === 200 && has(J(cfg0), 'enabled'), cfg0.status + ' ' + cfg0.text.slice(0, 160));
     ok('默认关闭（防止一上线就对玩家开放写盘）', J(cfg0).enabled === false, J(cfg0).enabled);
+    // 脚本要可重复运行：先把每日上限调高，测完再恢复（否则同一天跑几轮就 429）
+    await req('POST', '/api/v1/admin/skinupload', { token: admin, body: { maxPerDay: 20 } });
     const ulog = await req('POST', '/api/v1/auth/login', { body: { username: TEST_USER, password: TEST_USER_PW } });
     const uTok = J(ulog).token;
     const before = await req('GET', '/api/v1/user/skin', { token: uTok });
@@ -877,6 +879,7 @@ async function main() {
     ok('非 PNG 被拒 400', bad.status === 400, bad.status + ' ' + bad.text.slice(0, 150));
     const del = await req('POST', '/api/v1/user/skin/delete', { token: uTok, body: {} });
     ok('删除自己皮肤 200', del.status === 200, del.status + ' ' + del.text.slice(0, 150));
+    await req('POST', '/api/v1/admin/skinupload', { token: admin, body: { maxPerDay: 3 } });
     const off = await req('POST', '/api/v1/admin/skinupload', { token: admin, body: { enabled: false } });
     ok('恢复为关闭 200', off.status === 200 && J(off).enabled === false, off.status + ' ' + off.text.slice(0, 150));
   }
