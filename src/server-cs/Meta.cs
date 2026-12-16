@@ -329,13 +329,19 @@ internal sealed class Meta
                 try
                 {
                     var fileRaw = await File.ReadAllTextAsync(path);
-                    if (fileRaw.Length > 0)
+                    // 与版本缓存同一口径：命中缓存不能只看"非空"。写入若中途崩溃会留下半截
+                    // JSON，它会被当成 manifest 接受 → VersionsAsync 502，更糟的是
+                    // FindVersionUrl 解析失败会被上层理解成"版本不存在"，对合法版本回 404。
+                    if (fileRaw.Length > 0 && IsValidJson(fileRaw))
                     {
                         _manifest = fileRaw;
                         _fetchedAt = now - age;
                         Log.Info($"manifest 命中文件缓存（{age}s 前）");
                         return _manifest;
                     }
+                    Log.Warn($"manifest 缓存损坏（{fileRaw.Length} 字节），删除并回源: {path}");
+                    try { File.Delete(path); }
+                    catch (Exception ex) { Log.Warn($"删除损坏的 manifest 缓存失败: {ex.Message}"); }
                 }
                 catch (Exception ex)
                 {
@@ -361,7 +367,13 @@ internal sealed class Meta
             }
             _manifest = raw;
             _fetchedAt = now;
-            try { await File.WriteAllTextAsync(path, raw, Utf8NoBom); }
+            // 原子写（.tmp + Move），与版本缓存/账号库同一手法，避免半截文件被当缓存
+            try
+            {
+                var tmp = path + ".tmp";
+                await File.WriteAllTextAsync(tmp, raw, Utf8NoBom);
+                File.Move(tmp, path, overwrite: true);
+            }
             catch (Exception ex) { Log.Warn($"写入 manifest 缓存失败: {ex.Message}"); }
             Log.Info($"manifest 已刷新并缓存 {raw.Length} 字节");
             return raw;

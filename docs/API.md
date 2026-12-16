@@ -372,7 +372,25 @@ GET /api/yggdrasil/sessionserver/session/minecraft/profile/{uuid}
 GET .../profile/{无皮肤玩家的 uuid}                          -> properties: []
 ```
 
+**玩家自助上传（已提供）**
+
+面板的「皮肤自助上传」功能提供三个用户侧端点（用**用户令牌**，不是管理员令牌）：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/v1/user/skin` | 查询自己的皮肤状态：`{enabled, username, model, updatedAt, url, uploadedToday, maxPerDay}` |
+| POST | `/api/v1/user/skin` | 体 `{model:"classic"\|"slim", pngBase64:"..."}`；返回 `{uploaded, model, bytes}` |
+| POST | `/api/v1/user/skin/delete` | 删除自己的皮肤 |
+
+约束（都是硬约束，改实现时别丢）：
+
+- **默认关闭**：`skinupload.json` 未配置即为关闭，上传返回 403 `FEATURE_DISABLED`；管理员在 `/admin/skinupload` 开启
+- **用户名只从令牌推导**（`Bearer` → `Accounts.Lookup` → `me.Username`），请求体里**不接受** `username` 字段
+- 请求体上限 1MB（base64）；PNG 校验交给 `SkinStore.Set`（magic / 64x64 或 64x32 / ≤256KB）
+- 每玩家每日上传次数上限可配（默认 3），超限 429 `TOO_MANY_UPLOADS`
+- 删除不受开关限制（关闭时仍允许撤掉自己已有的皮肤）
+
 **仍未实现**
 
-Yggdrasil 标准的材质上传接口（`PUT /api/user/profile/{uuid}/{textureType}`）未实现；
-皮肤目前经面板 `/admin/skins` 由管理员上传，玩家自助上传尚未提供。
+Yggdrasil 标准的材质上传接口（`PUT /api/user/profile/{uuid}/{textureType}`）未实现。
+

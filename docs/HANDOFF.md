@@ -4,7 +4,7 @@
 
 ## 1. 当前状态（已实测，不是推测）
 
-**37 个面板功能**，全部通过集成测试（411 项断言）。清单以运行时为准：`GET /api/v1/admin/features`。
+**37 个面板功能**，全部通过集成测试（437 项断言）。清单以运行时为准：`GET /api/v1/admin/features`。
 
 | 功能 id | 名称 |
 |---|---|
@@ -69,7 +69,7 @@ build-server-cs\out\xyl_server.exe
 node src\server-cs\panel_selftest.mjs http://127.0.0.1:7010 adminpw-test
 ```
 
-411 项断言，覆盖：主要功能页 200 + ALI 头 + 非 JSON 信封、功能清单、metrics 字段、logs 增量语义与下载头、
+437 项断言，覆盖：主要功能页 200 + ALI 头 + 非 JSON 信封、功能清单、metrics 字段、logs 增量语义与下载头、
 users 增删/CSV/重复建号/无 token 401、sessions 前缀吊销与吊销后令牌失效、audit 留痕 + CSV、
 cache 危险操作保护、公开状态页不泄露敏感字段、限流 429 + Retry-After、管理员改密与恢复、
 皮肤上传→profile textures→纹理 URL→删除、备份创建/下载/路径穿越/恢复/删除、
@@ -105,7 +105,7 @@ API 调试台 info、定时任务运行与 `auto-users-` 前缀。脚本会自�
    实测伪造 `X-Forwarded-For: 9.9.9.9` 后，审计里记录的仍是 `127.0.0.1`。
 4. 顺带补上：**安全响应头**（CSP / X-Frame-Options / nosniff / Referrer-Policy / Permissions-Policy，
    HTTPS 下加 HSTS）、**管理员令牌 TTL 可配**（`adminTokenMinutes`，默认 120）。
-5. `/admin/security` 自检扩到 **9 项**，当前配置下全绿。
+5. `/admin/security` 自检 **10 项**（HTTPS 启用时含 https-protocol），当前配置下全绿。
 
 **仍然存在的残余风险**（自检里标 warn，代码未消除，详见 SECURITY.md 第 4 节）：
 管理员令牌存 `localStorage`、运行期改密不回写配置文件、限流状态只在内存、审计文件可被篡改、

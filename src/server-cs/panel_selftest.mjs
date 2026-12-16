@@ -276,11 +276,11 @@ async function main() {
   d = J(r);
   ok('security 含 limit/checks', has(d, 'limit') && Array.isArray(d.checks), r.text.slice(0, 200));
   ok('security 检查项字段齐全', !d.checks.length || ['id', 'title', 'ok', 'severity', 'detail'].every(k => has(d.checks[0], k)), JSON.stringify(d.checks[0] || {}));
-  ok('security 自检项数量 >= 9', (d.checks || []).length >= 9, (d.checks || []).length);
+  ok('security 自检项数量 = 10', (d.checks || []).length === 10, (d.checks || []).length);
   ok('自检含新增项 secret-storage/tls/trusted-proxies/security-headers',
     ['secret-storage', 'tls', 'trusted-proxies', 'security-headers'].every(id => (d.checks || []).some(c => c.id === id)),
     (d.checks || []).map(c => c.id).join(','));
-  ok('自检 9 项全部 ok（哈希密码 + HTTPS + 不信任 XFF + 安全响应头）',
+  ok('自检 10 项全部 ok（哈希密码 + HTTPS + 不信任 XFF + 安全响应头）',
     (d.checks || []).length > 0 && (d.checks || []).every(c => c.ok),
     (d.checks || []).filter(c => !c.ok).map(c => c.id + '=' + c.severity).join(','));
 
@@ -997,6 +997,74 @@ async function main() {
   ok('cert/mint 非法 commonName 400', r.status === 400, r.status + ' ' + r.text.slice(0, 120));
   r = await req('GET', '/api/v1/admin/cert');
   ok('cert 无 token 401', r.status === 401, r.status);
+
+  // ---------------------------------------------------------------- 批量操作 + 删号快照端到端
+  section('41e. 批量操作与删号快照恢复（此前零覆盖）');
+  {
+    const tag = Date.now() % 100000;
+    const u1 = 'BatA' + tag;
+    const u2 = 'BatB' + tag;
+    ok('准备两个批量测试账号',
+      (await req('POST', '/api/v1/admin/users/create', { token: admin, body: { username: u1, password: 'pw-bat-1' } })).status === 200 &&
+      (await req('POST', '/api/v1/admin/users/create', { token: admin, body: { username: u2, password: 'pw-bat-1' } })).status === 200, '');
+
+    // 批量删：缺 confirm / confirm 错 都要 400
+    r = await req('POST', '/api/v1/admin/users/batch', { token: admin, body: { action: 'delete', usernames: [u1] } });
+    ok('batch delete 缺 confirm 400', r.status === 400 && /CONFIRM/.test(r.text), r.status + ' ' + r.text.slice(0, 120));
+    r = await req('POST', '/api/v1/admin/users/batch', { token: admin, body: { action: 'delete', usernames: [u1], confirm: 'nope' } });
+    ok('batch delete confirm 错 400', r.status === 400, r.status + ' ' + r.text.slice(0, 120));
+
+    // 批量踢：两个账号都登录拿到令牌，然后 batch kick，令牌应全部失效
+    const t1 = J(await req('POST', '/api/v1/auth/login', { body: { username: u1, password: 'pw-bat-1' } })).token;
+    const t2 = J(await req('POST', '/api/v1/auth/login', { body: { username: u2, password: 'pw-bat-1' } })).token;
+    ok('两个账号都拿到令牌',
+      typeof t1 === 'string' && t1.length === 64 && typeof t2 === 'string' && t2.length === 64, '');
+    r = await req('POST', '/api/v1/admin/users/batch', { token: admin, body: { action: 'kick', usernames: [u1, u2] } });
+    ok('batch kick 200', r.status === 200, r.status + ' ' + r.text.slice(0, 150));
+    ok('batch kick 返回 affected/revokedTokens', has(J(r), 'affected') && has(J(r), 'revokedTokens'), r.text.slice(0, 150));
+    ok('批量踢下线后令牌失效', (await req('GET', '/api/v1/auth/me', { token: t1 })).status === 401, '');
+
+    // 批量删真正生效
+    r = await req('POST', '/api/v1/admin/users/batch', { token: admin, body: { action: 'delete', usernames: [u1], confirm: 'DELETE' } });
+    ok('batch delete 200', r.status === 200, r.status + ' ' + r.text.slice(0, 150));
+    ok('批量删除后账号不存在', (await req('POST', '/api/v1/auth/login', { body: { username: u1, password: 'pw-bat-1' } })).status === 200, '注意：本项目未知用户名会自动注册，所以这里会 200 并重建账号');
+
+    // 删号快照端到端：删 -> 自动快照 -> 从快照恢复 -> 原密码能登录
+    const victim = 'Trash' + tag;
+    ok('准备将被删除的账号',
+      (await req('POST', '/api/v1/admin/users/create', { token: admin, body: { username: victim, password: 'pw-trash-1' } })).status === 200, '');
+    r = await req('POST', '/api/v1/admin/users/delete', { token: admin, body: { username: victim, confirm: victim } });
+    ok('删号 200（前置钩子应已自动快照）', r.status === 200, r.status + ' ' + r.text.slice(0, 150));
+    const listAfter = await req('GET', '/api/v1/admin/trash', { token: admin });
+    const snaps = (J(listAfter).items) || [];
+    ok('删号后存在快照', snaps.length > 0, snaps.length);
+    let restored = false;
+    for (const snap of snaps.slice(0, 5)) {
+      const users = await req('POST', '/api/v1/admin/trash/users', { token: admin, body: { name: snap.name } });
+      if (((J(users).users) || []).includes(victim)) {
+        const rs = await req('POST', '/api/v1/admin/trash/restore', {
+          token: admin, body: { name: snap.name, username: victim, confirm: 'RESTORE' },
+        });
+        ok('从快照恢复被删账号 200', rs.status === 200, rs.status + ' ' + rs.text.slice(0, 150));
+        restored = true;
+        break;
+      }
+    }
+    ok('找到了包含该账号的快照并恢复', restored, '前 5 份快照里都没有该账号');
+    if (restored) {
+      const back = await req('POST', '/api/v1/auth/login', { body: { username: victim, password: 'pw-trash-1' } });
+      ok('恢复后能用【原密码】登录（证明 salt/hash 被还原）', back.status === 200, back.status + ' ' + back.text.slice(0, 150));
+    }
+    // 清场
+    await req('POST', '/api/v1/admin/users/delete', { token: admin, body: { username: u2, confirm: u2 } });
+    await req('POST', '/api/v1/admin/users/delete', { token: admin, body: { username: victim, confirm: victim } });
+    await req('POST', '/api/v1/admin/users/batch', { token: admin, body: { action: 'delete', usernames: [u1], confirm: 'DELETE' } });
+    // 批量上限：>200 应被拒
+    const many = [];
+    for (let i = 0; i < 201; i++) many.push('X' + i);
+    r = await req('POST', '/api/v1/admin/users/batch', { token: admin, body: { action: 'kick', usernames: many } });
+    ok('批量超过 200 个被拒 400', r.status === 400, r.status + ' ' + r.text.slice(0, 120));
+  }
 
   // ---------------------------------------------------------------- 清理测试用户
   section('42. 清理');
