@@ -75,7 +75,6 @@ internal static class Metrics
         }
     }
 
-    /// <summary>最近 N 秒的请求数（N 上限 600）。</summary>
     /// <summary>
     /// 最近 N 秒的请求数（N 上限 600）。带 pathContains 时按最近 300 条明细过滤（近似）；
     /// 不带过滤时**走每秒环形桶**——明细表只有 300 条上限，用它在高流量下会严重低估。

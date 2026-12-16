@@ -800,7 +800,8 @@ internal static class LoginGuard
     private static long Now() => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 }
 
-/// <summary>安全自检清单：七项固定检查，每次读接口时现算（不看缓存）。</summary>
+/// <summary>安全自检清单：固定检查项，每次读接口时现算（不看缓存）。
+/// 实际项数：基础 9 项；HTTPS 启用时额外追加 https-protocol，共 10 项。</summary>
 internal static class SecurityReport
 {
     /// <summary>出厂测试密码：server.json 里若还是这个值，等于管理台对外敞开。</summary>
@@ -810,7 +811,7 @@ internal static class SecurityReport
     {
         var cfg = app.Config;
         var sessions = app.Admin.ActiveCount;
-        var list = new List<SecurityCheck>(7);
+        var list = new List<SecurityCheck>(10);
 
         // ① 出厂测试密码
         if (cfg.AdminPassword.Length == 0)

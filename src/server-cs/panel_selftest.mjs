@@ -943,6 +943,37 @@ async function main() {
   ok('bansx CSV 200 且是 text/csv', r.status === 200 && /text\/csv/.test(r.headers.get('content-type') || ''),
     r.status + ' ' + r.headers.get('content-type'));
 
+  // ---------------------------------------------------------------- 请求画像 / 弱口令体检
+  section('41c. 请求画像与弱口令体检');
+  r = await req('GET', '/admin/reqpulse');
+  ok('/admin/reqpulse 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
+  r = await req('GET', '/api/v1/admin/reqpulse', { token: admin });
+  ok('reqpulse 200', r.status === 200, r.status + ' ' + r.text.slice(0, 150));
+  {
+    const q = J(r);
+    ok('reqpulse 含 ips/uas/families/counts',
+      Array.isArray(q.ips) && Array.isArray(q.uas) && Array.isArray(q.families) && has(q, 'counts'), r.text.slice(0, 150));
+    ok('reqpulse 已采集到本次测试的请求（ips>0）', (q.counts && q.counts.ips) > 0, JSON.stringify(q.counts || {}));
+  }
+  r = await req('GET', '/api/v1/admin/reqpulse');
+  ok('reqpulse 无 token 401', r.status === 401, r.status);
+
+  r = await req('GET', '/admin/pwcheck');
+  ok('/admin/pwcheck 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
+  r = await req('GET', '/api/v1/admin/pwcheck?offset=0&limit=50', { token: admin });
+  ok('pwcheck 200', r.status === 200, r.status + ' ' + r.text.slice(0, 150));
+  {
+    const w = J(r);
+    ok('pwcheck 含 total/scanned/hits',
+      has(w, 'total') && has(w, 'scanned') && Array.isArray(w.hits), r.text.slice(0, 150));
+    // 关键：响应里绝不能出现明文密码或任何 hash（否则等于把账号库摘要暴露到接口层）
+    ok('pwcheck 响应不含 hash/salt/明文', !/pbkdf2|"hash"|"salt"|123456/.test(r.text), '疑似泄露');
+  }
+  r = await req('POST', '/api/v1/admin/pwcheck/reset', { token: admin, body: { username: TEST_USER, newPassword: 'pw-x-1', confirm: 'no' } });
+  ok('pwcheck 重置 confirm 不符 400', r.status === 400 && /CONFIRM/.test(r.text), r.status + ' ' + r.text.slice(0, 120));
+  r = await req('GET', '/api/v1/admin/pwcheck');
+  ok('pwcheck 无 token 401', r.status === 401, r.status);
+
   // ---------------------------------------------------------------- 清理测试用户
   section('42. 清理');
   const adminTok = admin;

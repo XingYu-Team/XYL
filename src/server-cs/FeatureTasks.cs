@@ -45,7 +45,10 @@ internal sealed class FeatureTasks : IFeature
     private const int MaxBackups = 30;
 
     /// <summary>审计文件轮转阈值：8MB。</summary>
-    private const long AuditRotateBytes = 8L * 1024 * 1024;
+    // 注意：审计模块自己每 2MB 就轮转 audit.jsonl（FeatureAudit 的 MaxFileBytes），
+    // 所以文件根本长不到 8MB —— 原来的 8MB 阈值让本任务永远不会触发（死任务）。
+    // 这里取 1.5MB，让它能在审计自身轮转之前真正起到"兜底检查"的作用。
+    private const long AuditRotateBytes = 1536L * 1024;
 
     /// <summary>运行记录环形缓冲上限。</summary>
     private const int MaxHistory = 200;

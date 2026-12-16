@@ -249,8 +249,16 @@ internal sealed class Meta
             if (File.Exists(cachedPath))
             {
                 var cached = await File.ReadAllTextAsync(cachedPath);
-                if (cached.Length > 0) return (200, Wrap(cached));
-                Log.Warn($"版本缓存为空，回源: {cachedPath}");
+                // 命中缓存不能只看"非空"：写入若中途崩溃会留下半截 JSON，
+                // 那种文件会被当成正常数据原样下发给所有客户端（静默毒化）。
+                // 所以这里必须校验 JSON 合法性，坏文件直接删掉并回源。
+                if (cached.Length > 0 && IsValidJson(cached))
+                {
+                    return (200, Wrap(cached));
+                }
+                Log.Warn($"版本缓存损坏（{cached.Length} 字节），删除并回源: {cachedPath}");
+                try { File.Delete(cachedPath); }
+                catch (Exception ex) { Log.Warn($"删除损坏的版本缓存失败: {ex.Message}"); }
             }
 
             var manifest = await EnsureManifestAsync();
@@ -272,7 +280,13 @@ internal sealed class Meta
             if (!IsValidJson(raw))
                 return (502, Json.Error("UPSTREAM_ERROR", $"版本 {id} 上游返回的不是合法 JSON"));
 
-            try { await File.WriteAllTextAsync(cachedPath, raw, Utf8NoBom); }
+            // 原子写：先写 .tmp 再 Move 替换，避免中途崩溃留下半截缓存（与 Accounts.Save 同一手法）
+            try
+            {
+                var tmp = cachedPath + ".tmp";
+                await File.WriteAllTextAsync(tmp, raw, Utf8NoBom);
+                File.Move(tmp, cachedPath, overwrite: true);
+            }
             catch (Exception ex) { Log.Warn($"写入版本缓存失败: {ex.Message}"); }
             Log.Info($"版本 {id} 已缓存 {raw.Length} 字节");
             return (200, Wrap(raw));
