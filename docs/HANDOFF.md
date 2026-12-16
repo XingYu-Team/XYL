@@ -1,30 +1,46 @@
 # 交接说明（XYL Server 面板功能）
 
-> 最后更新：2026-12-14 · 状态：**12 个功能全部交付并通过集成测试（183 项断言全绿）**
+> 最后更新：2026-12-16 · 状态：**功能数持续增长中，以 `GET /api/v1/admin/features` 与实际测试输出为准**
 
 ## 1. 当前状态（已实测，不是推测）
 
-| 功能 | 页面 | 接口 | 验证 |
-|---|---|---|---|
-| 仪表盘 `dashboard` | `/admin/dashboard` | `GET /api/v1/admin/metrics` | 200，指标/系统信息/60 秒序列齐全 |
-| 实时日志 `logs` | `/admin/logs` | `GET /api/v1/admin/logs`、`/download` | 200，增量游标/级别过滤/下载头正确 |
-| 审计留痕 `audit` | `/admin/audit` | `GET /api/v1/admin/audit`、`/export.csv` | 200，能记录 admin 登录与变更操作 |
-| 用户管理 `users` | `/admin/users` | `/list`、`/create`、`/delete`、`/batch`、`/export.csv` | 200，建号/删号/CSV/确认机制全过 |
-| 会话令牌 `sessions` | `/admin/sessions` | `GET .../sessions`、`/revoke`、`/revoke-all` | 200，只出令牌前缀，前缀吊销生效 |
-| 版本缓存 `cache` | `/admin/cache` | `GET .../cache`、`/warm`、`/delete` | 200，manifest 状态/占用/危险操作保护 |
-| 公开状态页 `status` | `/status` | `GET /api/v1/status` | 200，免鉴权且不泄露 bind/密码 |
-| 安全加固 `security` | `/admin/security` | `GET`、`/limit`、`/password` | 200，限流 429+Retry-After，自检 9 项全绿 |
-| 皮肤管理 `skins` | `/admin/skins` | `GET .../skins`、`/upload`、`/delete` | 200，上传/删除/纹理 URL/profile textures 全通 |
-| 备份恢复 `backup` | `/admin/backup` | `GET`、`/create`、`/download`、`/restore`、`/delete` | 200，路径穿越被拒，恢复走 confirm |
-| API 调试台 `apiconsole` | `/admin/apiconsole` | `GET .../apiconsole/info` | 200，服务端零转发（无 SSRF 面） |
-| 定时任务 `tasks` | `/admin/tasks` | `GET`、`/config`、`/run`、`/history` | 200，三任务可运行，自动备份用 `auto-users-` 前缀 |
+**28 个面板功能**，全部通过集成测试。清单以运行时为准：`GET /api/v1/admin/features`。
 
-基础设施同批完成并被验证：`Features.cs`（反射装配 + Pre/Observe/LogTee 三钩子）、`Metrics.cs`、
-`Shell.cs`、`SkinStore.cs`（皮肤库 + Yggdrasil textures 接入）、`ServerSecurity.cs`（密码哈希/受信代理/自签证书）、
-面板 UI kit、共享原语。原有三页 `/auth/login`、`/user`、`/admin` 无回归。
+| 功能 id | 名称 |
+|---|---|
+| `about` | 关于 |
+| `apiconsole` | API 调试台 |
+| `audit` | 审计留痕 |
+| `backup` | 备份与恢复 |
+| `bans` | 封禁管理 |
+| `cache` | 版本缓存 |
+| `configview` | 生效配置 |
+| `dashboard` | 仪表盘 |
+| `deploy` | 部署助手 |
+| `export` | 数据导出 |
+| `growth` | 用户增长 |
+| `logs` | 实时日志 |
+| `maintenance` | 维护模式 |
+| `messages` | 站内信 |
+| `notices` | 公告栏 |
+| `online` | 最近进服 |
+| `registration` | 注册开关 |
+| `report` | 访问报表 |
+| `schedule` | 维护计划 |
+| `security` | 安全加固 |
+| `sessions` | 会话管理 |
+| `skinpool` | 皮肤批处理 |
+| `skins` | 皮肤管理 |
+| `status` | 公开状态页 |
+| `tasks` | 定时任务 |
+| `trash` | 删号快照 |
+| `users` | 用户管理 |
+| `ygtest` | Yggdrasil 自检 |
 
-已装配清单可随时查：`GET /api/v1/admin/features` → `count: 12`。
-
+**基础设施（同批完成并被验证）**：`Features.cs`（反射装配 + Pre/Observe/LogTee 三钩子）、`Metrics.cs`（请求指标）、
+`Shell.cs`（页面外壳）、`SkinStore.cs`（皮肤库 + Yggdrasil textures）、`ServerSecurity.cs`（密码哈希/受信代理/自签证书）、
+面板 UI kit（`Panel.Css`）、共享原语（`Accounts` 建号删号令牌快照、`Meta` 缓存管理、`AdminAuth` 改密与 TTL）。
+核心三页 `/auth/login`、`/user`、`/admin` 无回归。
 ## 2. 怎么跑起来（这一步最容易忘）
 
 ```bat
@@ -44,7 +60,7 @@ build-server-cs\out\xyl_server.exe
 node src\server-cs\panel_selftest.mjs http://127.0.0.1:7010 adminpw-test
 ```
 
-183 项断言，覆盖：12 个功能页 200 + ALI 头 + 非 JSON 信封、功能清单、metrics 字段、logs 增量语义与下载头、
+336 项断言，覆盖：主要功能页 200 + ALI 头 + 非 JSON 信封、功能清单、metrics 字段、logs 增量语义与下载头、
 users 增删/CSV/重复建号/无 token 401、sessions 前缀吊销与吊销后令牌失效、audit 留痕 + CSV、
 cache 危险操作保护、公开状态页不泄露敏感字段、限流 429 + Retry-After、管理员改密与恢复、
 皮肤上传→profile textures→纹理 URL→删除、备份创建/下载/路径穿越/恢复/删除、
@@ -93,7 +109,7 @@ API 调试台 info、定时任务运行与 `auto-users-` 前缀。脚本会自�
      不要急着归因为"某个机制不可靠"——个体的失败不会这么整齐。
    - **写法**：子智能体应**写完一个文件立刻返回**，别攒到最后一起报；这样宿主崩溃时已完成的成果能保住。
      2026-12-14 这一轮 4 个全部一次到位（logs/users/cache/security），就是因为加了这条约束。
-2. 8 个功能的 HTML/JS 都**没有在真浏览器里逐页点过**——验证靠的是集成测试（页面 200、带 ALI、结构正确、
+2. 各功能的 HTML/JS 都**没有在真浏览器里逐页点过**——验证靠的是集成测试（页面 200、带 ALI、结构正确、
    零 `innerHTML`、令牌只出前缀）与代码审查。样式细节（布局、暗色日志区观感）未经人眼确认。
 3. `GET /` 是 200 + meta refresh 到面板（不是 302）；ALI 头只加在 HTML 页，JSON 响应不加。
 
@@ -102,6 +118,6 @@ API 调试台 info、定时任务运行与 `auto-users-` 前缀。脚本会自�
 - `src/server-cs/Features.cs` — 功能注册/分发/钩子骨架（新增功能不用改它）
 - `src/server-cs/Metrics.cs` — 请求指标
 - `src/server-cs/Shell.cs` — 页面外壳与格式化
-- `src/server-cs/Feature*.cs` — 8 个功能模块，每个一个文件、互不依赖
+- `src/server-cs/Feature*.cs` — 各功能模块，每个一个文件、互不依赖（数量以 `/api/v1/admin/features` 为准）
 - `docs/PANEL.md` — 面板模块机制 + 新增功能模板
-- `src/server-cs/panel_selftest.mjs` — 集成测试（142 断言）
+- `src/server-cs/panel_selftest.mjs` — 集成测试（断言数随功能增长，以实际运行结果为准）

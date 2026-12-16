@@ -56,6 +56,8 @@ const TEST_USER_PW = 'pw-panel-1';
 // 限流测试专用：必须是"已存在的账号 + 错密码"才能产生真正的登录失败。
 // 注意：本项目 /api/v1/auth/login 对不存在的用户名会自动注册并返回 200，
 // 所以拿随机用户名 + 错密码打过去根本不算失败，测不出限流。
+const OTHER_USER = 'PanelOther1';
+const OTHER_USER_PW = 'pw-other-1';
 const RATE_USER = 'PanelRate1';
 const RATE_USER_PW = 'right-pw-1';
 
@@ -103,7 +105,7 @@ async function main() {
   if (!admin) { finish(); return; }
 
   // 预清理：上一次运行若中途失败可能留下测试账号，先删掉，保证脚本可重复运行
-  for (const u of [TEST_USER, RATE_USER]) {
+  for (const u of [TEST_USER, RATE_USER, OTHER_USER]) {
     await req('POST', '/api/v1/admin/users/delete', { token: admin, body: { username: u, confirm: u } });
   }
 
@@ -429,14 +431,389 @@ async function main() {
   r = await req('GET', '/api/v1/admin/tasks/history?limit=10', { token: admin });
   ok('tasks/history 200 含 items', r.status === 200 && Array.isArray(J(r).items), r.status + ' ' + r.text);
 
+  // ---------------------------------------------------------------- 公告栏
+  section('18. 公告栏');
+  r = await req('GET', '/notice');
+  ok('/notice 公开页 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
+  ok('/notice 带 ALI 头', r.headers.get('x-authlib-injector-api-location') === '/api/yggdrasil/', r.headers.get('x-authlib-injector-api-location'));
+  r = await req('GET', '/api/v1/notice');
+  ok('公开公告接口 200（无需鉴权）', r.status === 200, r.status + ' ' + r.text);
+  ok('公告含 count/items', has(J(r), 'count') && Array.isArray(J(r).items), r.text.slice(0, 200));
+  r = await req('GET', '/admin/notices');
+  ok('/admin/notices 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
+  {
+    const save = await req('POST', '/api/v1/admin/notices/save', {
+      token: admin, body: { title: '自动化测试公告', body: '第一行\n第二行', level: 'info', enabled: true },
+    });
+    ok('新建公告 200', save.status === 200, save.status + ' ' + save.text);
+    const nid = J(save).id || '';
+    ok('公告返回 id', typeof nid === 'string' && nid.length > 0, nid);
+    const pub = await req('GET', '/api/v1/notice');
+    ok('公开接口能看到启用中的公告', (J(pub).items || []).some(x => x.title === '自动化测试公告'), JSON.stringify((J(pub).items || []).map(x => x.title)));
+    const longTitle = await req('POST', '/api/v1/admin/notices/save', {
+      token: admin, body: { title: 'x'.repeat(120), body: 'b', level: 'info', enabled: true },
+    });
+    ok('标题超长被拒 400', longTitle.status === 400, longTitle.status + ' ' + longTitle.text.slice(0, 120));
+    const off = await req('POST', '/api/v1/admin/notices/toggle', { token: admin, body: { id: nid, enabled: false } });
+    ok('停用公告 200', off.status === 200, off.status + ' ' + off.text);
+    const pub2 = await req('GET', '/api/v1/notice');
+    ok('停用后公开接口看不到', !(J(pub2).items || []).some(x => x.title === '自动化测试公告'), '');
+    const del = await req('POST', '/api/v1/admin/notices/delete', { token: admin, body: { id: nid } });
+    ok('删除公告 200', del.status === 200, del.status + ' ' + del.text);
+    // XSS：正文里的 HTML 必须以转义形式出现在公开页
+    const xss = await req('POST', '/api/v1/admin/notices/save', {
+      token: admin, body: { title: 'XSS 检查', body: '<img src=x onerror=alert(1)>', level: 'warn', enabled: true },
+    });
+    ok('含 HTML 的正文可保存（服务端当纯文本）', xss.status === 200, xss.status + ' ' + xss.text.slice(0, 120));
+    if (xss.status === 200) {
+      const pg = await req('GET', '/notice');
+      ok('公开页把 HTML 转义输出（无未转义的 <img onerror>）',
+        /&lt;img\s+src=x/.test(pg.text) && !/<img\s+src=x\s+onerror/.test(pg.text), '转义检查失败');
+      await req('POST', '/api/v1/admin/notices/delete', { token: admin, body: { id: J(xss).id } });
+    }
+    const noTok = await req('POST', '/api/v1/admin/notices/save', { body: { title: 'x', body: 'y', level: 'info', enabled: true } });
+    ok('保存公告无 token 401', noTok.status === 401, noTok.status);
+  }
+
+  // ---------------------------------------------------------------- 生效配置
+  section('19. 生效配置视图');
+  r = await req('GET', '/admin/config');
+  ok('/admin/config 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
+  r = await req('GET', '/api/v1/admin/config', { token: admin });
+  ok('config 200', r.status === 200, r.status + ' ' + r.text.slice(0, 200));
+  {
+    const c = J(r);
+    for (const k of ['network', 'security', 'storage', 'runtime', 'restartRequired']) {
+      ok(`config 含 ${k}`, has(c, k), r.text.slice(0, 200));
+    }
+    ok('network 含 bind/port', has(c.network, 'bind') && has(c.network, 'port'), JSON.stringify(c.network || {}));
+    ok('security 含 adminPasswordSource', has(c.security, 'adminPasswordSource'), JSON.stringify(c.security || {}));
+    ok('响应不含任何密码值', !/pbkdf2-sha256\$/.test(r.text) && !/"adminPassword"\s*:/.test(r.text), '疑似泄露');
+    ok('响应不含证书口令', !/certPassword/i.test(r.text), '疑似泄露');
+  }
+  r = await req('GET', '/api/v1/admin/config');
+  ok('config 无 token 401', r.status === 401, r.status);
+
+  // ---------------------------------------------------------------- 用户增长
+  section('20. 用户增长');
+  r = await req('GET', '/admin/growth');
+  ok('/admin/growth 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
+  r = await req('GET', '/api/v1/admin/growth?days=7', { token: admin });
+  ok('growth 200', r.status === 200, r.status + ' ' + r.text.slice(0, 200));
+  {
+    const g = J(r);
+    ok('growth 含 total/online/series', has(g, 'total') && has(g, 'online') && Array.isArray(g.series), r.text.slice(0, 200));
+    ok('series 长度等于 days', g.series.length === 7, g.series.length);
+    ok('series 元素含 date/added/cumulative',
+      !g.series.length || ['date', 'added', 'cumulative'].every(k => has(g.series[0], k)), JSON.stringify(g.series[0] || {}));
+    ok('cumulative 单调不减',
+      g.series.every((s, i) => i === 0 || s.cumulative >= g.series[i - 1].cumulative), '');
+  }
+  r = await req('GET', '/api/v1/admin/growth?days=9999', { token: admin });
+  ok('days 越界有明确处理（400 或夹取到 ≤365）', r.status === 400 || (J(r).days <= 365), r.status + ' days=' + (J(r).days));
+
+  // ---------------------------------------------------------------- 部署助手
+  section('21. 部署助手');
+  r = await req('GET', '/admin/deploy');
+  ok('/admin/deploy 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
+  r = await req('GET', '/api/v1/admin/deploy?domain=xyl.example.com', { token: admin });
+  ok('deploy 200', r.status === 200, r.status + ' ' + r.text.slice(0, 200));
+  {
+    const d = J(r);
+    ok('deploy 含 snippets/warnings/upstream', Array.isArray(d.snippets) && Array.isArray(d.warnings) && has(d, 'upstream'), r.text.slice(0, 200));
+    ok('snippets 覆盖 caddy/nginx', (d.snippets || []).some(s => /caddy/i.test(s.id)) && (d.snippets || []).some(s => /nginx/i.test(s.id)),
+      (d.snippets || []).map(s => s.id).join(','));
+    ok('上游端口取自当前配置', String(d.upstream || '').includes(String(J(await req('GET', '/api/v1/admin/config', { token: admin })).network.port)), d.upstream);
+    ok('生成内容不含凭据', !/certPassword|adminPassword|pbkdf2/i.test(r.text), '疑似泄露');
+  }
+  r = await req('GET', '/api/v1/admin/deploy?domain=' + encodeURIComponent('bad domain; rm -rf /'), { token: admin });
+  ok('非法域名被拒 400', r.status === 400, r.status + ' ' + r.text.slice(0, 120));
+
+  // ---------------------------------------------------------------- 访问报表
+  section('23. 访问报表');
+  r = await req('GET', '/admin/report');
+  ok('/admin/report 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
+  r = await req('GET', '/api/v1/admin/report?hours=24', { token: admin });
+  ok('report 200', r.status === 200, r.status + ' ' + r.text.slice(0, 200));
+  {
+    const rep = J(r);
+    ok('report 含 summary/series', has(rep, 'summary') && Array.isArray(rep.series), r.text.slice(0, 200));
+    ok('summary 字段齐全',
+      ['requests', 'c2xx', 'c4xx', 'c5xx', 'loginAttempts', 'loginFailures'].every(k => has(rep.summary, k)),
+      JSON.stringify(rep.summary || {}).slice(0, 200));
+    ok('series 元素含 hour/requests',
+      !rep.series.length || ['hour', 'requests'].every(k => has(rep.series[0], k)), JSON.stringify(rep.series[0] || {}));
+    ok('报表已记录本次测试的请求（>0）', rep.summary.requests > 0, rep.summary.requests);
+    ok('报表统计到登录失败', rep.summary.loginFailures > 0, rep.summary.loginFailures);
+  }
+  r = await req('GET', '/api/v1/admin/report/export.csv?hours=24', { token: admin });
+  ok('report CSV 200 且是 text/csv', r.status === 200 && /text\/csv/.test(r.headers.get('content-type') || ''),
+    r.status + ' ' + r.headers.get('content-type'));
+  r = await req('GET', '/api/v1/admin/report?hours=9999', { token: admin });
+  ok('hours 越界有明确处理（400 或夹取）', r.status === 400 || (J(r).hours <= 168), r.status + ' hours=' + J(r).hours);
+
+  // ---------------------------------------------------------------- 皮肤批处理
+  section('24. 皮肤批处理');
+  r = await req('GET', '/admin/skinpool');
+  ok('/admin/skinpool 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
+  r = await req('GET', '/api/v1/admin/skinpool', { token: admin });
+  ok('skinpool 200', r.status === 200, r.status + ' ' + r.text.slice(0, 200));
+  {
+    const sp = J(r);
+    ok('skinpool 含 skins/withSkin/withoutSkin/defaults',
+      ['skins', 'withSkin', 'withoutSkin', 'defaults'].every(k => has(sp, k)), r.text.slice(0, 200));
+    ok('defaults 含 classic/slim', has(sp.defaults, 'classic') && has(sp.defaults, 'slim'), JSON.stringify(sp.defaults || {}));
+  }
+  r = await req('GET', '/api/v1/admin/skinpool/export.zip', { token: admin });
+  ok('导出 zip 200 且是 zip', r.status === 200 && /zip/.test(r.headers.get('content-type') || ''),
+    r.status + ' ' + r.headers.get('content-type'));
+  r = await req('POST', '/api/v1/admin/skinpool/import', { token: admin, body: { notZip: true } });
+  ok('非 zip 导入被拒（4xx）', r.status >= 400 && r.status < 500, r.status + ' ' + r.text.slice(0, 120));
+  r = await req('POST', '/api/v1/admin/skinpool/apply-default', { token: admin, body: { model: 'classic', confirm: 'APPLY' } });
+  ok('默认皮肤不存在时 apply 被拒（404/400）', r.status === 404 || r.status === 400, r.status + ' ' + r.text.slice(0, 120));
+
+  // ---------------------------------------------------------------- 注册开关
+  section('25. 注册开关');
+  r = await req('GET', '/api/v1/admin/access', { token: admin });
+  ok('access 200 含 mode/list', r.status === 200 && has(J(r), 'mode') && Array.isArray(J(r).list), r.text.slice(0, 200));
+  const origMode = J(r).mode || 'open';
+  {
+    // 切 closed：新用户名必须被拒，已有账号仍可登录
+    const close = await req('POST', '/api/v1/admin/access', { token: admin, body: { mode: 'closed' } });
+    ok('切换到 closed 200', close.status === 200, close.status + ' ' + close.text.slice(0, 150));
+    const fresh = await req('POST', '/api/v1/auth/login', { body: { username: 'BrandNewUserZ', password: 'pw1' } });
+    ok('closed 下新用户名注册被拒 403', fresh.status === 403, fresh.status + ' ' + fresh.text.slice(0, 150));
+    const old = await req('POST', '/api/v1/auth/login', { body: { username: TEST_USER, password: TEST_USER_PW } });
+    ok('closed 下已有账号仍可登录', old.status === 200, old.status + ' ' + old.text.slice(0, 150));
+    const yg = await req('POST', '/api/yggdrasil/authserver/authenticate', { body: { username: 'BrandNewUserZ2', password: 'pw1' } });
+    ok('closed 下 Yggdrasil 新用户被拒', yg.status === 403 || yg.status === 401, yg.status + ' ' + yg.text.slice(0, 150));
+    ok('Yggdrasil 拒绝体是原生格式（无 ok 信封）',
+      !/"ok"\s*:/.test(yg.text) && /error/i.test(yg.text), yg.text.slice(0, 150));
+    const badMode = await req('POST', '/api/v1/admin/access', { token: admin, body: { mode: 'nonsense' } });
+    ok('非法 mode 400', badMode.status === 400, badMode.status + ' ' + badMode.text.slice(0, 120));
+    // 务必恢复，否则后面的清理会把测试账号当"新用户"拒绝
+    const restore = await req('POST', '/api/v1/admin/access', { token: admin, body: { mode: origMode } });
+    ok('恢复原模式 200', restore.status === 200, restore.status + ' ' + restore.text.slice(0, 120));
+    const back = await req('POST', '/api/v1/auth/login', { body: { username: TEST_USER, password: TEST_USER_PW } });
+    ok('恢复后登录正常', back.status === 200, back.status);
+  }
+
+  // ---------------------------------------------------------------- 维护模式（最后做：最"破坏性"）
+  section('26. 维护模式');
+  r = await req('GET', '/api/v1/admin/maintenance', { token: admin });
+  ok('maintenance 200 且默认关闭', r.status === 200 && J(r).enabled === false, r.status + ' ' + r.text.slice(0, 150));
+  ok('放行清单非空（≥5 条）', Array.isArray(J(r).allowedPaths) && J(r).allowedPaths.length >= 5,
+    (J(r).allowedPaths || []).length);
+  {
+    const on = await req('POST', '/api/v1/admin/maintenance', { token: admin, body: { enabled: true } });
+    ok('开启维护 200', on.status === 200 && J(on).enabled === true, on.status + ' ' + on.text.slice(0, 150));
+    const health = await req('GET', '/api/v1/health');
+    ok('维护中健康检查仍放行 200', health.status === 200, health.status);
+    const blocked = await req('GET', '/api/v1/meta/versions');
+    ok('维护中普通接口 503', blocked.status === 503, blocked.status + ' ' + blocked.text.slice(0, 150));
+    ok('503 带 Retry-After', Number(blocked.headers.get('retry-after') || 0) > 0, blocked.headers.get('retry-after'));
+    ok('503 是 MAINTENANCE 信封', /MAINTENANCE/.test(blocked.text), blocked.text.slice(0, 150));
+    const yg = await req('GET', '/api/yggdrasil/');
+    ok('维护中 Yggdrasil 403 且是原生体', yg.status === 403 && !/"ok"\s*:/.test(yg.text),
+      yg.status + ' ' + yg.text.slice(0, 150));
+    const adminStill = await req('GET', '/api/v1/admin/maintenance', { token: admin });
+    ok('维护中管理接口仍可访问（管理员没被锁在外面）', adminStill.status === 200, adminStill.status);
+    const off = await req('POST', '/api/v1/admin/maintenance', { token: admin, body: { enabled: false } });
+    ok('关闭维护 200', off.status === 200 && J(off).enabled === false, off.status + ' ' + off.text.slice(0, 150));
+    const after = await req('GET', '/api/v1/meta/versions');
+    ok('关闭维护后恢复（200 或 502 上游不可达）', after.status === 200 || after.status === 502, after.status);
+  }
+
+  // ---------------------------------------------------------------- 封禁
+  section('27. 封禁管理');
+  r = await req('GET', '/admin/bans');
+  ok('/admin/bans 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
+  r = await req('GET', '/api/v1/admin/bans', { token: admin });
+  ok('bans 200 含 active/items', r.status === 200 && has(J(r), 'active') && Array.isArray(J(r).items), r.text.slice(0, 200));
+  {
+    const add = await req('POST', '/api/v1/admin/bans/add', {
+      token: admin, body: { username: TEST_USER, reason: '自动化测试封禁', durationMinutes: 60 },
+    });
+    ok('封禁账号 200', add.status === 200, add.status + ' ' + add.text.slice(0, 150));
+    const blocked = await req('POST', '/api/v1/auth/login', { body: { username: TEST_USER, password: TEST_USER_PW } });
+    ok('被封禁后登录被拒 403', blocked.status === 403 && /BAN/i.test(blocked.text), blocked.status + ' ' + blocked.text.slice(0, 150));
+    const yg = await req('POST', '/api/yggdrasil/authserver/authenticate', { body: { username: TEST_USER, password: TEST_USER_PW } });
+    ok('被封禁后 Yggdrasil 登录被拒 403', yg.status === 403, yg.status + ' ' + yg.text.slice(0, 150));
+    ok('Yggdrasil 封禁体是原生格式（无 ok 信封）', !/"ok"\s*:/.test(yg.text), yg.text.slice(0, 150));
+    const lift = await req('POST', '/api/v1/admin/bans/lift', { token: admin, body: { username: TEST_USER } });
+    ok('解封 200', lift.status === 200, lift.status + ' ' + lift.text.slice(0, 150));
+    const after = await req('POST', '/api/v1/auth/login', { body: { username: TEST_USER, password: TEST_USER_PW } });
+    ok('解封后可以正常登录', after.status === 200, after.status + ' ' + after.text.slice(0, 150));
+    const ghost = await req('POST', '/api/v1/admin/bans/add', { token: admin, body: { username: 'NoSuchUserZZ', reason: 'x', durationMinutes: 60 } });
+    ok('封禁不存在的账号 404', ghost.status === 404, ghost.status + ' ' + ghost.text.slice(0, 120));
+  }
+
+  // ---------------------------------------------------------------- 站内信
+  section('28. 站内信');
+  r = await req('GET', '/admin/messages');
+  ok('/admin/messages 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
+  r = await req('GET', '/user/messages');
+  ok('/user/messages 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
+  r = await req('POST', '/api/v1/admin/users/create', { token: admin, body: { username: OTHER_USER, password: OTHER_USER_PW } });
+  ok('准备第二个测试账号', r.status === 200, r.status + ' ' + r.text.slice(0, 120));
+  {
+    const send = await req('POST', '/api/v1/admin/messages/send', {
+      token: admin, body: { to: TEST_USER, title: '自动化测试站内信', body: '请及时修改密码' },
+    });
+    ok('发送站内信 200', send.status === 200 && (J(send).sent || 0) >= 1, send.status + ' ' + send.text.slice(0, 150));
+    const sendOther = await req('POST', '/api/v1/admin/messages/send', {
+      token: admin, body: { to: OTHER_USER, title: '别人的信', body: 'x' },
+    });
+    ok('给第二个账号发信 200', sendOther.status === 200, sendOther.status + ' ' + sendOther.text.slice(0, 120));
+    const login = await req('POST', '/api/v1/auth/login', { body: { username: TEST_USER, password: TEST_USER_PW } });
+    const uTok = J(login).token;
+    ok('用户登录拿到令牌', typeof uTok === 'string' && uTok.length === 64, uTok);
+    const inbox = await req('GET', '/api/v1/messages', { token: uTok });
+    ok('用户能读自己的信', inbox.status === 200 && (J(inbox).items || []).some(x => x.title === '自动化测试站内信'),
+      inbox.status + ' ' + inbox.text.slice(0, 200));
+    ok('用户看不到别人的信', !(J(inbox).items || []).some(x => x.title === '别人的信'), '越权泄露');
+    const mid2 = ((J(inbox).items || []).find(x => x.title === '自动化测试站内信') || {}).id;
+    const read = await req('POST', '/api/v1/messages/read', { token: uTok, body: { id: mid2 } });
+    ok('标记已读 200', read.status === 200 && (J(read).marked || 0) >= 1, read.status + ' ' + read.text.slice(0, 150));
+    const inbox2 = await req('GET', '/api/v1/messages', { token: uTok });
+    ok('已读后 readAt 非 0', (J(inbox2).items || []).every(x => x.id !== mid2 || x.readAt !== 0), '');
+    const noTok = await req('GET', '/api/v1/messages');
+    ok('无令牌读信 401', noTok.status === 401, noTok.status);
+    const adminAsUser = await req('GET', '/api/v1/messages', { token: admin });
+    ok('管理员令牌不能当用户令牌读信（401）', adminAsUser.status === 401, adminAsUser.status);
+    // 越权：拿第二个账号的 id 去标记已读，必须 404
+    const adminList = await req('GET', '/api/v1/admin/messages?limit=100', { token: admin });
+    const otherMsg = ((J(adminList).items) || []).find(x => x.to === OTHER_USER);
+    if (otherMsg) {
+      const cross = await req('POST', '/api/v1/messages/read', { token: uTok, body: { id: otherMsg.id } });
+      ok('跨用户标记已读被拒 404', cross.status === 404, cross.status + ' ' + cross.text.slice(0, 150));
+    }
+    const del = await req('POST', '/api/v1/admin/messages/delete', { token: admin, body: { id: mid2 } });
+    ok('管理员删除信件 200', del.status === 200, del.status + ' ' + del.text.slice(0, 120));
+  }
+
+  // ---------------------------------------------------------------- 关于
+  section('29. 关于 / 构建信息');
+  r = await req('GET', '/admin/about');
+  ok('/admin/about 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
+  r = await req('GET', '/api/v1/admin/about', { token: admin });
+  ok('about 200', r.status === 200, r.status + ' ' + r.text.slice(0, 160));
+  {
+    const a = J(r);
+    for (const k of ['name', 'serverVersion', 'assemblyVersion', 'framework', 'os', 'arch', 'features', 'endpoints', 'docs']) {
+      ok(`about 含 ${k}`, has(a, k), r.text.slice(0, 160));
+    }
+    ok('about.features.count 与已装配数一致',
+      (a.features && a.features.count) === ((a.features && a.features.items) || []).length, JSON.stringify(a.features && a.features.count));
+    const aboutPage = await req('GET', '/admin/about');
+    ok('about 页明确说明不联网检查更新', /不联网/.test(aboutPage.text), '未见说明');
+  }
+
+  // ---------------------------------------------------------------- 最近进服
+  section('30. 最近进服（近似活跃）');
+  r = await req('GET', '/admin/online');
+  ok('/admin/online 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
+  r = await req('GET', '/api/v1/admin/online?hours=24', { token: admin });
+  ok('online 200', r.status === 200, r.status + ' ' + r.text.slice(0, 160));
+  {
+    const o = J(r);
+    ok('online 含 counts/series/items', has(o, 'counts') && Array.isArray(o.series) && Array.isArray(o.items), r.text.slice(0, 160));
+    ok('counts 含 last5m/last1h/last24h/tracked',
+      ['last5m', 'last1h', 'last24h', 'tracked'].every(k => has(o.counts, k)), JSON.stringify(o.counts || {}));
+    ok('online 语义诚实：字段不叫 onlineAt', !/"onlineAt"|"online"/.test(r.text), '命名不诚实');
+  }
+
+  // ---------------------------------------------------------------- Yggdrasil 自检
+  section('31. Yggdrasil 契约自检');
+  r = await req('GET', '/admin/ygtest');
+  ok('/admin/ygtest 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
+  r = await req('POST', '/api/v1/admin/ygtest/run', { token: admin, body: {} });
+  ok('ygtest/run 200', r.status === 200, r.status + ' ' + r.text.slice(0, 200));
+  {
+    const y = J(r);
+    ok('ygtest 含 total/passed/failed/results', has(y, 'total') && has(y, 'passed') && Array.isArray(y.results), r.text.slice(0, 160));
+    ok('ygtest 断言数 ≥ 13', (y.total || 0) >= 13, y.total);
+    ok('ygtest 全部断言通过（ALI/204/错误体/一次性 join 等）', (y.failed || 0) === 0,
+      JSON.stringify((y.results || []).filter(x => !x.ok).map(x => [x.no, x.name, (x.detail || '').slice(0, 80)])));
+    ok('ygtest 临时账号已清理', y.cleanedUp === true, y.cleanedUp);
+    ok('每条形如 no/name/ok', !(y.results || []).length || ['no', 'name', 'ok'].every(k => has(y.results[0], k)), JSON.stringify((y.results || [])[0] || {}));
+  }
+
+  // ---------------------------------------------------------------- 数据导出
+  section('32. 数据导出');
+  r = await req('GET', '/admin/export');
+  ok('/admin/export 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
+  r = await req('GET', '/api/v1/admin/export', { token: admin });
+  ok('export 清单 200', r.status === 200, r.status + ' ' + r.text.slice(0, 160));
+  {
+    const e = J(r);
+    ok('清单含 included/excluded', Array.isArray(e.included) && Array.isArray(e.excluded), r.text.slice(0, 160));
+    ok('清单包含 users.json', (e.included || []).some(x => x.path === 'users.json'), (e.included || []).map(x => x.path).join(','));
+    ok('清单明确排除 server.json', (e.excluded || []).some(x => /server\.json/.test(x.name)), JSON.stringify((e.excluded || []).map(x => x.name)));
+    ok('清单明确排除证书/密码文件', (e.excluded || []).some(x => /pfx|cert|password/i.test(x.name)), '');
+  }
+  r = await req('GET', '/api/v1/admin/export/zip', { token: admin });
+  ok('导出 zip 200 且是 zip', r.status === 200 && /zip/.test(r.headers.get('content-type') || ''),
+    r.status + ' ' + r.headers.get('content-type'));
+  ok('zip 里有 users.json', r.text.includes('users.json'), '');
+  ok('zip 里没有 server.json（凭据不外泄）', !r.text.includes('server.json'), '疑似泄露');
+  ok('zip 里没有 cert.pfx', !r.text.includes('cert.pfx'), '疑似泄露');
+
+  // ---------------------------------------------------------------- 删号快照
+  section('33. 删号快照与恢复');
+  r = await req('GET', '/admin/trash');
+  ok('/admin/trash 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
+  r = await req('POST', '/api/v1/admin/trash/snapshot', { token: admin, body: {} });
+  ok('手动快照 200', r.status === 200, r.status + ' ' + r.text.slice(0, 150));
+  const snapName = J(r).name || '';
+  ok('快照文件名符合 users-yyyyMMdd-HHmmss.json', /^users-\d{8}-\d{6}(-\d+)?\.json$/.test(snapName), snapName);
+  {
+    const users = await req('POST', '/api/v1/admin/trash/users', { token: admin, body: { name: snapName } });
+    ok('列快照用户 200', users.status === 200 && Array.isArray(J(users).users), users.status + ' ' + users.text.slice(0, 150));
+    ok('快照用户列表含真实账号', (J(users).users || []).includes('Steve'), (J(users).users || []).join(','));
+    ok('快照用户列表不含哈希', !/salt|hash/i.test(users.text), '疑似泄露哈希');
+    const badConfirm = await req('POST', '/api/v1/admin/trash/restore', { token: admin, body: { name: snapName, username: 'Steve', confirm: 'nope' } });
+    ok('恢复 confirm 不符 400', badConfirm.status === 400 && /CONFIRM/.test(badConfirm.text), badConfirm.status + ' ' + badConfirm.text.slice(0, 120));
+    const exists = await req('POST', '/api/v1/admin/trash/restore', { token: admin, body: { name: snapName, username: 'Steve', confirm: 'RESTORE' } });
+    ok('恢复已存在的账号被拒 400', exists.status === 400 && /ALREADY_EXISTS/.test(exists.text), exists.status + ' ' + exists.text.slice(0, 150));
+    const traversal = await req('POST', '/api/v1/admin/trash/delete', { token: admin, body: { name: '../../server.json' } });
+    ok('快照删除拒绝路径穿越 400', traversal.status === 400, traversal.status + ' ' + traversal.text.slice(0, 120));
+    const delSnap = await req('POST', '/api/v1/admin/trash/delete', { token: admin, body: { name: snapName } });
+    ok('删除快照 200', delSnap.status === 200, delSnap.status + ' ' + delSnap.text.slice(0, 120));
+  }
+
+  // ---------------------------------------------------------------- 维护计划
+  section('34. 维护计划');
+  r = await req('GET', '/admin/schedule');
+  ok('/admin/schedule 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
+  r = await req('GET', '/api/v1/admin/schedule', { token: admin });
+  ok('schedule 200', r.status === 200, r.status + ' ' + r.text.slice(0, 160));
+  {
+    const s = J(r);
+    const ids = (s.items || []).map(x => x.id);
+    ok('schedule 含 prune-trash/prune-skins/sweep-tmp',
+      ['prune-trash', 'prune-skins', 'sweep-tmp'].every(id => ids.includes(id)), ids.join(','));
+    ok('schedule 任务字段齐全', !(s.items || []).length ||
+      ['id', 'name', 'enabled', 'intervalMinutes', 'successCount', 'failCount'].every(k => has(s.items[0], k)),
+      JSON.stringify((s.items || [])[0] || {}));
+    const run = await req('POST', '/api/v1/admin/schedule/run', { token: admin, body: { id: 'prune-skins' } });
+    ok('立即运行 prune-skins 成功', run.status === 200 && J(run).ok === true, run.status + ' ' + run.text.slice(0, 160));
+    const badInterval = await req('POST', '/api/v1/admin/schedule/config', { token: admin, body: { id: 'prune-trash', intervalMinutes: 1 } });
+    ok('间隔越界 400', badInterval.status === 400, badInterval.status + ' ' + badInterval.text.slice(0, 120));
+    const unknown = await req('POST', '/api/v1/admin/schedule/config', { token: admin, body: { id: 'no-such' } });
+    ok('未知任务 404', unknown.status === 404, unknown.status + ' ' + unknown.text.slice(0, 120));
+  }
+
   // ---------------------------------------------------------------- 清理测试用户
-  section('17. 清理');
+  section('35. 清理');
   const adminTok = admin;
   r = await req('POST', '/api/v1/admin/users/delete', { token: adminTok, body: { username: TEST_USER, confirm: TEST_USER } });
   ok('删除测试用户 200', r.status === 200, r.status + ' ' + r.text);
   ok('删除返回 revokedTokens', has(J(r), 'revokedTokens'), r.text.slice(0, 200));
   r = await req('POST', '/api/v1/admin/users/delete', { token: adminTok, body: { username: RATE_USER, confirm: RATE_USER } });
   ok('删除限流测试账号 200', r.status === 200, r.status + ' ' + r.text);
+  r = await req('POST', '/api/v1/admin/users/delete', { token: adminTok, body: { username: OTHER_USER, confirm: OTHER_USER } });
+  ok('删除第二个测试账号 200', r.status === 200, r.status + ' ' + r.text);
 
   finish();
 }
