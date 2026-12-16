@@ -1,5 +1,5 @@
 // panel-selftest.mjs —— 内置 Web 面板（含全部功能模块）集成自测
-// 用法：node .scratch/panel-selftest.mjs [baseUrl] [adminPassword]
+// 用法：node src/server-cs/panel_selftest.mjs [baseUrl] [adminPassword]
 // 前提：build-server-cs\out\xyl_server.exe 已启动，server.json 里 adminPassword 与参数一致
 // 输出：控制台 PASS/FAIL + .scratch/panel-logs/result.txt；有失败则退出码 1
 import fs from 'node:fs';
@@ -129,6 +129,9 @@ async function main() {
   r = await req('GET', '/api/v1/admin/features', { token: admin });
   ok('admin/features 200', r.status === 200, r.status + ' ' + r.text);
   const feats = (J(r).features) || [];
+  // 断言总数下限：单个功能注册失败时 Features.Load 只打 ERROR 并跳过，
+  // 没有这条断言的话"某个功能静默消失"在测试里完全看不出来。
+  ok('已装配功能数 ≥ 34', (J(r).count || 0) >= 34, J(r).count);
   const ids = feats.map(f => f.id);
   for (const want of ['dashboard', 'logs', 'audit', 'users', 'sessions', 'cache', 'status', 'security']) {
     ok(`已装配 ${want}`, ids.includes(want), ids.join(','));
@@ -739,6 +742,20 @@ async function main() {
     ok('每条形如 no/name/ok', !(y.results || []).length || ['no', 'name', 'ok'].every(k => has(y.results[0], k)), JSON.stringify((y.results || [])[0] || {}));
   }
 
+  // ---------------------------------------------------------------- 页面渲染兜底
+  section('41b. 页面渲染兜底（接口全绿但页面可能 500）');
+  for (const p of ['/admin/backup', '/admin/tasks', '/admin/maintenance', '/admin/skins',
+                   '/admin/storage', '/admin/doctor', '/admin/probe', '/admin/bansx',
+                   '/admin/backupdiff', '/admin/schedule', '/admin/trash', '/admin/skinupload',
+                   '/admin/notices', '/admin/messages', '/admin/access', '/admin/config',
+                   '/admin/growth', '/admin/deploy', '/admin/about', '/admin/online']) {
+    const pg = await req('GET', p);
+    ok(p + ' 渲染为 HTML（非 500/JSON 信封）',
+      pg.status === 200 && /^<!doctype html>/i.test(pg.text.trim()), pg.status + ' ' + pg.text.slice(0, 80));
+  }
+  // 页面路径与功能 id 并不总是一致（如 skinupload），故逐个枚举而非按 id 拼；
+  // 将来新增页面在这里加一行即可。
+
   // ---------------------------------------------------------------- 数据导出
   section('32. 数据导出');
   r = await req('GET', '/admin/export');
@@ -903,8 +920,31 @@ async function main() {
     ok('doctor 无 token 401', noTok.status === 401, noTok.status);
   }
 
+  // ---------------------------------------------------------------- 调试台 / 封禁检索
+  section('41. 自由请求调试台与封禁检索');
+  r = await req('GET', '/admin/probe');
+  ok('/admin/probe 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
+  r = await req('GET', '/api/v1/admin/probe/info', { token: admin });
+  ok('probe/info 200', r.status === 200, r.status + ' ' + r.text.slice(0, 150));
+  {
+    const info = J(r);
+    ok('probe 快捷项 ≥ 40 个', Array.isArray(info.shortcuts) && info.shortcuts.length >= 40, (info.shortcuts || []).length);
+    ok('快捷项含 group/method/path',
+      !(info.shortcuts || []).length || ['group', 'method', 'path'].every(k => has(info.shortcuts[0], k)), '');
+    ok('probe 提供危险方法清单', Array.isArray(info.dangerous) && info.dangerous.length > 0, (info.dangerous || []).length);
+  }
+  r = await req('GET', '/api/v1/admin/probe/info');
+  ok('probe/info 无 token 401', r.status === 401, r.status);
+  r = await req('GET', '/admin/bansx');
+  ok('/admin/bansx 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
+  r = await req('GET', '/api/v1/admin/bansx', { token: admin });
+  ok('bansx 200 且含 items', r.status === 200 && Array.isArray(J(r).items), r.status + ' ' + r.text.slice(0, 150));
+  r = await req('GET', '/api/v1/admin/bansx/export.csv', { token: admin });
+  ok('bansx CSV 200 且是 text/csv', r.status === 200 && /text\/csv/.test(r.headers.get('content-type') || ''),
+    r.status + ' ' + r.headers.get('content-type'));
+
   // ---------------------------------------------------------------- 清理测试用户
-  section('40. 清理');
+  section('42. 清理');
   const adminTok = admin;
   r = await req('POST', '/api/v1/admin/users/delete', { token: adminTok, body: { username: TEST_USER, confirm: TEST_USER } });
   ok('删除测试用户 200', r.status === 200, r.status + ' ' + r.text);

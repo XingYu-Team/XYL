@@ -4,7 +4,7 @@
 
 ## 1. 当前状态（已实测，不是推测）
 
-**28 个面板功能**，全部通过集成测试。清单以运行时为准：`GET /api/v1/admin/features`。
+**36 个面板功能**，全部通过集成测试（400 项断言）。清单以运行时为准：`GET /api/v1/admin/features`。
 
 | 功能 id | 名称 |
 |---|---|
@@ -12,11 +12,14 @@
 | `apiconsole` | API 调试台 |
 | `audit` | 审计留痕 |
 | `backup` | 备份与恢复 |
+| `backupdiff` | 恢复差异 |
 | `bans` | 封禁管理 |
+| `bansx` | 封禁检索 |
 | `cache` | 版本缓存 |
 | `configview` | 生效配置 |
 | `dashboard` | 仪表盘 |
 | `deploy` | 部署助手 |
+| `doctor` | 数据体检 |
 | `export` | 数据导出 |
 | `growth` | 用户增长 |
 | `logs` | 实时日志 |
@@ -24,23 +27,30 @@
 | `messages` | 站内信 |
 | `notices` | 公告栏 |
 | `online` | 最近进服 |
-| `registration` | 注册开关 |
+| `probe` | 请求调试台 |
+| `pwcheck` | 弱口令体检 |
+| `registration` | 访问控制 |
 | `report` | 访问报表 |
+| `reqpulse` | 请求画像 |
 | `schedule` | 维护计划 |
 | `security` | 安全加固 |
 | `sessions` | 会话管理 |
 | `skinpool` | 皮肤批处理 |
 | `skins` | 皮肤管理 |
 | `status` | 公开状态页 |
+| `storage` | 存储余量 |
 | `tasks` | 定时任务 |
 | `trash` | 删号快照 |
 | `users` | 用户管理 |
+| `userskin` | 皮肤自助上传 |
 | `ygtest` | Yggdrasil 自检 |
 
-**基础设施（同批完成并被验证）**：`Features.cs`（反射装配 + Pre/Observe/LogTee 三钩子）、`Metrics.cs`（请求指标）、
-`Shell.cs`（页面外壳）、`SkinStore.cs`（皮肤库 + Yggdrasil textures）、`ServerSecurity.cs`（密码哈希/受信代理/自签证书）、
-面板 UI kit（`Panel.Css`）、共享原语（`Accounts` 建号删号令牌快照、`Meta` 缓存管理、`AdminAuth` 改密与 TTL）。
-核心三页 `/auth/login`、`/user`、`/admin` 无回归。
+**基础设施**：`Features.cs`（反射装配 + Pre/Observe/LogTee 三钩子）、`Metrics.cs`、`Shell.cs`、
+`SkinStore.cs`（皮肤库 + Yggdrasil textures）、`ServerSecurity.cs`（密码哈希/受信代理/自签证书）、
+面板 UI kit、共享原语（`Accounts`/`Meta`/`AdminAuth`/`BanStore`）。
+
+**客户端**（C++/CEF，cmake 编译通过）：Java 候选链探测 + 版本预检、游戏退出码监控、RPC 阻塞 HTTP 移出
+UI 线程、最大化图标同步、**版本设置**（内存/JVM 参数/分辨率）、单实例互斥、assets 体积与 sha1 校验、日志轮转。
 ## 2. 怎么跑起来（这一步最容易忘）
 
 ```bat
@@ -60,7 +70,7 @@ build-server-cs\out\xyl_server.exe
 node src\server-cs\panel_selftest.mjs http://127.0.0.1:7010 adminpw-test
 ```
 
-336 项断言，覆盖：主要功能页 200 + ALI 头 + 非 JSON 信封、功能清单、metrics 字段、logs 增量语义与下载头、
+400 项断言，覆盖：主要功能页 200 + ALI 头 + 非 JSON 信封、功能清单、metrics 字段、logs 增量语义与下载头、
 users 增删/CSV/重复建号/无 token 401、sessions 前缀吊销与吊销后令牌失效、audit 留痕 + CSV、
 cache 危险操作保护、公开状态页不泄露敏感字段、限流 429 + Retry-After、管理员改密与恢复、
 皮肤上传→profile textures→纹理 URL→删除、备份创建/下载/路径穿越/恢复/删除、
