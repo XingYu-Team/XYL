@@ -328,7 +328,7 @@ internal sealed class FeatureRegistration : IFeature
 {
     public string Id => "registration";
 
-    public string Title => "注册开关";
+    public string Title => "访问控制";
 
     private const string PagePath = "/admin/access";
     private const string ApiPath = "/api/v1/admin/access";

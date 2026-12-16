@@ -76,15 +76,29 @@ internal static class Metrics
     }
 
     /// <summary>最近 N 秒的请求数（N 上限 600）。</summary>
+    /// <summary>
+    /// 最近 N 秒的请求数（N 上限 600）。带 pathContains 时按最近 300 条明细过滤（近似）；
+    /// 不带过滤时**走每秒环形桶**——明细表只有 300 条上限，用它在高流量下会严重低估。
+    /// </summary>
     internal static int Count(string? pathContains = null, int seconds = SeriesSecs)
     {
         var now = NowSec();
-        var from = now - Math.Clamp(seconds, 1, BucketCount);
+        var span = Math.Clamp(seconds, 1, BucketCount);
+        var from = now - span + 1;
         lock (Gate)
         {
-            if (pathContains is null) return Recent.Count(s => s.At > from);
-            return Recent.Count(s => s.At > from &&
-                                     s.Path.Contains(pathContains, StringComparison.Ordinal));
+            if (pathContains is not null)
+            {
+                return Recent.Count(s => s.At >= from &&
+                                         s.Path.Contains(pathContains, StringComparison.Ordinal));
+            }
+            var sum = 0;
+            for (var sec = from; sec <= now; sec++)
+            {
+                var idx = (int)(sec % BucketCount);
+                if (BucketSecond[idx] == sec) sum += BucketCounts[idx];
+            }
+            return sum;
         }
     }
 

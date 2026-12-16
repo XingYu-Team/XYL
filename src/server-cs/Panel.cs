@@ -1,6 +1,8 @@
-// Panel.cs —— 内置 Web 面板的三个页面与共用样式（全部内嵌，不依赖 CDN/外部资源）
+// Panel.cs —— 内置 Web 面板的三个基础页面与共用样式（全部内嵌，不依赖 CDN/外部资源）
 // 路由：GET /auth/login、GET /user、GET /admin、GET /assets/panel.css
-// 约束：GET / 已被 Yggdrasil 元数据占用，面板绝不使用根路径。
+// 说明：2026-12-10 起 Yggdrasil 元数据已迁到 /api/yggdrasil/*，根路径 GET / 现由
+//       Panel.IndexPage 提供（200 + meta refresh 进面板，并带 ALI 头），供 authlib-injector
+//       用根地址做服务发现。本文件其余页面仍不使用根路径。
 // 页面内所有请求都用相对路径（如 fetch('/api/v1/...')），换端口/域名无需改页面。
 namespace Xyl;
 

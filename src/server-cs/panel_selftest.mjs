@@ -796,16 +796,112 @@ async function main() {
     ok('schedule 任务字段齐全', !(s.items || []).length ||
       ['id', 'name', 'enabled', 'intervalMinutes', 'successCount', 'failCount'].every(k => has(s.items[0], k)),
       JSON.stringify((s.items || [])[0] || {}));
-    const run = await req('POST', '/api/v1/admin/schedule/run', { token: admin, body: { id: 'prune-skins' } });
-    ok('立即运行 prune-skins 成功', run.status === 200 && J(run).ok === true, run.status + ' ' + run.text.slice(0, 160));
+    const run = await req('POST', '/api/v1/admin/schedule/run', { token: admin, body: { id: 'sweep-tmp' } });
+    ok('立即运行 sweep-tmp 成功（无副作用：只清 24 小时前的 *.tmp）', run.status === 200 && J(run).ok === true, run.status + ' ' + run.text.slice(0, 160));
     const badInterval = await req('POST', '/api/v1/admin/schedule/config', { token: admin, body: { id: 'prune-trash', intervalMinutes: 1 } });
     ok('间隔越界 400', badInterval.status === 400, badInterval.status + ' ' + badInterval.text.slice(0, 120));
     const unknown = await req('POST', '/api/v1/admin/schedule/config', { token: admin, body: { id: 'no-such' } });
     ok('未知任务 404', unknown.status === 404, unknown.status + ' ' + unknown.text.slice(0, 120));
   }
 
+  // ---------------------------------------------------------------- 存储余量
+  section('36. 存储余量');
+  r = await req('GET', '/admin/storage');
+  ok('/admin/storage 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
+  r = await req('GET', '/api/v1/admin/storage', { token: admin });
+  ok('storage 200', r.status === 200, r.status + ' ' + r.text.slice(0, 160));
+  {
+    const s = J(r);
+    ok('storage 含 disk/dirs/files', has(s, 'disk') && Array.isArray(s.dirs) && Array.isArray(s.files), r.text.slice(0, 160));
+    ok('disk 含 totalBytes/freeBytes/level',
+      ['totalBytes', 'freeBytes', 'level'].every(k => has(s.disk, k)), JSON.stringify(s.disk || {}));
+    ok('level 取值合法', ['ok', 'warn', 'err'].includes(s.disk.level), s.disk.level);
+    ok('dirs 行字段齐全', !s.dirs.length || ['path', 'bytes', 'files', 'exists'].every(k => has(s.dirs[0], k)), JSON.stringify(s.dirs[0] || {}));
+    ok('不泄露绝对路径以外的敏感信息', !/pbkdf2|adminPassword/i.test(r.text), '疑似泄露');
+  }
+
+  // ---------------------------------------------------------------- 恢复差异
+  section('37. 恢复差异预览');
+  r = await req('GET', '/admin/backupdiff');
+  ok('/admin/backupdiff 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
+  {
+    // 先造一份快照，再新建一个账号，然后对比 -> 该账号必须出现在 missing（恢复就会丢）
+    const snap = await req('POST', '/api/v1/admin/backup/create', { token: admin, body: {} });
+    ok('先创建一份备份', snap.status === 200, snap.status + ' ' + snap.text.slice(0, 120));
+    const bname = J(snap).name || '';
+    // 用一次性随机名，避免与别的分节抢同一个账号（PanelOther1 在站内信分节已存在）
+    const diffUser = 'Diffu' + (Date.now() % 100000);
+    const mk = await req('POST', '/api/v1/admin/users/create', { token: admin, body: { username: diffUser, password: 'pw-diff-1' } });
+    ok('备份之后再建一个账号', mk.status === 200, mk.status + ' ' + mk.text.slice(0, 120));
+    const diff = await req('GET', `/api/v1/admin/backupdiff?name=${encodeURIComponent(bname)}`, { token: admin });
+    ok('差异接口 200', diff.status === 200, diff.status + ' ' + diff.text.slice(0, 160));
+    const d = J(diff);
+    ok('差异含 missing/extra/verdict', Array.isArray(d.missing) && Array.isArray(d.extra) && has(d, 'verdict'), diff.text.slice(0, 160));
+    ok('备份后新建的账号被列为"恢复会丢失"', (d.missing || []).some(x => x.username === diffUser),
+      JSON.stringify((d.missing || []).map(x => x.username)));
+    ok('verdict 能识别出会丢号', d.verdict === 'will_lose' || d.verdict === 'mixed', d.verdict);
+    // 清理：删掉刚建的账号、以及这份测试备份
+    await req('POST', '/api/v1/admin/users/delete', { token: admin, body: { username: diffUser, confirm: diffUser } });
+    await req('POST', '/api/v1/admin/backup/delete', { token: admin, body: { name: bname } });
+    const overview = await req('GET', '/api/v1/admin/backupdiff', { token: admin });
+    ok('总览含 currentUsers/backups', overview.status === 200 && has(J(overview), 'currentUsers') && Array.isArray(J(overview).backups),
+      overview.text.slice(0, 160));
+  }
+
+  // ---------------------------------------------------------------- 玩家自助皮肤
+  section('38. 玩家自助上传皮肤');
+  r = await req('GET', '/user/skin');
+  ok('/user/skin 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
+  r = await req('GET', '/admin/skinupload');
+  ok('/admin/skinupload 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
+  {
+    const cfg0 = await req('GET', '/api/v1/admin/skinupload', { token: admin });
+    ok('skinupload 配置 200', cfg0.status === 200 && has(J(cfg0), 'enabled'), cfg0.status + ' ' + cfg0.text.slice(0, 160));
+    ok('默认关闭（防止一上线就对玩家开放写盘）', J(cfg0).enabled === false, J(cfg0).enabled);
+    const ulog = await req('POST', '/api/v1/auth/login', { body: { username: TEST_USER, password: TEST_USER_PW } });
+    const uTok = J(ulog).token;
+    const before = await req('GET', '/api/v1/user/skin', { token: uTok });
+    ok('用户查自己皮肤 200 且 enabled=false', before.status === 200 && J(before).enabled === false, before.status + ' ' + before.text.slice(0, 160));
+    const png = makeTestPngBase64();
+    const denied = await req('POST', '/api/v1/user/skin', { token: uTok, body: { model: 'classic', pngBase64: png } });
+    ok('关闭时上传被拒 403 FEATURE_DISABLED', denied.status === 403 && /FEATURE_DISABLED/.test(denied.text),
+      denied.status + ' ' + denied.text.slice(0, 150));
+    const noTok = await req('GET', '/api/v1/user/skin');
+    ok('无令牌查皮肤 401', noTok.status === 401, noTok.status);
+    // 打开 -> 上传成功 -> 关闭 -> 清理皮肤
+    const on = await req('POST', '/api/v1/admin/skinupload', { token: admin, body: { enabled: true } });
+    ok('管理员开启自助上传 200', on.status === 200 && J(on).enabled === true, on.status + ' ' + on.text.slice(0, 150));
+    const up = await req('POST', '/api/v1/user/skin', { token: uTok, body: { model: 'classic', pngBase64: png } });
+    ok('开启后上传成功 200', up.status === 200, up.status + ' ' + up.text.slice(0, 150));
+    const bad = await req('POST', '/api/v1/user/skin', { token: uTok, body: { model: 'classic', pngBase64: 'bm90LWEtcG5n' } });
+    ok('非 PNG 被拒 400', bad.status === 400, bad.status + ' ' + bad.text.slice(0, 150));
+    const del = await req('POST', '/api/v1/user/skin/delete', { token: uTok, body: {} });
+    ok('删除自己皮肤 200', del.status === 200, del.status + ' ' + del.text.slice(0, 150));
+    const off = await req('POST', '/api/v1/admin/skinupload', { token: admin, body: { enabled: false } });
+    ok('恢复为关闭 200', off.status === 200 && J(off).enabled === false, off.status + ' ' + off.text.slice(0, 150));
+  }
+
+  // ---------------------------------------------------------------- 数据体检
+  section('39. 数据体检');
+  r = await req('GET', '/admin/doctor');
+  ok('/admin/doctor 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
+  r = await req('GET', '/api/v1/admin/doctor', { token: admin });
+  ok('doctor 200', r.status === 200, r.status + ' ' + r.text.slice(0, 160));
+  {
+    const d = J(r);
+    ok('doctor 含 checks/total/errors/warnings',
+      Array.isArray(d.checks) && ['total', 'errors', 'warnings'].every(k => has(d, k)), r.text.slice(0, 160));
+    ok('检查项数 ≥ 6', (d.checks || []).length >= 6, (d.checks || []).length);
+    ok('检查项字段齐全', !(d.checks || []).length ||
+      ['id', 'title', 'severity', 'ok'].every(k => has(d.checks[0], k)), JSON.stringify((d.checks[0] || {})));
+    const badConfirm = await req('POST', '/api/v1/admin/doctor/fix-orphan-skins', { token: admin, body: { confirm: 'nope' } });
+    ok('修复 confirm 不符 400', badConfirm.status === 400, badConfirm.status + ' ' + badConfirm.text.slice(0, 120));
+    const noTok = await req('GET', '/api/v1/admin/doctor');
+    ok('doctor 无 token 401', noTok.status === 401, noTok.status);
+  }
+
   // ---------------------------------------------------------------- 清理测试用户
-  section('35. 清理');
+  section('40. 清理');
   const adminTok = admin;
   r = await req('POST', '/api/v1/admin/users/delete', { token: adminTok, body: { username: TEST_USER, confirm: TEST_USER } });
   ok('删除测试用户 200', r.status === 200, r.status + ' ' + r.text);
