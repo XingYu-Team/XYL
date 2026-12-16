@@ -16,6 +16,12 @@ namespace {
 
 const int kDownloadTimeoutMs = 600000;  // 单文件 10 分钟
 
+// 体积与 index 一致时，是否仍读盘算一次 sha1。
+// 取舍：assets objects 动辄数千个、总量几百 MB，全量 sha1 会让启动多花数秒到
+// 十几秒；而断电/强杀留下的半截文件体积几乎必然与 index 不符，体积比对已经
+// 挡得住绝大多数情况。故默认关闭；要"宁可慢也不放过坏文件"时改成 true。
+const bool kVerifyAssetSha1OnSizeMatch = false;
+
 // 递归创建目录；已存在视为成功。
 bool EnsureDir(const std::string& path) {
   if (path.empty()) {
@@ -48,6 +54,43 @@ bool FileExists(const std::string& path) {
   const std::wstring wpath = Utf8ToWide(path);
   const DWORD attr = GetFileAttributesW(wpath.c_str());
   return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+// 文件字节数；-1 表示不存在或读不到元数据。
+// 用 GetFileAttributesExW 而不是 CreateFile+GetFileSizeEx：只查元数据，
+// 不开句柄、不占共享锁，几千次调用也只是几次目录查询的开销。
+// 返回 -1 而不是 0，是为了让调用方区分"没有这个文件"与"这是个 0 字节文件"
+// （0 字节对象在 index 里几乎不存在，但语义上必须能分辨）。
+long long FileSizeBytes(const std::string& path) {
+  const std::wstring wpath = Utf8ToWide(path);
+  WIN32_FILE_ATTRIBUTE_DATA info = {};
+  if (!GetFileAttributesExW(wpath.c_str(), GetFileExInfoStandard, &info)) {
+    return -1;
+  }
+  if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+    return -1;
+  }
+  return (static_cast<long long>(info.nFileSizeHigh) << 32) |
+         static_cast<long long>(info.nFileSizeLow);
+}
+
+// 删除单个文件；文件本来就不存在、或被别的进程短暂占用都算"尽力而为"。
+// 用途：把体积不符 / sha1 不符 / 下载失败的半截对象清掉，避免下一次启动
+// 继续把它当成就绪。删不掉也不阻断流程——下一轮的体积比对仍会判它不合格。
+void DeleteFileQuiet(const std::string& path) {
+  const std::wstring wpath = Utf8ToWide(path);
+  if (DeleteFileW(wpath.c_str())) {
+    return;
+  }
+  const DWORD err = GetLastError();
+  if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+    return;
+  }
+  XY::Log::Write(XY::Log::kWarn, "launch",
+                 ("删除损坏的 asset 对象失败: " + path + "，GetLastError=" +
+                  std::to_string(static_cast<unsigned long>(err)))
+                     .c_str(),
+                 false);
 }
 
 // ---------------------------- 客户端启动设置（client.json） ----------------------------
@@ -412,6 +455,13 @@ DWORD WINAPI ProcessWaitThread(LPVOID param) {
 // 下载 asset index 里登记的全部 objects。
 // 目录规则：objects/<hash 前两位>/<hash>；下载源为 resources.download.minecraft.net。
 // 这些对象包含字体、贴图、音效等，缺失会导致游戏在渲染阶段直接抛 NoSuchFileException。
+//
+// 复用判定（本函数的核心改动）：
+//   老实现只看 FileExists。而 xyos_download_file 是 CREATE_ALWAYS 直写目标、
+//   失败才 DeleteFileW，进程被强杀/断电时根本走不到删除分支，于是半截文件
+//   永久留在磁盘上并被当成就绪，直到渲染期才炸——本机还复现不出来。
+//   现在改为"文件存在 **且** 体积与 index 的 size 一致"才算就绪；体积不符或
+//   （可选的）sha1 不符一律删掉重下。sha1 见 kVerifyAssetSha1OnSizeMatch。
 bool EnsureAssetObjects(const std::string& index_file,
                         const std::string& objects_root,
                         const LogSink& log,
@@ -443,6 +493,8 @@ bool EnsureAssetObjects(const std::string& index_file,
   size_t reused = 0;
   size_t downloaded = 0;
   size_t failed = 0;
+  size_t size_mismatch = 0;  // 体积不符 -> 删掉重下
+  size_t sha1_failed = 0;    // 体积未知或显式开启校验时 sha1 不符 -> 删掉重下
   int index = 0;
   EnsureDir(objects_root);
   // 注意：objects 是借用指针，必须等循环结束后才 xyjson_free(root)
@@ -469,10 +521,42 @@ bool EnsureAssetObjects(const std::string& index_file,
     }
     const std::string prefix = hash.substr(0, 2);
     const std::string dest = JoinPath(JoinPath(objects_root, prefix), hash);
-    if (FileExists(dest)) {
+
+    // ---- 复用判定：存在 **且** 体积与 index 一致 ----
+    // index 里每个对象形如 {"hash":"<40位>","size":<字节数>}，size 是权威体积。
+    int size_known = 0;
+    const long long expect_size = xyjson_get_int(obj, "size", &size_known);
+    const long long actual_size = FileSizeBytes(dest);
+
+    bool reuse = false;
+    if (actual_size < 0) {
+      // 文件不存在（或元数据读不到）：直接走下载
+    } else if (size_known != 0 && actual_size != expect_size) {
+      // 体积不符：典型半截文件，删掉重下
+      ++size_mismatch;
+      log("assets 体积不符，重新下载 " + hash + "（磁盘 " +
+          std::to_string(actual_size) + " / 应为 " +
+          std::to_string(expect_size) + "）");
+      DeleteFileQuiet(dest);
+    } else if (size_known != 0 && !kVerifyAssetSha1OnSizeMatch) {
+      // 体积一致且未开启严格校验：跳过 sha1（见文件头常量处的取舍说明）
+      reuse = true;
+    } else {
+      // 体积未知，或已开启 kVerifyAssetSha1OnSizeMatch：只能真读一遍算 sha1
+      const std::string actual_sha1 = Sha1FileHex(dest);
+      if (!actual_sha1.empty() && actual_sha1 == hash) {
+        reuse = true;
+      } else {
+        ++sha1_failed;
+        log("assets sha1 校验失败，重新下载 " + hash);
+        DeleteFileQuiet(dest);
+      }
+    }
+    if (reuse) {
       ++reused;
       continue;
     }
+
     EnsureDir(JoinPath(objects_root, prefix));
     const std::string url =
         "https://resources.download.minecraft.net/" + prefix + "/" + hash;
@@ -481,8 +565,24 @@ bool EnsureAssetObjects(const std::string& index_file,
     if (!r.ok) {
       ++failed;
       log("资源下载失败 " + hash + ": " + r.error);
+      // 关键：失败路径上目标位置可能已经存在半截文件（CREATE_ALWAYS 已截断
+      // 并写入了一部分），必须删掉，否则下次启动它会被体积比对之外的路径漏过。
+      DeleteFileQuiet(dest);
       if (failed > 30) {
         error = "资源下载失败过多，中止";
+        xyjson_free(root);
+        return false;
+      }
+      continue;
+    }
+    // 下载成功后再算一次 sha1：网络截断、代理篡改、磁盘写坏都只在这里暴露。
+    // 这一步只发生在"真的下过"的文件上，不影响常态启动耗时。
+    if (Sha1FileHex(dest) != hash) {
+      ++failed;
+      log("资源 sha1 校验失败（已删除，下次启动重试）" + hash);
+      DeleteFileQuiet(dest);
+      if (failed > 30) {
+        error = "资源校验失败过多，中止";
         xyjson_free(root);
         return false;
       }
@@ -495,7 +595,9 @@ bool EnsureAssetObjects(const std::string& index_file,
   }
 
   xyjson_free(root);
-  log("assets 就绪：复用 " + std::to_string(reused) + "，新下载 " +
+  log("assets 就绪：复用 " + std::to_string(reused) + "，体积不符重下 " +
+      std::to_string(size_mismatch) + "，sha1 失败重下 " +
+      std::to_string(sha1_failed) + "，新下载 " +
       std::to_string(downloaded) + "，失败 " + std::to_string(failed));
   return true;
 }

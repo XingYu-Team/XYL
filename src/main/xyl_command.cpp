@@ -8,6 +8,8 @@
 #include "xyl_command.h"
 
 #include <algorithm>
+#include <map>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -457,23 +459,346 @@ std::vector<JavaCandidate> ProbeJavaCandidates() {
     return out;
 }
 
-// 取第一个真实存在的可执行文件绝对路径；out_source 回传命中的来源。
-// 日志只记两行：命中那一条，或最终"全都没命中"的结论（不刷屏）。
-std::string ResolveJavaExe(std::string* out_source) {
+// ---------------------------- Java 主版本预检 ----------------------------
+//
+// 背景：ver.java_major（来自 version json 的 javaVersion.majorVersion）一直只被
+// 解析、从未被使用。JAVA_HOME 指向 Java 8 的机器上，候选链第 1 名立刻命中，而
+// 1.20.1 需要 Java 17 → 游戏启动瞬间 UnsupportedClassVersionError，玩家只看到
+// 一屏 Java 堆栈。这里在「选定 java 路径」这一步插入一次廉价预检：对候选链前
+// 几个真实存在的可执行文件跑一次 `-version`，拿到主版本号后按 java_major 过滤。
+//
+// 三条硬性要求（缺一不可）：
+//   1) 隐藏窗口 + 重定向输出：java 把版本信息打到 **stderr**，不是 stdout；
+//   2) 3 秒超时，超时 TerminateProcess 并当作「未知版本」，绝不能让启动卡死；
+//   3) 任何失败（超时 / 启动失败 / 输出解析不了）都**放行**该候选：宁可让它去
+//      试一次，也不要因为探测不了就把游戏挡在门外。
+
+// 最多探测几个候选：每多探一个最多多花 3 秒，3 个是本模块能接受的启动延迟上限。
+const int kJavaPrecheckLimit = 3;
+// 单次 `-version` 的超时（毫秒）。java 正常在 100~400ms 内输出并退出。
+const DWORD kJavaProbeTimeoutMs = 3000;
+// 单次探测最多收多少字节输出：版本串在最前面，收多了只会浪费内存。
+const std::size_t kJavaProbeOutputLimit = 4096;
+
+// 进程内缓存：可执行文件路径 -> 主版本号。0 表示「探测过但拿不到版本」，
+// 同样要缓存，避免每次启动都为一个坏 JDK 白等 3 秒。
+// 加锁原因：/xyl/launch 在后台线程跑，/xyl/java/candidates 在 CEF 回调线程跑。
+std::map<std::string, int> g_java_major_cache;
+std::mutex g_java_major_mutex;
+
+// 只读缓存、绝不现探测。给 /xyl/java/candidates 用：那是可以反复点开的诊断
+// 接口，真去跑 20 次 -version 会把页面卡住十几秒。
+bool CachedJavaMajor(const std::string& path, int* out) {
+    std::lock_guard<std::mutex> lock(g_java_major_mutex);
+    const std::map<std::string, int>::const_iterator it =
+        g_java_major_cache.find(path);
+    if (it == g_java_major_cache.end()) {
+        return false;
+    }
+    if (out != nullptr) {
+        *out = it->second;
+    }
+    return true;
+}
+
+// 大小写不敏感的后缀判定（Windows 路径大小写随意）。
+bool EndsWithIgnoreCase(const std::string& s, const std::string& suffix) {
+    if (s.size() < suffix.size()) {
+        return false;
+    }
+    const std::size_t offset = s.size() - suffix.size();
+    for (std::size_t i = 0; i < suffix.size(); ++i) {
+        char a = s[offset + i];
+        char b = suffix[i];
+        if (a >= 'A' && a <= 'Z') {
+            a = static_cast<char>(a - 'A' + 'a');
+        }
+        if (b >= 'A' && b <= 'Z') {
+            b = static_cast<char>(b - 'A' + 'a');
+        }
+        if (a != b) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// 从 `-version` 的输出里抠出主版本号；拿不到返回 0。
+// 能认这几种形态：
+//   openjdk version "17.0.21" 2024-02-15
+//   java version "1.8.0_392"
+//   openjdk version "21" 2023-09-19
+//   openjdk version "1.8.0_392-b08"
+// 归一化规则：取版本串里第一段数字（遇到 '.' 或结尾为止）；
+//   第一段是 1 时说明是老式 1.x 命名，改取第二段（1.8 -> 8，1.7 -> 7）；
+//   否则第一段本身就是主版本（8 / 11 / 17 / 21 原样返回）。
+int ParseJavaMajorFromVersionText(const std::string& text) {
+    const std::string marker = "version \"";
+    std::size_t pos = text.find(marker);
+    if (pos == std::string::npos) {
+        return 0;
+    }
+    pos += marker.size();
+    const std::size_t end = text.find('"', pos);
+    if (end == std::string::npos || end <= pos) {
+        return 0;
+    }
+    const std::string ver = text.substr(pos, end - pos);
+
+    // 第一段数字
+    long long first = 0;
+    std::size_t i = 0;
+    while (i < ver.size() && ver[i] >= '0' && ver[i] <= '9') {
+        if (first < 1000) {
+            first = first * 10 + (ver[i] - '0');
+        }
+        ++i;
+    }
+    if (i == 0) {
+        return 0;  // 不以数字开头：可能是 "-version" 之外的杂讯
+    }
+    if (first != 1) {
+        return static_cast<int>(first);
+    }
+
+    // 1.x：取第二段
+    if (i >= ver.size() || ver[i] != '.') {
+        return 0;
+    }
+    ++i;
+    long long second = 0;
+    std::size_t digits = 0;
+    while (i < ver.size() && ver[i] >= '0' && ver[i] <= '9') {
+        if (second < 1000) {
+            second = second * 10 + (ver[i] - '0');
+        }
+        ++i;
+        ++digits;
+    }
+    if (digits == 0) {
+        return 0;
+    }
+    return static_cast<int>(second);
+}
+
+// 真正跑一次 `<exe> -version`。返回主版本号，拿不到返回 0。
+// out_probe_exe 回传实际被执行的那个可执行文件（可能换成同目录的 java.exe）。
+// 管道与重定向的写法照抄 xyl_launch.cpp 的 LaunchGame（CreatePipe + STARTF_-
+// USESTDHANDLES + CREATE_NO_WINDOW），只是这里改成非阻塞地边等边收。
+int ProbeJavaMajorOnce(const std::string& exe_path, std::string* out_probe_exe) {
+    if (exe_path.empty() || !XY::OS::FileExists(exe_path)) {
+        return 0;
+    }
+
+    // javaw.exe 是「无控制台」启动器：即使重定向，它通常也不吐任何东西，
+    // 版本探测会永远读不到输出。同目录一般有孪生的 java.exe，用它去问。
+    std::string probe = exe_path;
+    if (EndsWithIgnoreCase(probe, "javaw.exe")) {
+        std::size_t sep = probe.find_last_of("\\/");
+        const std::string dir =
+            (sep == std::string::npos) ? std::string() : probe.substr(0, sep + 1);
+        const std::string sibling = dir + "java.exe";
+        if (XY::OS::FileExists(sibling)) {
+            probe = sibling;
+        }
+    }
+    if (out_probe_exe != nullptr) {
+        *out_probe_exe = probe;
+    }
+
+    SECURITY_ATTRIBUTES sa = {};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE read_pipe = nullptr;
+    HANDLE write_pipe = nullptr;
+    if (!CreatePipe(&read_pipe, &write_pipe, &sa, 0)) {
+        return 0;
+    }
+    // 读端只留给自己：不设这个标志，子进程会继承读端，我们永远等不到 EOF
+    SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
+
+    // stdin 接 NUL（可继承的假句柄），避免把宿主的输入句柄递给子进程
+    HANDLE nul_in = CreateFileW(L"NUL", GENERIC_READ,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                                OPEN_EXISTING, 0, nullptr);
+
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    si.hStdOutput = write_pipe;
+    si.hStdError = write_pipe;  // 版本信息在这里
+    if (nul_in != nullptr && nul_in != INVALID_HANDLE_VALUE) {
+        si.hStdInput = nul_in;
+    }
+
+    const std::wstring wexe = xyl::Utf8ToWide(probe);
+    const std::wstring cmdline = L"\"" + wexe + L"\" -version";
+    std::vector<wchar_t> mutable_cmd(cmdline.begin(), cmdline.end());
+    mutable_cmd.push_back(L'\0');
+
+    PROCESS_INFORMATION pi = {};
+    const BOOL ok = CreateProcessW(
+        wexe.c_str(), mutable_cmd.data(), nullptr, nullptr, TRUE,
+        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+
+    // 写端必须由本进程立即关闭，否则子进程退出后管道也不会 EOF
+    CloseHandle(write_pipe);
+    if (nul_in != nullptr && nul_in != INVALID_HANDLE_VALUE) {
+        CloseHandle(nul_in);
+    }
+    if (!ok) {
+        CloseHandle(read_pipe);
+        return 0;
+    }
+    CloseHandle(pi.hThread);
+
+    std::string out;
+    bool timed_out = false;
+    const ULONGLONG start = GetTickCount64();
+    for (;;) {
+        // 先尽力把已到达的输出读干净（PeekNamedPipe 不阻塞）
+        DWORD avail = 0;
+        bool drained = false;
+        if (PeekNamedPipe(read_pipe, nullptr, 0, nullptr, &avail, nullptr) &&
+            avail > 0) {
+            char buf[1024];
+            const DWORD want =
+                (avail < static_cast<DWORD>(sizeof(buf)) ? avail
+                                                         : static_cast<DWORD>(sizeof(buf)));
+            DWORD got = 0;
+            if (ReadFile(read_pipe, buf, want, &got, nullptr) && got > 0) {
+                if (out.size() < kJavaProbeOutputLimit) {
+                    out.append(buf, got);
+                }
+                drained = true;
+            }
+        }
+        if (drained) {
+            continue;
+        }
+        // 没数据可读：进程已退出就收工，否则等到超时为止（Sleep 20ms 轮询，
+        // 不用 WaitForMultipleObjects + 管道事件那套，省得再维护一个事件对象）
+        if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) {
+            break;
+        }
+        if (GetTickCount64() - start > kJavaProbeTimeoutMs) {
+            timed_out = true;
+            break;
+        }
+        Sleep(20);
+    }
+
+    if (timed_out) {
+        // 只杀我们自己刚起的这个 `-version` 进程，不碰任何游戏进程
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, 1000);
+    }
+    CloseHandle(pi.hProcess);
+    CloseHandle(read_pipe);
+
+    if (timed_out) {
+        return 0;  // 超时一律视为「未知版本」
+    }
+    return ParseJavaMajorFromVersionText(out);
+}
+
+// 带缓存的版本探测：同一路径只探一次。返回 0 表示未知（调用方必须放行）。
+int ProbeJavaMajor(const std::string& exe_path) {
+    int cached = 0;
+    if (CachedJavaMajor(exe_path, &cached)) {
+        return cached;
+    }
+    std::string probed_exe;
+    const int major = ProbeJavaMajorOnce(exe_path, &probed_exe);
+    {
+        std::lock_guard<std::mutex> lock(g_java_major_mutex);
+        g_java_major_cache[exe_path] = major;
+        // javaw.exe 与同目录的 java.exe 是同一个 JVM：顺手把实际探测路径也写进
+        // 缓存，免得候选链里孪生的另一条又白花一次探测（还要多占一个探测名额）。
+        if (!probed_exe.empty() && probed_exe != exe_path) {
+            g_java_major_cache[probed_exe] = major;
+        }
+    }
+    const std::string line =
+        "探测 Java 版本: " + exe_path + " -> " +
+        (major > 0 ? std::to_string(major) : std::string("未知（按放行处理）"));
+    XY::Log::Write(major > 0 ? XY::Log::kDebug : XY::Log::kWarn, "java",
+                   line.c_str(), false);
+    return major;
+}
+
+// 取第一个真实存在、且在已知所需主版本时版本达标的可执行文件；
+// out_source 回传命中的来源。required_major <= 0 表示该版本没有声明要求，
+// 退化成旧行为：第一个存在的候选直接命中，不做任何探测（不拖慢启动）。
+//
+// 失败一律放行：探测失败 / 超时 / 解析不出 -> 当作「未知版本」，仍然采用。
+// 全部低于要求时也只记一条 ERROR、仍然用第一个候选 —— 与「放行」一致，
+// 宁可让游戏自己去报错，也不要在启动器这一步把玩家挡死。
+std::string ResolveJavaExe(std::string* out_source, int required_major = 0) {
     const std::vector<JavaCandidate> list = ProbeJavaCandidates();
+
+    std::string first_path;    // 第一个存在的候选：所有候选都低于要求时的兜底
+    std::string first_source;
+    int probed = 0;            // 已经花时间探测过的候选数（上限 kJavaPrecheckLimit）
+
     for (const JavaCandidate& c : list) {
         if (!c.exists) {
             continue;
         }
+        if (first_path.empty()) {
+            first_path = c.path;
+            first_source = c.source;
+        }
+
+        bool adopt = (required_major <= 0);
+        int major = 0;
+        if (!adopt && probed < kJavaPrecheckLimit) {
+            ++probed;
+            major = ProbeJavaMajor(c.path);
+            // 未知版本（major == 0）一律放行；已知版本才按上限比较
+            adopt = (major <= 0) || (major >= required_major);
+            if (!adopt) {
+                const std::string skip =
+                    "跳过 Java " + std::to_string(major) + "（要求 ≥" +
+                    std::to_string(required_major) + "）：" + c.path;
+                XY::Log::Write(XY::Log::kInfo, "java", skip.c_str(), false);
+                continue;
+            }
+        } else if (!adopt) {
+            // 超出探测上限：为了不让启动继续变慢，剩下的候选按「未知版本」放行
+            adopt = true;
+        }
+        if (!adopt) {
+            continue;
+        }
+
         if (out_source != nullptr) {
             *out_source = c.source;
         }
-        const std::string line =
-            "命中 " + c.path + "（来源 " + c.source + "，共探测 " +
-            std::to_string(list.size()) + " 个候选）";
+        std::string line = "命中 " + c.path + "（来源 " + c.source + "，共探测 " +
+                           std::to_string(list.size()) + " 个候选";
+        if (major > 0) {
+            line += "，Java " + std::to_string(major);
+        }
+        line += "）";
         XY::Log::Write(XY::Log::kInfo, "java", line.c_str(), false);
         return c.path;
     }
+
+    if (!first_path.empty()) {
+        // 所有候选都低于要求：仍然用第一个（与「失败放行」一致），但必须留下
+        // 一条明确的 ERROR，否则玩家又只能看到一屏 Java 堆栈却查不到原因。
+        const std::string line =
+            "未找到满足 Java ≥" + std::to_string(required_major) +
+            " 的运行时，已回退到 " + first_path + "，可能无法启动";
+        XY::Log::Write(XY::Log::kError, "java", line.c_str(), true);
+        if (out_source != nullptr) {
+            *out_source = first_source;
+        }
+        return first_path;
+    }
+
     const std::string line = "未找到 Java 运行时：共探测 " +
                              std::to_string(list.size()) + " 个候选，均不存在";
     XY::Log::Write(XY::Log::kWarn, "java", line.c_str(), true);
@@ -500,9 +825,17 @@ std::string BuildJavaCandidatesJson() {
             found = c.path;
             source = c.source;
         }
-        items += "{\"path\":\"" + JsonEscape(c.path) + "\",\"source\":\"" +
-                 JsonEscape(c.source) + "\",\"exists\":" +
-                 (c.exists ? "true" : "false") + "}";
+        std::string item = "{\"path\":\"" + JsonEscape(c.path) +
+                           "\",\"source\":\"" + JsonEscape(c.source) +
+                           "\",\"exists\":" + (c.exists ? "true" : "false");
+        // 只在已经探测过时附加 major（加法，不改既有字段）。
+        // major=0 表示「探测过但未知」，页面可据此提示「版本未知」。
+        int major = 0;
+        if (CachedJavaMajor(c.path, &major)) {
+            item += ",\"major\":" + std::to_string(major);
+        }
+        item += "}";
+        items += item;
     }
 
     const std::string hit = found.empty() ? std::string("(无)") : found;
@@ -1008,7 +1341,11 @@ void RunLaunchWorker(std::string version_id, std::string username,
     if (!launch_settings.java_auto) {
       sink("[!] 版本设置里的 javaExe 已失效，回退到自动探测");
     }
-    opt.java_exe = ResolveJavaExe(&java_source);
+    // 带上版本声明的 java 主版本要求（version json 的 javaVersion.majorVersion，
+    // 缺省 8）：候选链里前 3 个存在的会被 `-version` 预检，低于要求则跳过。
+    // 这样 JAVA_HOME 停着 Java 8 时不会再一路撞到 UnsupportedClassVersionError。
+    sink("Java 版本要求: ≥" + std::to_string(ver.java_major));
+    opt.java_exe = ResolveJavaExe(&java_source, ver.java_major);
   }
   opt.game_dir = xyl::JoinPath(xyl::JoinPath(xyl::GameRoot(), "instances"), ver.id);
   std::string base = ServerBase();

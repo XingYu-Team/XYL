@@ -370,6 +370,64 @@ extern "C" XYMAIN_API int xylmain_run(void* hinstance_raw) {
     return child_exit_code;
   }
 
+  // ---------------- 单实例互斥 ----------------
+  // 必须放在 xycef_execute_process 之后：CEF 的 GPU / renderer / utility 子进程
+  // 也会进入本函数，靠 execute_process 内部分流后立即 return 才会走到这里。
+  // 若把互斥体建在分流之前，第二个及后续子进程都会拿到 ERROR_ALREADY_EXISTS，
+  // 被下面的"已有实例"逻辑当作重复启动而静默退出，结果就是渲染进程/GPU 进程
+  // 缺失、主窗口白屏。这是本段位置的全部理由，不要上移。
+  //
+  // 名字要同时隔离「用户」与「目录副本」：同一个 exe 被同一用户再点一次必须
+  // 命中同一个互斥体；而不同 Windows 用户、或 src - 副本/ 这类另拷贝一份的目录
+  // （各有自己的 XYLData，互不影响）不应互相顶掉。因此把 exe 目录与用户名拼成
+  // 种子做 sha1，取前 16 位十六进制做后缀。Local\ 前缀把可见性限制在当前登录
+  // 会话，避免 RDP 多会话之间串味。
+  HANDLE single_mutex = nullptr;
+  {
+    wchar_t user_name[256] = {};
+    DWORD user_name_len = static_cast<DWORD>(_countof(user_name));
+    if (GetUserNameW(user_name, &user_name_len) == 0) {
+      user_name[0] = L'\0';  // 取不到用户名时退化为"仅按目录区分"
+    }
+    std::string seed = xyl::ExeDir();
+    seed += "|";
+    seed += xyl::WideToUtf8(std::wstring(user_name));
+    std::string digest = XY::OS::Sha1Hex(seed.data(), seed.size());
+    if (digest.empty()) {
+      digest.assign("noseed");  // 摘要失败也不阻断启动
+    }
+    std::wstring mutex_name = L"Local\\XYL-SingleInstance-";
+    mutex_name += xyl::Utf8ToWide(digest.substr(0, 16));
+
+    // CreateMutexW 成功时不会把 LastError 清干净，先显式归零再判定。
+    SetLastError(0);
+    single_mutex = CreateMutexW(nullptr, FALSE, mutex_name.c_str());
+    if (single_mutex == nullptr) {
+      // 极少见（句柄耗尽等）：只记一行 WARN 后照常启动。
+      // 绝不能因为拿不到互斥体就让启动器打不开。
+      xyl::LogFormat("[warn] CreateMutex failed: %lu, continue without single-instance guard\n",
+                     static_cast<unsigned long>(GetLastError()));
+    } else if (GetLastError() == ERROR_ALREADY_EXISTS) {
+      // 已有一个实例。静默激活它的主窗口，然后退出，不弹任何框。
+      HWND existing = FindWindowW(xyl::kWindowClass, nullptr);
+      if (existing != nullptr) {
+        if (IsIconic(existing) != 0) {
+          ShowWindow(existing, SW_RESTORE);
+        }
+        SetForegroundWindow(existing);
+      } else {
+        // 首实例可能还没建好窗口（启动早期）。按要求不等待、不重试：
+        // 找不到窗口同样静默退出，用户再点一次图标会重新命中。
+        xyl::Log("[boot] another instance is running, main window not found yet");
+      }
+      CloseHandle(single_mutex);
+      return 0;
+    }
+    // 正常路径：互斥体句柄**故意不关闭**，进程退出时由系统回收。
+    // 提前 CloseHandle 会让本次会话期间的后来者再建一个同名互斥体，
+    // 单实例保护就形同失效。
+  }
+
   // Chromium 数据目录：XYLData/ChromiumData（由 API.OS 自动创建）
   const std::string chromium_dir = XY::OS::ChromiumDataDir();
 
