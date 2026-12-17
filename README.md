@@ -6,6 +6,23 @@ C++17 / MSVC2019 / CMake+Ninja / CEF 109。分为**服务端**与**客户端**�
 > 目标环境：**Windows 7 SP1 x64**（本机实测环境）
 > 构建产物只支持 Release：CEF 分发包缺 `Debug/libcef.lib`。
 
+## 公开须知（必读）
+
+本项目是**个人自用的 Minecraft 风格启动器 + 面板**实现，分服务端与客户端两端。
+完整文档（构建、协议、部署、踩坑记录）见 `hilaerft/XYL` 的 Wiki：<https://github.com/hilaerft/XYL/wiki>
+
+- **安全第一条：首次启动必须立刻修改管理员口令。**
+  代码中存在**出厂默认口令 `adminpw-test`**（`src/server-cs/FeatureSecurity.cs` 中的
+  `FactoryPassword`，它是"未改密告警"的比对基准）。部署到任何可被他人访问的地址前
+  **务必**改掉，否则任何人都能用它登录面板。
+- **面板默认只监听 `127.0.0.1`。** 若要对外提供服务，必须在其前面加 HTTPS 反向代理
+  （见 Wiki 的 *Security & Deployment* 页）。
+- **第三方组件**：`third_party/authlib-injector.jar` 为独立的第三方项目，遵循其自带的
+  **GPLv3** 许可证（见 jar 内 `META-INF/licenses/`）。本项目仅将其作为**可选运行时组件**
+  原样分发，不修改其源码；本项目自身代码按 **BSD-3-Clause** 授权（见 [LICENSE](LICENSE)）。
+- 本项目**不提供任何游戏资源**，也不**包含任何 Minecraft 版权文件**；运行所需的
+  jar / libraries / assets 由使用者自行从官方渠道获取。
+
 ---
 
 ## 1. 目录结构

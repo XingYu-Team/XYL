@@ -65,3 +65,21 @@ users.json.tmp
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# ---- 公开前的兜底 ----
+.env
+.env.*
+!*.env.example
+*ghp*.txt
+*token*.txt
+*credential*.txt
+credentials.json
+*.p12
+*.crt
+*.cer
+*.jks
+*.keystore
+*.db
+*.sqlite
+*.sqlite3
+.npmrc
