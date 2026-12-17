@@ -9,7 +9,7 @@ C++17 / MSVC2019 / CMake+Ninja / CEF 109。分为**服务端**与**客户端**�
 ## 公开须知（必读）
 
 本项目是**个人自用的 Minecraft 风格启动器 + 面板**实现，分服务端与客户端两端。
-完整文档（构建、协议、部署、踩坑记录）见 `hilaerft/XYL` 的 Wiki：<https://github.com/hilaerft/XYL/wiki>
+完整文档（构建、协议、部署、踩坑记录）见 **`XingYu-Team/XYL` 的 Wiki**：<https://github.com/XingYu-Team/XYL/wiki>
 
 - **安全第一条：首次启动必须立刻修改管理员口令。**
   代码中存在**出厂默认口令 `adminpw-test`**（`src/server-cs/FeatureSecurity.cs` 中的
