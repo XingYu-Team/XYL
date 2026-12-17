@@ -49,9 +49,80 @@ internal static class Shell
           .Append(navHtml).Append("</nav></header>\n");
         sb.Append("<main>\n").Append(body).Append("\n</main>\n");
         if (!string.IsNullOrEmpty(script)) sb.Append("<script>\n").Append(script).Append("\n</script>\n");
+        // 导航「全部功能」下拉：独立第二个 <script> 块，不改变上面 script 参数的语义。
+        // 任何页面（含没有分组导航的 /status、登录页）取不到元素都会整体 return，不报错。
+        sb.Append("<script>\n").Append(NavScript).Append("\n</script>\n");
         sb.Append("</body>\n</html>");
         return sb.ToString();
     }
+
+    /// <summary>
+    /// 导航分组下拉脚本：ES5 写法（var / function，无箭头函数、无 let/const、无模板字符串），
+    /// 以兼容 Win7 上的旧 Chromium。元素 id/class 与 Features.NavHtml 的输出契约绑定，勿改名。
+    /// </summary>
+    private const string NavScript = """
+(function () {
+    'use strict';
+    var btn = document.getElementById('navAllBtn');
+    var panel = document.getElementById('navAllPanel');
+    var search = document.getElementById('navAllSearch');
+    var empty = document.getElementById('navAllEmpty');
+    if (!btn || !panel || !search || !empty) { return; }
+    var wrap = btn.parentNode;
+
+    function isOpen() { return !panel.classList.contains('hidden'); }
+    function openPanel() {
+        panel.classList.remove('hidden');
+        btn.setAttribute('aria-expanded', 'true');
+        if (search.focus) { search.focus(); }
+        if (search.select) { search.select(); }
+    }
+    function closePanel() {
+        panel.classList.add('hidden');
+        btn.setAttribute('aria-expanded', 'false');
+    }
+
+    btn.addEventListener('click', function (e) {
+        e.preventDefault();
+        if (isOpen()) { closePanel(); } else { openPanel(); }
+    });
+
+    document.addEventListener('click', function (e) {
+        if (!isOpen()) { return; }
+        var t = e.target;
+        if (wrap && wrap.contains && wrap.contains(t)) { return; }
+        if (t && t.closest && t.closest('.nav-more')) { return; }
+        closePanel();
+    });
+
+    document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' || e.keyCode === 27) {
+            if (isOpen()) { closePanel(); }
+            return;
+        }
+        if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) {
+            e.preventDefault();
+            openPanel();
+        }
+    });
+
+    search.addEventListener('input', function () {
+        var q = (search.value || '').toLowerCase().trim();
+        var groups = panel.querySelectorAll('.nav-group');
+        var shown = 0;
+        for (var i = 0; i < groups.length; i++) {
+            var g = groups[i];
+            if (q === '' || (g.textContent || '').toLowerCase().indexOf(q) >= 0) {
+                g.classList.remove('hidden');
+                shown++;
+            } else {
+                g.classList.add('hidden');
+            }
+        }
+        if (shown === 0) { empty.classList.remove('hidden'); } else { empty.classList.add('hidden'); }
+    });
+})();
+""";
 
     /// <summary>把 long 毫秒转成人类可读（"1.2s"/"340ms"）。</summary>
     internal static string Ms(long ms) => ms < 1000 ? ms + "ms" : Math.Round(ms / 1000.0, 1) + "s";

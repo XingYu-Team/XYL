@@ -82,6 +82,27 @@ tbody tr:hover{background:#f3f6fa}
 .flex{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .grow{flex:1}
 .hidden{display:none}
+/* ---- 导航「全部功能」分组下拉（Features.NavHtml 输出契约）---- */
+.nav-more{position:relative;display:inline-block}
+.nav-more-btn{font:inherit;color:inherit;cursor:pointer;padding:0;margin-left:14px;border:0;background:none}
+.nav-more-btn:hover{color:#fff}
+.nav-more-btn .caret{font-size:.8em;opacity:.7;margin-left:.2em}
+.nav-more-btn .nav-count{display:inline-block;min-width:1.4em;padding:0 .35em;border-radius:999px;font-size:.72em;background:rgba(255,255,255,.16);color:inherit;text-align:center;vertical-align:middle;margin-left:.35em}
+.nav-more-panel{position:absolute;top:100%;left:0;margin-top:.4rem;min-width:22rem;max-width:min(46rem,92vw);max-height:min(70vh,32rem);overflow:auto;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px;box-shadow:0 12px 32px rgba(0,0,0,.28);z-index:200;padding:.5rem;text-align:left}
+.nav-more-panel.hidden{display:none}
+.nav-more-search{width:100%;padding:.45rem .6rem;margin-bottom:.4rem;border-radius:6px;border:1px solid var(--line);background:#fff;color:inherit;font:inherit;outline:none}
+.nav-more-search:focus{border-color:var(--accent);outline:2px solid rgba(31,111,235,.35)}
+.nav-more-list{display:flex;flex-direction:column;gap:.5rem}
+.nav-group-title{font-size:.72em;text-transform:uppercase;letter-spacing:.06em;opacity:.55;padding:.25rem .4rem .15rem}
+.nav-group-links{display:grid;grid-template-columns:repeat(auto-fill,minmax(9rem,1fr));gap:.15rem}
+.nav-group-links a{display:block;padding:.3rem .45rem;border-radius:6px;color:inherit;text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nav-group-links a:hover{background:rgba(0,0,0,.06);color:var(--accent)}
+.nav-group-links a.active{color:var(--accent);font-weight:600;background:rgba(31,111,235,.10);border-bottom:0;padding-bottom:.3rem}
+.nav-more-empty{padding:.8rem .4rem;opacity:.6;font-size:.9em}
+@media (max-width:720px){
+  .nav-more-panel{min-width:0;width:92vw;left:auto;right:0}
+  .nav-group-links{grid-template-columns:repeat(auto-fill,minmax(7rem,1fr))}
+}
 """;
 
     /// <summary>

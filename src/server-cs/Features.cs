@@ -275,18 +275,91 @@ internal static class Features
     }
 
     /// <summary>导航 HTML 片段（供 Shell 使用）。</summary>
-    internal static string NavHtml(string? activeHref)
+    /// <summary>
+    /// 导航分组表：只影响"全部功能"下拉里的归类与顺序，不影响功能注册。
+    /// 未列入的功能会自动归到「其他」并排在最后——所以新增功能不需要改这张表。
+    /// </summary>
+    private static readonly (string Title, string[] Hrefs)[] NavGroups =
     {
-        var sb = new StringBuilder();
-        sb.Append("<a href=\"/admin\"");
-        if (activeHref == "/admin") sb.Append(" class=\"active\"");
-        sb.Append(">总览</a>");
-        foreach (var item in Nav)
+        ("账号与访问", new[]
+        {
+            "/admin/users", "/admin/sessions", "/admin/pwcheck", "/admin/access",
+            "/admin/bans", "/admin/bansx", "/admin/messages", "/user/messages",
+        }),
+        ("数据与备份", new[]
+        {
+            "/admin/backup", "/admin/backupdiff", "/admin/trash", "/admin/export",
+            "/admin/doctor", "/admin/storage",
+        }),
+        ("内容与皮肤", new[]
+        {
+            "/admin/notices", "/admin/skins", "/admin/skinpool", "/admin/skinupload",
+        }),
+        ("观测", new[]
+        {
+            "/admin/dashboard", "/admin/logs", "/admin/audit", "/admin/report",
+            "/admin/reqpulse", "/admin/online", "/admin/growth",
+        }),
+        ("运维", new[]
+        {
+            "/admin/maintenance", "/admin/tasks", "/admin/schedule", "/admin/cache",
+            "/admin/cert", "/admin/config", "/admin/deploy",
+        }),
+        ("安全", new[] { "/admin/security" }),
+        ("工具", new[] { "/admin/apiconsole", "/admin/probe", "/admin/ygtest", "/admin/about", "/status" }),
+    };
+
+    private static void AppendNavGroup(StringBuilder sb, string title, IEnumerable<NavItem> items, string? activeHref)
+    {
+        sb.Append("<div class=\"nav-group\"><div class=\"nav-group-title\">")
+          .Append(Shell.Esc(title)).Append("</div><div class=\"nav-group-links\">");
+        foreach (var item in items)
         {
             sb.Append("<a href=\"").Append(Shell.Esc(item.Href)).Append('"');
             if (activeHref == item.Href) sb.Append(" class=\"active\"");
             sb.Append('>').Append(Shell.Esc(item.Label)).Append("</a>");
         }
+        sb.Append("</div></div>");
+    }
+
+    /// <summary>
+    /// 导航 HTML：头部只留「总览 / 全部功能▾ / 我的账号」三项，其余功能收进分组的可搜索面板。
+    /// 功能一多（现在 37 个）平铺在一行会换行成两三排，既难找也挤压标题栏。
+    /// 面板里的链接仍然是普通 &lt;a&gt;，所以无 JS 时只是"看不到"，不影响任何直接访问。
+    /// </summary>
+    internal static string NavHtml(string? activeHref)
+    {
+        var items = Nav;
+        var sb = new StringBuilder(8192);
+        sb.Append("<a href=\"/admin\"");
+        if (activeHref == "/admin") sb.Append(" class=\"active\"");
+        sb.Append(">总览</a>");
+
+        sb.Append("<div class=\"nav-more\">");
+        sb.Append("<button type=\"button\" class=\"nav-more-btn\" id=\"navAllBtn\" aria-expanded=\"false\">")
+          .Append("全部功能 <span class=\"caret\">&#9662;</span>")
+          .Append("<span class=\"nav-count\">").Append(items.Count).Append("</span></button>");
+        sb.Append("<div class=\"nav-more-panel hidden\" id=\"navAllPanel\">");
+        sb.Append("<input type=\"search\" id=\"navAllSearch\" class=\"nav-more-search\" ")
+          .Append("placeholder=\"搜索功能（Ctrl+K）\" autocomplete=\"off\">");
+        sb.Append("<div class=\"nav-more-list\" id=\"navAllList\">");
+
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (title, hrefs) in NavGroups)
+        {
+            var group = items.Where(i => hrefs.Contains(i.Href)).ToList();
+            if (group.Count == 0) continue;
+            AppendNavGroup(sb, title, group, activeHref);
+            foreach (var g in group) used.Add(g.Href);
+        }
+        var rest = items.Where(i => !used.Contains(i.Href))
+                        .OrderBy(i => i.Label, StringComparer.Ordinal)
+                        .ToList();
+        if (rest.Count > 0) AppendNavGroup(sb, "其他", rest, activeHref);
+
+        sb.Append("<div class=\"nav-more-empty hidden\" id=\"navAllEmpty\">没有匹配的功能</div>");
+        sb.Append("</div></div></div>");
+
         sb.Append("<a href=\"/user\"");
         if (activeHref == "/user") sb.Append(" class=\"active\"");
         sb.Append(">我的账号</a>");

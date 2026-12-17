@@ -124,6 +124,72 @@ async function main() {
   r = await req('GET', '/admin');
   ok('/admin 导航含功能入口', /href="\/admin\/dashboard"/.test(r.text) && /href="\/admin\/logs"/.test(r.text), '');
 
+  // ---------------------------------------------------------------- 顶部导航结构
+  // 顶部导航已从「37 个功能平铺一行」改成「总览 + 全部功能▾（可搜索分组面板）+ 我的账号」，
+  // 结构契约在 Features.cs 的 NavHtml / AppendNavGroup 里写死。这里只做只读 GET + 字符串断言，
+  // 关键是守住两件事：①面板骨架的 id 都在（JS/CSS 才能挂上）；②函数链接仍全部存在于 HTML
+  // （只是视觉上收进面板，无 JS 时直接访问不受影响），且 active 只落在当前页那一个链接上。
+  section('2b. 顶部导航结构（总览 + 全部功能▾ + 我的账号）');
+  {
+    // 面板内部分组列表的切片：从 id="navAllList" 起、到兜底空态 id="navAllEmpty" 止
+    // （空态 div 在 navAllList 内部，所以这段正好覆盖全部分组）
+    const navListSlice = (html) => {
+      const from = html.indexOf('id="navAllList"');
+      const to = html.indexOf('id="navAllEmpty"');
+      return from >= 0 && to > from ? html.slice(from, to) : '';
+    };
+    const NAV_TITLES = ['账号与访问', '数据与备份', '内容与皮肤', '观测', '运维', '安全', '工具'];
+
+    const home = await req('GET', '/admin');
+    ok('/admin 200（导航骨架所在页）', home.status === 200, home.status + ' ' + home.text.slice(0, 120));
+    const body = home.text;
+
+    // 1) 面板骨架的 5 个 id：缺任何一个 JS 都挂不上
+    for (const id of ['navAllBtn', 'navAllPanel', 'navAllSearch', 'navAllList', 'navAllEmpty']) {
+      ok(`/admin 导航含 id="${id}"`, body.includes(`id="${id}"`), body.slice(0, 200));
+    }
+    // 2) 面板默认收起
+    ok('/admin 面板默认收起（class="nav-more-panel hidden"）', body.includes('class="nav-more-panel hidden"'), '');
+    // 3) 按钮类名 + 初始 aria-expanded=false（无障碍 + JS 靠它判开合状态）
+    ok('/admin 导航含 class="nav-more-btn"', body.includes('class="nav-more-btn"'), '');
+    ok('/admin 导航按钮初始 aria-expanded="false"', body.includes('aria-expanded="false"'), '');
+    // 4) 七个分组标题全部出现（nav-group-title 里包着文字，故用 >标签< 精确匹配）
+    for (const t of NAV_TITLES) {
+      ok(`/admin 导航含分组「${t}」`, body.includes(`>${t}<`), '');
+    }
+    // 5) 确实分组了：nav-group 出现次数 ≥ 6（7 组 + 可能的兜底「其他」）
+    const groupCount = body.split('class="nav-group"').length - 1;
+    ok('/admin 导航分组数 ≥ 6', groupCount >= 6, groupCount);
+    // 6) 平铺回归保护：/admin/dashboard 与 /admin/logs 的链接必须仍在 HTML 里
+    //    （这两条已在上一节「/admin 导航含功能入口」断言过，此处不重复新增）
+    // 7) active 只落在「总览」上；分组列表内部一个 active 都不许有
+    ok('/admin 的 active 落在总览（且只有一处）',
+      (body.match(/<a href="\/admin" class="active">总览<\/a>/g) || []).length === 1, '');
+    const homeList = navListSlice(body);
+    ok('/admin 的 navAllList 片段可定位', homeList.length > 0, '');
+    ok('/admin 的分组列表内无 class="active"', homeList.length > 0 && !homeList.includes('class="active"'),
+      homeList.slice(0, 200));
+
+    // 8) 换到 /admin/logs：active 应落在分组里那个 /admin/logs 链接上
+    const logPg = await req('GET', '/admin/logs');
+    ok('/admin/logs 200', logPg.status === 200, logPg.status);
+    ok('/admin/logs 的分组链接带 class="active"',
+      logPg.text.includes('href="/admin/logs" class="active"'), '');
+    const logList = navListSlice(logPg.text);
+    ok('/admin/logs 的分组列表内 active 恰好 1 个',
+      logList.length > 0 && (logList.match(/class="active"/g) || []).length === 1, '');
+    ok('/admin/logs 的总览链接不是 active', !logPg.text.includes('<a href="/admin" class="active">'), '');
+
+    // 9) 「我的账号」入口仍在
+    ok('/admin 导航含 href="/user"（我的账号）', body.includes('href="/user"'), '');
+
+    // 10) nav-count 数字与分组列表里的实际链接数一致（交叉验证被收进面板的功能数）
+    const navCount = Number((body.match(/<span class="nav-count">(\d+)<\/span>/) || [])[1]);
+    const navLinks = (homeList.match(/<a href="/g) || []).length;
+    ok('/admin nav-count ≥ 30（数量级没退化成平铺几个）', navCount >= 30, navCount);
+    ok('/admin nav-count 与分组列表内链接数一致', navCount === navLinks, `nav-count=${navCount} links=${navLinks}`);
+  }
+
   // ---------------------------------------------------------------- 功能清单
   section('2. 功能装配清单');
   r = await req('GET', '/api/v1/admin/features', { token: admin });
