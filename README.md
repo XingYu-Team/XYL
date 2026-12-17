@@ -18,7 +18,7 @@ C++17 / MSVC2019 / CMake+Ninja / CEF 109。分为**服务端**与**客户端**�
 - **面板默认只监听 `127.0.0.1`。** 若要对外提供服务，必须在其前面加 HTTPS 反向代理
   （见 Wiki 的 *Security & Deployment* 页）。
 - **第三方组件**：`third_party/authlib-injector.jar` 为独立的第三方项目，遵循其自带的
-  **GPLv3** 许可证（见 jar 内 `META-INF/licenses/`）。本项目仅将其作为**可选运行时组件**
+  **AGPLv3**（GNU Affero GPL v3）许可证（见 jar 内 `META-INF/licenses/`）。本项目仅将其作为**可选运行时组件**
   原样分发，不修改其源码；本项目自身代码按 **BSD-3-Clause** 授权（见 [LICENSE](LICENSE)）。
 - 本项目**不提供任何游戏资源**，也不**包含任何 Minecraft 版权文件**；运行所需的
   jar / libraries / assets 由使用者自行从官方渠道获取。
