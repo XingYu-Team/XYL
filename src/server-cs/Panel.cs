@@ -88,7 +88,7 @@ tbody tr:hover{background:#f3f6fa}
 .nav-more-btn:hover{color:#fff}
 .nav-more-btn .caret{font-size:.8em;opacity:.7;margin-left:.2em}
 .nav-more-btn .nav-count{display:inline-block;min-width:1.4em;padding:0 .35em;border-radius:999px;font-size:.72em;background:rgba(255,255,255,.16);color:inherit;text-align:center;vertical-align:middle;margin-left:.35em}
-.nav-more-panel{position:absolute;top:100%;left:0;margin-top:.4rem;min-width:22rem;max-width:min(46rem,92vw);max-height:min(70vh,32rem);overflow:auto;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px;box-shadow:0 12px 32px rgba(0,0,0,.28);z-index:200;padding:.5rem;text-align:left}
+.nav-more-panel{position:absolute;top:100%;right:0;left:auto;margin-top:.4rem;min-width:22rem;max-width:min(46rem,92vw);max-height:min(70vh,32rem);overflow:auto;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px;box-shadow:0 12px 32px rgba(0,0,0,.28);z-index:200;padding:.5rem;text-align:left}
 .nav-more-panel.hidden{display:none}
 .nav-more-search{width:100%;padding:.45rem .6rem;margin-bottom:.4rem;border-radius:6px;border:1px solid var(--line);background:#fff;color:inherit;font:inherit;outline:none}
 .nav-more-search:focus{border-color:var(--accent);outline:2px solid rgba(31,111,235,.35)}

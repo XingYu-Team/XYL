@@ -188,6 +188,26 @@ async function main() {
     const navLinks = (homeList.match(/<a href="/g) || []).length;
     ok('/admin nav-count ≥ 30（数量级没退化成平铺几个）', navCount >= 30, navCount);
     ok('/admin nav-count 与分组列表内链接数一致', navCount === navLinks, `nav-count=${navCount} links=${navLinks}`);
+
+    // 11) 兜底「其他」组当前必须为空：一旦有功能掉出 NavGroups 的显式分组表，
+    //     它就会被塞进「其他」并多出一个分组标题，这条断言就是那个报警器。
+    //     兜底能力仍然保留在代码里（Features.cs 的 rest.Count > 0 分支），只是当前无落单项。
+    ok('/admin 不含兜底分组「其他」', !body.includes('>其他</div>'), body.slice(0, 200));
+    // 12) /user/skin 必须被显式收进分组面板，而不是靠兜底漏进去
+    ok('/admin 的 navAllList 含 href="/user/skin"', homeList.includes('href="/user/skin"'), homeList.slice(0, 200));
+    // 13) 且它要落在「内容与皮肤」组的地盘内：
+    //     链接位置在该组标题之后，且到下一个分组标题之间没有别的 nav-group-title（-1 = 它已是最后一组）
+    {
+      const groupHead = '>内容与皮肤</div>';
+      const idxSkin = homeList.indexOf('href="/user/skin"');
+      const idxGroup = homeList.indexOf(groupHead);
+      const idxNextGroup = idxGroup >= 0
+        ? homeList.indexOf('class="nav-group-title"', idxGroup + groupHead.length)
+        : -1;
+      ok('/user/skin 链接归属「内容与皮肤」组（相对位置判定）',
+        idxSkin > idxGroup && idxGroup >= 0 && (idxNextGroup === -1 || idxNextGroup > idxSkin),
+        `idxSkin=${idxSkin} idxGroup=${idxGroup} idxNextGroup=${idxNextGroup}`);
+    }
   }
 
   // ---------------------------------------------------------------- 功能清单
@@ -938,6 +958,12 @@ async function main() {
   r = await req('GET', '/admin/skinupload');
   ok('/admin/skinupload 200 且是 HTML', r.status === 200 && /^<!doctype html>/i.test(r.text.trim()), r.status);
   {
+    // 前置复位：上一轮跑测若中途被打断（或人工调试后忘了关），磁盘上的
+    // skinupload.json 可能残留 enabled=true，会让下面「默认关闭」这类断言假失败。
+    // 先用 admin API 强制关掉，把首跑变成与磁盘残留状态无关的确定行为。
+    const reset = await req('POST', '/api/v1/admin/skinupload', { token: admin, body: { enabled: false } });
+    ok('前置复位：强制关闭自助上传 200', reset.status === 200 && J(reset).enabled === false,
+      reset.status + ' ' + reset.text.slice(0, 150));
     const cfg0 = await req('GET', '/api/v1/admin/skinupload', { token: admin });
     ok('skinupload 配置 200', cfg0.status === 200 && has(J(cfg0), 'enabled'), cfg0.status + ' ' + cfg0.text.slice(0, 160));
     ok('默认关闭（防止一上线就对玩家开放写盘）', J(cfg0).enabled === false, J(cfg0).enabled);

@@ -294,6 +294,7 @@ internal static class Features
         ("内容与皮肤", new[]
         {
             "/admin/notices", "/admin/skins", "/admin/skinpool", "/admin/skinupload",
+            "/user/skin",
         }),
         ("观测", new[]
         {
