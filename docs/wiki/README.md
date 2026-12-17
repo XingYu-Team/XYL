@@ -1,0 +1,55 @@
+# Wiki 文档源（docs/wiki/）
+
+本目录是 **GitHub Wiki 的源文件**，按 Wiki 的约定命名（`_Sidebar.md` 是侧栏）。
+内容与 `docs/` 下的契约文档各有分工：
+
+| 位置 | 面向谁 | 内容 |
+|---|---|---|
+| `docs/wiki/` | 使用者 / 新加入的开发者 | 上手、架构、功能索引、运维、排障 |
+| `docs/API.md` | 实现者 | 字段级协议契约（最权威） |
+| `docs/PANEL.md` | 实现者 | 面板模块机制与新增功能模板 |
+| `docs/SECURITY.md` | 部署者 | 安全能力、反代示例、残余风险 |
+| `docs/PITFALLS.md` | 排障 | 历史踩坑记录 |
+| `docs/HANDOFF.md` | 维护者 | 当前进度与已知遗留 |
+
+## 页面清单
+
+| 文件 | Wiki 页面 |
+|---|---|
+| `Home.md` | Home（首页） |
+| `Getting-Started.md` | Getting Started |
+| `Client.md` | Client（启动器） |
+| `Server.md` | Server（服务端） |
+| `Panel-Features.md` | Panel Features（37 个功能） |
+| `API.md` | API |
+| `Security-and-Deployment.md` | Security & Deployment |
+| `Troubleshooting.md` | Troubleshooting |
+| `Development.md` | Development |
+| `_Sidebar.md` | 侧栏导航（不出现在页面列表里） |
+
+## 如何发布到 GitHub Wiki
+
+GitHub Wiki 是**独立仓库**（`XYL.wiki.git`），不在主仓库里。
+
+1. 先在网页上打开仓库的 **Wiki** 标签，点一次「Create the first page」让它初始化
+2. 然后：
+
+```bat
+git clone https://github.com/<owner>/XYL.wiki.git wiki-repo
+copy docs\wiki\*.md wiki-repo\
+cd wiki-repo
+git add -A
+git commit -m "docs: 同步 Wiki"
+git push
+```
+
+`Home.md` 会自动成为首页，`_Sidebar.md` 自动成为侧栏。
+
+> 也可以在网页上逐页粘贴，但用 `git` 一次性同步更省事，也便于以后更新。
+
+## 更新约定
+
+- 功能清单（37 个）以运行时 `GET /api/v1/admin/features` 为准；**新增功能后记得同步
+  `Panel-Features.md`**，但不要把断言数、功能数这类易漂移的数字散写在多个页面里。
+- 断言数只写在 `Home.md` 的「当前状态」一处，改测试后同步那一处即可。
+- 排障页只写**实际踩过**的坑，并标注是环境问题还是代码问题。
