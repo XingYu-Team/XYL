@@ -794,6 +794,12 @@ std::string BuildArguments(const LaunchOptions& opt, const McVersion& ver) {
   if (!opt.auth_server_url.empty()) {
     const std::string agent_jar = JoinPath(ExeDir(), "authlib-injector.jar");
     if (FileExists(agent_jar)) {
+      // 注意：这里必须自己补分隔空格。append_override 只在它自己被调用时加空格，
+      // 直接 args += 追加会粘到上一个参数尾部（曾导致 "-Xms1024M-javaagent:..."，
+      // JVM 报 Invalid initial heap size 并拒绝启动）。
+      if (!args.empty()) {
+        args += " ";
+      }
       args += QuoteArg("-javaagent:" + agent_jar + "=" + opt.auth_server_url);
       args += " ";
     }
