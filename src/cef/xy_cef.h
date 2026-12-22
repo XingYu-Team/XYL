@@ -25,7 +25,11 @@ XYCEF_API void xycef_release_app(void* app);
 XYCEF_API int xycef_execute_process(void* hinstance);
 
 // 运行 CEF 消息循环（内部 CefRunMessageLoop），直到 xycef_quit_message_loop
+// 被调用。注意 CefRunMessageLoop **只认 CefQuitMessageLoop，不理会
+// PostQuitMessage / WM_QUIT**，所以关闭流程必须显式调下面这个函数，
+// 否则窗口销毁了消息循环仍在空转，进程永远退不出去。
 XYCEF_API void xycef_run_message_loop();
+XYCEF_API void xycef_quit_message_loop();
 
 // 初始化 CEF（内部调用 CefInitialize，使用 create_app 创建的对象）
 XYCEF_API bool xycef_initialize(void* hinstance,

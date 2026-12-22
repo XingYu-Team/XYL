@@ -3,6 +3,7 @@
 #define XYL_SHARED_BUILD
 
 #include <windows.h>
+#include <tlhelp32.h>
 
 #include <cstdarg>
 #include <cstdio>
@@ -312,12 +313,59 @@ bool HostCreateMainWindow() {
   return true;
 }
 
-void HostRequestClose() {
-  xycef_close_browser();
-  if (!xycef_has_browser() && g_main_hwnd != nullptr) {
-    DestroyWindow(g_main_hwnd);
-    g_main_hwnd = nullptr;
+void HostDestroyMainWindow() {
+  if (g_main_hwnd == nullptr) {
+    return;
   }
+  DestroyWindow(g_main_hwnd);
+  g_main_hwnd = nullptr;
+}
+
+// 结束除自己外的所有 XYL.exe 进程（CEF 的 GPU/渲染子进程都叫 XYL.exe）。
+// 实测：主进程被 TerminateProcess 后，CEF 子进程不会立刻自行退出（5 秒后仍在），
+// 于是等效用户旧习惯的 taskkill /IM XYL.exe /f —— 一次全清。
+// 安全性：单实例互斥保证只有一个主实例，其他 XYL.exe 只能是本实例的 CEF 子进程。
+void HostTerminateSiblings() {
+  const DWORD self = ::GetCurrentProcessId();
+  HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snap == INVALID_HANDLE_VALUE) {
+    return;
+  }
+  PROCESSENTRY32W e{};
+  e.dwSize = sizeof(e);
+  if (::Process32FirstW(snap, &e)) {
+    do {
+      if (e.th32ProcessID != self && lstrcmpiW(e.szExeFile, L"XYL.exe") == 0) {
+        HANDLE h = ::OpenProcess(PROCESS_TERMINATE, FALSE, e.th32ProcessID);
+        if (h != nullptr) {
+          ::TerminateProcess(h, 0);
+          ::CloseHandle(h);
+        }
+      }
+    } while (::Process32NextW(snap, &e));
+  }
+  ::CloseHandle(snap);
+}
+
+void HostRequestClose() {
+  static bool requested = false;
+  if (requested) {
+    return;
+  }
+  requested = true;
+  xyl::LogFormat("[close] close requested\n");
+
+  // 1) 尽力让 CEF 关掉浏览器（渲染进程有机会收尾）。不依赖它完成：
+  //    CEF 109 下 CloseBrowser 是异步的，OnBeforeClose 触发时机不可靠。
+  xycef_close_browser();
+
+  // 2) 立即销毁宿主窗口：用户点关闭就该马上看到窗口消失。
+  //    （曾经的实现等 CEF 回调回来才销毁，回调不到就成了"关闭按钮是废的"。）
+  HostDestroyMainWindow();
+
+  // 3) 显式停掉 CEF 消息循环：CefRunMessageLoop 只响应 CefQuitMessageLoop，
+  //    不响应 WM_DESTROY 里 PostQuitMessage 发出的 WM_QUIT。
+  xycef_quit_message_loop();
 }
 
 void HostBeginDrag() {
@@ -456,8 +504,23 @@ extern "C" XYMAIN_API int xylmain_run(void* hinstance_raw) {
   // 用裸 GetMessage 循环会导致 CefPostTask 排队的任务永不执行，
   // 表现为 CreateBrowser 返回 true 但浏览器永远不创建（OnAfterCreated 不触发）。
   xycef_run_message_loop();
-  xyl::Log("[boot] CefRunMessageLoop returned");
+  xyl::LogFormat("[boot] CefRunMessageLoop returned\n");
 
-  xycef_shutdown();
-  return 0;
+  // 收尾：正常关闭路径里窗口已在 HostRequestClose 中销毁；
+  // 若从别的路径退出了循环而窗口还在，这里补销毁。
+  xyl::HostDestroyMainWindow();
+
+  // 用 TerminateProcess 直接结束进程，跳过 CRT 退出序列与所有静态析构。
+  // 为什么不走正常 return：
+  // 1) 不调 CefShutdown —— 它实测会无限阻塞，且唯一价值只是 ChromiumData
+  //    的干净 flush（等价于用户长期手敲 taskkill /F 的后果，下次启动走崩溃恢复）；
+  // 2) 连 `return 0` 都不安全：wWinMain 返回后 CRT 退出还要跑所有 DLL 的
+  //    静态析构 / DllMain detach，未经 CefShutdown 的 libcef 静态对象会卡死退出
+  //    （实测日志已打印 "exiting"，进程仍存活 30 秒+ 直至被强杀）。
+  // CEF 子进程（GPU/渲染，同样叫 XYL.exe）在主进程死后并不会立刻自退
+  // （实测 5 秒后仍残留），所以先按用户旧的 taskkill /IM XYL.exe 习惯把它们全清掉。
+  xyl::HostTerminateSiblings();
+  xyl::LogFormat("[boot] terminating process (TerminateProcess)\n");
+  ::TerminateProcess(::GetCurrentProcess(), 0);
+  return 0;  // 不可达
 }

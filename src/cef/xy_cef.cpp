@@ -172,11 +172,14 @@ bool HandleWindowCommand(const char* path, void* callback) {
   }
   if (p == "/xyl/window/close") {
     respond("{\"ok\":true,\"data\":{\"action\":\"close\"}}");
-    if (g_client) {
-      CefRefPtr<CefBrowser> browser = g_client->GetBrowser();
-      if (browser) {
-        browser->GetHost()->CloseBrowser(false);
-      }
+    // 不在此处直接关浏览器，而是把系统关闭消息投给宿主窗口，
+    // 收敛到宿主 WndProc(WM_CLOSE) -> HostRequestClose 这一条链：
+    // 它负责立即销毁宿主窗口 + CefQuitMessageLoop 停掉 CEF 消息循环。
+    // 此前 UI 按钮路径只调 CloseBrowser(异步)，OnBeforeClose 触发时机不可靠，
+    // 而 CefRunMessageLoop 只认 CefQuitMessageLoop（不认 PostQuitMessage/WM_QUIT），
+    // 结果就是点了没反应、只能 taskkill。
+    if (hwnd != nullptr) {
+      ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
     }
     return true;
   }
@@ -315,9 +318,13 @@ void xycef_close_browser() {
   }
   CefRefPtr<CefBrowser> browser = g_client->GetBrowser();
   if (browser) {
-    browser->GetHost()->CloseBrowser(false);
+    // force_close = true：不等页面 beforeunload 直接进关闭流程。
+    // 启动器 UI 没有 beforeunload 钩子，等它只会徒增"点了没反应"的窗口期。
+    browser->GetHost()->CloseBrowser(true);
   }
 }
+
+void xycef_quit_message_loop() { CefQuitMessageLoop(); }
 
 void xycef_execute_in_page(const char* js) {
   // 入参空指针保护：调用方（日志推送等）可能传入 nullptr。
