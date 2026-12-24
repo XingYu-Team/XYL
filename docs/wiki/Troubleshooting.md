@@ -55,11 +55,32 @@ Failed to load [...\hostfxr.dll], HRESULT: 0x800700C1
 
 ---
 
+### 冷启动时 HTTPS 自检偶尔失败（E-05）
+
+- 现象：冷启动日志出现 `ERROR [web] HTTPS 自检失败：本机 SChannel 无法以 TLS 1.2 提供服务（The operation was canceled.）`（5s 自检超时）；`/admin/security` 的 `tls` / `https-protocol` 为 `err`，但外部 `https://…/api/v1/health` 200、`/api/v1/admin/cert` 证书正常。
+- 处理：warm 重启后自检通过（日志 `HTTPS 自检通过：本机可用 Tls12（…）`），security 项恢复 `ok`。当前自检为**单次 5s 超时**，重试/放宽超时待 Web.Server/App 侧修；验证/门禁请等就绪或 warm 重跑再判，不要据此判定证书/协议损坏（详见 `tests/DIFFS.md` §6 E-05）。
+
 ## 客户端连不上 HTTPS 服务端 / 证书错误
 
 - 客户端 RPC 与下载统一走 **WinINet**（系统代理；回环直连）；Win7 的 `winhttp.dll` 6.1.7600 不支持 TLS 1.2，因此**不要**再用 WinHTTP 路径。
 - 自签证书需先让 Windows 信任（或换受信任证书）；客户端不提供"关闭证书校验"开关。证书不受信时界面会显示可读错误。
 - 服务端地址填**根地址**（如 `https://xyl.example.com/`），不要带 `/api/yggdrasil/` 后缀。
+
+---
+
+## 跑 A1 门禁失败（干净部署先跑 A2 再跑 A1，E-04）
+
+⚠️ 干净部署（无 `users.json`）上直接先跑 `tests/panel_selftest.mjs` 会有 2 条失败：快照用户列表里没有真实账号 `Steve`、恢复 `Steve` 返回 404。原因：A1 section 33 假定 `users.json` 已有 `Steve`；A2（`yggdrasil_selftest.ps1`）的 `authserver/authenticate` 会用 `Steve/pw123` 自动注册。
+
+**正确顺序**：临时部署 → 先跑 A2（HTTP 与 HTTPS 均 38/0；HTTPS 加 `-AllowSelfSigned`）→ 再跑 A1（465/0/3）。不要为此改断言（`tests/DIFFS.md` §6 E-04；`tests/README.md` §3/§7）。
+
+---
+
+## 日志文件越来越大 / 清理日志（logRetentionDays）
+
+- `server.json` 新增 `logRetentionDays`：**默认 30**；`0` = 永久保留（跳过清理）；负数/非整数/非法 → 回退 30 并 WARN。
+- 清理范围：**部署根顶层 `server-*.log`**；启动时清理一次，跨天 rollover 时再清理一次；**不删当天文件**、不删非匹配文件；文件名日期可解析时要求「文件名日期与 mtime 都早于截止日」才删（保守），不可解析时只看 mtime；结果记一行 INFO（删除/保留数量）。
+- 日志目录仍在**部署根**（不是 `logs/`）；`server-*.log` 之外的文件（如 `audit.jsonl`、`lead-start*.log`）不归此机制处理。迁 `logs/` 为 backlog（04 §3、06 §5）。
 
 ---
 
@@ -166,6 +187,15 @@ Get-Process -Name xyl_server | Stop-Process -Force
 
 另外启动前会按版本 JSON 的 `java_major` 做预检：低于要求的候选会跳过并记 INFO；
 探测失败仍然放行（宁可让它试，也不要把游戏挡死）。
+
+---
+
+## API 错误文案语言（N1）：发了 `X-XYL-Lang: en` 仍返回中文？
+
+- 规则：默认 `zh-CN`；`X-XYL-Lang`（`zh-CN`/`en`，前缀归一）优先，否则 `Accept-Language`（按 q）取首个受支持语言，否则 `zh-CN`；不受支持的 `X-XYL-Lang` 会回落 `Accept-Language`。**只本地化 `error.message`**（及 429 的 Yggdrasil `errorMessage`）；`error.code`/状态码/信封不变；Yggdrasil 协议 `error` 保持英文协议串。
+- 已覆盖：Web 管线 404/500/429、宿主内建（含插件操作）、Platform 账号/皮肤路由、Feat.Admin 部分 401。
+- **仍中文（N1 覆盖缺口）**：`Feat.Security` / `Feat.Observe` / `Feat.Data` / `Feat.Tools` / `Feat.Content` / `Feat.Ops` 的管理员令牌 401（硬编码）；待接 `ILocalizer`（`Resolve<ILocalizer>()` + `req.Language`）。CORS 允许头仍冻结为 `Content-Type, Authorization`（不含 `X-XYL-Lang`）；跨域页面用 `Accept-Language` 或同源请求带自定义头。
+- 详见 03 §1.1 与 `tests/baseline/r3-20261225-l10n.log`。
 
 ---
 

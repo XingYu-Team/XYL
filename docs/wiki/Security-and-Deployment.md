@@ -18,7 +18,8 @@
 | 管理员令牌 TTL 可配 | ✅ | `adminTokenMinutes`（5–1440，默认 120）；运行期改密立即吊销全部管理员令牌 |
 | 证书到期预警 | ✅ | `/admin/cert` 看剩余天数（<30 天标红、<90 天标黄）+ 启动时真实 TLS 1.2 握手自检 |
 | 弱口令体检 | ✅ | `/admin/pwcheck` 在内存里比对内置候选集，**只报类型不报明文** |
-| 审计 sha 链 | ✅ | `audit.jsonl` 每行追加 sha 链（G5c，additive）；2MB 轮转 ×1；由 feat.observe 经 `IStore` 写 |
+| 审计 sha 链 | ✅ | `audit.jsonl` 每行追加 sha 链（G5c，additive）；2MB 轮转 ×1；由 feat.observe 经 `IStore` 写；容忍旧无链行与回滚窗口的 trailing legacy 行（不重置 prev） |
+| 日志留存 | ✅ | `server.json` 的 `logRetentionDays`（默认 30；`0`=永久；负数/非法→30+WARN）；部署根顶层 `server-*.log` 在启动与跨天 rollover 时清理，不删当天/非匹配文件（文件名日期与 mtime 均早于截止才删，保守）；日志目录仍在部署根（迁 `logs/` 为 backlog） |
 
 ---
 
@@ -139,6 +140,14 @@ v2 是 **x64 self-contained** 目录发布（部署目录多出约 187 个 x64 �
 4. **审计文件本地可篡改**：`audit.jsonl` 是普通文件，sha 链可验但文件能改就能删；需要合规审计请外送日志系统。2MB 轮转 ×1，留存上限约 4MB。
 5. **面板无 CSRF token**：管理接口走 Bearer（非 Cookie），天然不受 CSRF 影响；点击劫持已用 `X-Frame-Options: DENY` + CSP `frame-ancestors 'none'` 挡住。
 6. **插件信任边界**：v1 的 `plugins\` 只放本项目自研的 9 个插件包（第一方），不开放第三方插件市场/签名沙箱（N3）；不要往 `plugins\` 放来历不明的包。
+
+---
+
+## 错误文案语言协商（N1 Phase 0，简述）
+
+- API 错误文案默认 `zh-CN`；请求头 `X-XYL-Lang` 优先（当前支持 `zh-CN` / `en`，接受前缀归一），否则按 `Accept-Language` 的 q 值取首个受支持语言，否则 `zh-CN`；不受支持的 `X-XYL-Lang` 回落 `Accept-Language`。
+- **只本地化 `error.message`**（以及 429 的 Yggdrasil `errorMessage`）：`error.code`、HTTP 状态码、信封结构均不变；Yggdrasil 协议 `error` 字段保持英文。CORS `Access-Control-Allow-Headers` 仍冻结为 `Content-Type, Authorization`（**不**加 `X-XYL-Lang`）。
+- 覆盖：Web 管线 404/500/429、宿主内建（含插件操作与 401）、Platform 账号/皮肤路由、Feat.Admin 部分 401；**Feat.Security / Observe / Data / Tools / Content / Ops 的管理员 401 仍为中文**（N1 覆盖缺口，后续接 `ILocalizer`）。界面 i18n（用户显式切换语言）与 API 错误文案语言相互独立（[API](API)、设计 03 §1.1）。
 
 ---
 

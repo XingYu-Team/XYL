@@ -49,17 +49,31 @@ internal static class DataCommon
 
     // ------------------------------ 鉴权 ------------------------------
 
+    /// <summary>N1：管理员 401 文案本地化（宿主 ILocalizer；缺失时回退原中文，默认 zh-CN 逐字不变）。</summary>
+    internal static string AdminErrorText(IPluginContext ctx, ReqCtx req, string key, string fallbackZh)
+    {
+        try
+        {
+            var loc = ctx.Resolve<ILocalizer>();
+            if (loc != null) return loc.T(req.Language, key);
+        }
+        catch { }
+        return fallbackZh;
+    }
+
     /// <summary>管理员鉴权：未启用 → 401「管理台未启用」；令牌无效 → 401「缺失、格式错或已过期」。</summary>
     internal static async Task<bool> RequireAdminAsync(DataServices s, ReqCtx req)
     {
         if (s.Admin == null || !s.Admin.IsEnabled)
         {
-            await req.WriteErrorAsync(ErrorCodes.Unauthorized, "管理台未启用（server.json 未配置 adminPassword）", 401);
+            await req.WriteErrorAsync(ErrorCodes.Unauthorized,
+                AdminErrorText(s.Ctx, req, LocKeys.AdminDisabledConfig, "管理台未启用（server.json 未配置 adminPassword）"), 401);
             return false;
         }
         if (!s.Admin.IsAdminToken(req.BearerToken))
         {
-            await req.WriteErrorAsync(ErrorCodes.Unauthorized, "管理员令牌缺失、格式错或已过期", 401);
+            await req.WriteErrorAsync(ErrorCodes.Unauthorized,
+                AdminErrorText(s.Ctx, req, LocKeys.AdminTokenInvalid, "管理员令牌缺失、格式错或已过期"), 401);
             return false;
         }
         return true;

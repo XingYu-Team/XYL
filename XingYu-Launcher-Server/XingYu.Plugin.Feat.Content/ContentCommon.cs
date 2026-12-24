@@ -7,6 +7,18 @@ namespace XingYu.Plugins.Feat.Content;
 
 internal static class ContentCommon
 {
+    /// <summary>N1：管理员 401 文案本地化（宿主 ILocalizer；缺失时回退原中文，默认 zh-CN 逐字不变）。</summary>
+    internal static string AdminErrorText(IPluginContext ctx, ReqCtx req, string key, string fallbackZh)
+    {
+        try
+        {
+            var loc = ctx.Resolve<ILocalizer>();
+            if (loc != null) return loc.T(req.Language, key);
+        }
+        catch { }
+        return fallbackZh;
+    }
+
     /// <summary>管理员鉴权：只认 Bearer 管理员令牌（经 platform 的 IAdminAuth 校验）；失败时已写好 401 信封。</summary>
     internal static async Task<bool> RequireAdminAsync(ReqCtx req, IPluginContext ctx)
     {
@@ -27,13 +39,15 @@ internal static class ContentCommon
         if (!auth.IsEnabled)
         {
             // 旧语义：未配置 adminPassword 时管理 API 一律 401（不暴露端点细节）
-            await req.WriteErrorAsync(ErrorCodes.Unauthorized, "管理台未启用（server.json 未配置 adminPassword）", 401);
+            await req.WriteErrorAsync(ErrorCodes.Unauthorized,
+                AdminErrorText(ctx, req, LocKeys.AdminDisabledConfig, "管理台未启用（server.json 未配置 adminPassword）"), 401);
             return false;
         }
         var token = req.BearerToken;
         if (string.IsNullOrEmpty(token) || !auth.IsAdminToken(token))
         {
-            await req.WriteErrorAsync(ErrorCodes.Unauthorized, "管理员令牌缺失、格式错或已过期", 401);
+            await req.WriteErrorAsync(ErrorCodes.Unauthorized,
+                AdminErrorText(ctx, req, LocKeys.AdminTokenInvalid, "管理员令牌缺失、格式错或已过期"), 401);
             return false;
         }
         return true;

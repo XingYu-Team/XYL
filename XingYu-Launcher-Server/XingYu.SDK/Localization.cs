@@ -48,6 +48,8 @@ public static class LocKeys
     public const string AdminDisabledConfig = "admin.disabled_config";
     public const string AdminTokenInvalid = "admin.token_invalid";
     public const string AdminPasswordWrong = "admin.password_wrong";
+    /// <summary>feat.ops 旧文案「需要管理员令牌」的 key（管理员校验失败统一 401）。</summary>
+    public const string AdminTokenRequired = "admin.token_required";
 
     // ---- 账号（platform·accounts） ----
     public const string AccountUsernameInvalid = "account.username_invalid";

@@ -10,7 +10,7 @@
 | `panel_selftest.mjs` | 旧 `src/server-cs/panel_selftest.mjs` 的**可运行副本**；仅按 DIFFS 把 D-01/D-02/D-03 三条导航断言标记 `SKIP`（原断言文本保留注释），其余断言未改 |
 | `panel_selftest.orig.mjs` | 旧 `panel_selftest.mjs` 逐字节副本（审计对照，不参与运行） |
 | `yggdrasil_selftest.ps1` | 旧 `src/server-cs/yggdrasil_selftest.ps1` 副本；更新文件头注释 + 新增 `-AllowSelfSigned` 传输开关（HTTPS 自签证书用，断言未改；见 §3/§6） |
-| `baseline/*.log` | 基线（2026-12-24）、R2 复跑（01:0x 构建）与 R3 复跑（02:24 构建，含 N1 抽检）的原始输出留档（见 §4/§6/§7） |
+| `baseline/*.log` | 基线（2026-12-24）、R2 复跑（01:0x）、R3 复跑（02:24，含 N1 抽检）与 R3b 终验（03:25）的原始输出留档（见 §4/§6/§7/§8） |
 | `DIFFS.md` / `README.md` | 差异冻结清单 / 本说明 |
 
 SHA-256（审计对照）：
@@ -131,6 +131,34 @@ Stop-Process -Id $p.Id -Force
 - 冷启动 A1 的 3 条 FAIL 已归类：`tls=err,https-protocol=err`（冷启动 5s HTTPS 自检超时，E-05）+ `快照用户列表含真实账号` / `恢复已存在的账号被拒 400`（无 Steve，E-04）。warm 重启并先跑 A2 后全部消失；无断言修改。
 - N1 抽检（`baseline/r3-20261225-l10n.log`，状态码/信封结构均不变）：
   - ✅ 本地化：404（`路径不存在: …` ↔ `Path not found: …`）、admin/login 错误口令（`管理员密码错误` ↔ `Incorrect admin password`）、宿主内建 `/api/v1/admin/features` 401、Platform `/api/v1/auth/me` 401、Feat.Admin `/api/v1/admin/users` 401；`Accept-Language: en-US,en;q=0.9` 同效，`X-XYL-Lang: zh-CN` 覆盖之。
-  - ❌ 仍为中文（N1 覆盖缺口）：Feat.Security `/api/v1/admin/security`、Feat.Observe `/api/v1/admin/metrics`、Feat.Data `/api/v1/admin/backup`、Feat.Tools `/api/v1/admin/about`、Feat.Content `/api/v1/admin/notices`、Feat.Ops `/api/v1/admin/maintenance` / `cert` 的管理员令牌 401。
+  - ❌ 仍为中文（N1 覆盖缺口，**已在 §8 R3b 终验中关闭**）：Feat.Security `/api/v1/admin/security`、Feat.Observe `/api/v1/admin/metrics`、Feat.Data `/api/v1/admin/backup`、Feat.Tools `/api/v1/admin/about`、Feat.Content `/api/v1/admin/notices`、Feat.Ops `/api/v1/admin/maintenance` / `cert` 的管理员令牌 401。
 - 说明：一次 warm 尝试因服务进程在两次工具调用之间消失而 `fetch failed`（无 stderr/日志错误，疑似同机其他任务/清理所致；该次留档未纳入门禁计数），重启后复跑即上表结果。
 - 证据：`baseline/r3-20261225-server-cold.log`、`r3-20261225-server-warm.log`、`r3-20261225-panel-*.log`、`r3-20261225-ygg-*.log`、`r3-20261225-l10n.log`。
+
+## 8. R3b 终验（2026-12-25 03:25 构建：HTTPS 自检重试 + 6 插件 401 本地化）
+
+- 被测：`build/out`（v0.2.0；`xyl_server.dll` SHA-256 `1D7F2AB8EAF5B28C807C9BC0D7705CD0E4590742E57849D86E4A1C08DD169E0C`，mtime 03:25:41）；复制时 clean（无 `admin.password`/`users.json`/`server.json`）。发布包 `build/package/XYL-Server-v0.2.0.zip` SHA-256 `4aa0138245b11c52d009c2eee13aa58ba4d85bb862446ec593ad75035eae5147`，与 `.sha256` 文件一致。
+- 临时部署：`%TEMP%\xyl-r3b-rerun`（285 文件）；17010/17011；HTTPS + 哈希口令 + 自签 `cert.pfx`；**冷启动一次完成**（未做 warmup 重启）。`build/out` 未被本任务写入（结束后仍无 `admin.password`/`users.json`/`server.json`）。
+- 结果（**先 A2 后 A1**，冷启动）：
+
+| 顺序 | 脚本 | PASS | FAIL | SKIP | 退出码 | 留档 |
+|---|---|---|---|---|---|---|
+| A2 HTTP 17010 | yggdrasil | 38 | 0 | 0 | 0 | `baseline/r3b-20261225-ygg-http.log` |
+| A2 HTTPS 17011 + `-AllowSelfSigned` | yggdrasil | 38 | 0 | 0 | 0 | `baseline/r3b-20261225-ygg-https.log` |
+| A1（A2 后，cold 同一实例） | panel | 465 | 0 | 3 | 0 | `baseline/r3b-20261225-panel.log` |
+
+- **E-05 关闭**：冷启动首次 HTTPS 自检即通过，日志 `HTTPS 自检通过：第 1/2 次尝试（单次超时 10000ms，预热 300ms，重试 0 次）：本机可用 Tls12（TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384）`；`security` 的 `tls`/`https-protocol` 均 ok、`自检 10 项全部 ok` PASS；未 warmup。证据 `baseline/r3b-20261225-server-cold.log`。
+- **N1 复核（6 插件管理员 401，状态码 401 / code UNAUTHORIZED / 信封结构不变）**：
+
+| 插件 | 端点（无令牌） | 默认/zh-CN | `X-XYL-Lang: en` |
+|---|---|---|---|
+| feat.security | `/api/v1/admin/security` | 管理员令牌缺失、格式错或已过期 | Admin token is missing, malformed, or expired |
+| feat.observe | `/api/v1/admin/metrics` | 管理员令牌缺失、格式错或已过期 | Admin token is missing, malformed, or expired |
+| feat.data | `/api/v1/admin/backup` | 管理员令牌缺失、格式错或已过期 | Admin token is missing, malformed, or expired |
+| feat.tools | `/api/v1/admin/about` | 管理员令牌缺失、格式错或已过期 | Admin token is missing, malformed, or expired |
+| feat.content | `/api/v1/admin/notices` | 管理员令牌缺失、格式错或已过期 | Admin token is missing, malformed, or expired |
+| feat.ops | `/api/v1/admin/maintenance` | 需要管理员令牌 | Admin token required |
+
+- 证据：`baseline/r3b-20261225-l10n.log`、`r3b-20261225-server-cold.log`、`r3b-20261225-panel.log`、`r3b-20261225-ygg-*.log`。
+- **E-04 仍为顺序约定**：干净部署仍须先 A2（创建 `Steve`）再 A1；本轮按此顺序，A1 section 33 两条断言 PASS。断言未改。
+- 仍未覆盖：导航 D-01..D-03 的 DOM 断言升级；A1/A2 之外的专项（限流阈值跨重启、审计 trailing legacy、N3 等）。门禁只读断言通过不等于写路径/交互全通过。

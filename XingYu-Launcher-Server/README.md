@@ -118,19 +118,21 @@ package-server.cmd 0.2.0 --dry-run REM 版本 + dry-run
   - **推荐门禁配置**：HTTPS 启用 + `server.json.adminPassword` 哈希 + `cert.pfx`；**临时部署目录**（勿在 `build/out`/生产实例上跑；基线端口 17010/17011）。命令与准备步骤见 `tests/README.md`。
   - **基线结果**：`panel 465 PASS / 0 FAIL / 3 SKIP`（退出码 0）、`yggdrasil 38 PASS / 0 FAIL`。3 条 SKIP = `tests/DIFFS.md` 冻结的 D-01/D-02/D-03（导航断言：功能页导航改客户端渲染 2 条；`/user/skin` 分组归属 1 条），原断言文本保留、未删除。
   - 最小配置（HTTP + `admin.password`）另有 3 条**环境依赖失败** E-01..E-03（安全自检 10 项 / 全 ok / 证书 daysLeft），换推荐配置即全过，不属功能回归（`tests/DIFFS.md` §2）。
+- **R3 复跑（2026-12-25，含 N1 语言协商、A10 日志留存、限流阈值持久化、审计 trailing legacy、Pre 顺序的产物）**：留档 `tests/baseline/r3-20261225-*`。**warm 重启后** `panel 465 PASS / 0 FAIL / 3 SKIP`、`yggdrasil HTTP 38/0` 与 `HTTPS 38/0`（`-AllowSelfSigned`）；**干净部署先跑 A2 再跑 A1**（冷启动先 A1 实测 `462/3/3`：E-04 用户前置假设 `Steve`、E-05 冷启动 HTTPS 自检 5s 超时；已入 `tests/DIFFS.md` §6，未改断言）。N1 抽检：默认 zh-CN 文案不变；`X-XYL-Lang: en` / `Accept-Language: en*` 下 Web 管线 404/500/429、宿主内建（含插件操作）、Platform 账号/皮肤路由、Feat.Admin 部分 401 为英文；**Feat.Security / Observe / Data / Tools / Content / Ops 的管理员 401 仍中文**（N1 覆盖缺口）。
 - **旧数据切换/回滚演练（R2 A5，`gaps/T08.md`）**：旧 v0.1.1 数据 → v2 **切换通过**（旧管理员哈希登录、旧用户/皮肤/审计链 3206 条无链行兼容、37 功能、HTTPS 自检 Tls12）；**回滚不能原样换回旧 exe**——v2 自包含发布在部署目录新增约 187 个 x64 运行时文件（hostfxr/coreclr/System.* 等），旧 v0.1.1 是 x86 apphost，会报 `0x800700C1`；**移除 v2 运行时文件后回滚成功**，回滚期间旧版追加的无链审计行再切回 v2 按 trailing legacy 容忍（`chainOk` 仍 true）。详见 `D:\Backup\Docs\XingYu-Launcher\server\07-migration.md` §3 与 `gaps/T08.md` R2 章。
 - 各任务临时自测（未入库）：SDK/Core/Web/PluginHost/Command/Task/Down.mgr 等有临时 harness/冒烟断言（见各 `gaps/Txx.md`）。
-- **尚未完成**：xunit 插件单测工程、Web 协议一致性套件、A3 的 ×N 轮 ALC 卸载/泄漏断言仍无入库工程；A1/A2 目前为手工按 `tests/README.md` 运行，CI 未接；3 条导航 SKIP 待改「DOM 执行后断言」替换；A2 未在 HTTPS 配置重跑。
+- **尚未完成**：xunit 插件单测工程、Web 协议一致性套件、A3 的 ×N 轮 ALC 卸载/泄漏断言仍无入库工程；A1/A2 目前为手工按 `tests/README.md` 运行，CI 未接；3 条导航 SKIP 待改「DOM 执行后断言」替换；冷启动 HTTPS 自检 5s 超时（E-05）的重试/放宽超时待 Web.Server/App 侧修；N1 插件侧 401 本地化待补；日志目录迁 `logs/` 为 backlog（`logRetentionDays` 已实现：默认 30、0=永久）。
 
 ## 已知缺口（摘要，详见 gaps/）
 
 1. **测试工程/CI 门禁未全建**：A1/A2 脚本门禁已入树并跑出基线；但 01 §10 的插件 xunit 单测、Web 协议套件、A3 卸载/泄漏断言仍无入库工程，CI 自动化未接（当前手工按 `tests/README.md` 跑）。
-2. **A1 保留 3 条冻结 SKIP**：D-01/D-02（功能页服务端导航改客户端渲染）、D-03（`/user/skin` 归「账号与访问」而非「内容与皮肤」，分组待产品确认）；后续以 DOM 执行后断言替换。A2 仅 HTTP 基线（38/0），未在 HTTPS 重跑；旧测试只读 GET/字符串断言，深业务路径与浏览器交互覆盖有限（`gaps/T06.md`、`tests/DIFFS.md`）。
+2. **A1 保留 3 条冻结 SKIP / E 类环境差异**：D-01/D-02（功能页服务端导航改客户端渲染）、D-03（`/user/skin` 归「账号与访问」而非「内容与皮肤」，分组待产品确认），后续以 DOM 执行后断言替换；E-01..E-03（HTTP+`admin.password` 最小配置）换推荐配置即过；E-04（干净部署 A1 先跑缺 `Steve`）、E-05（冷启动 HTTPS 自检 5s 超时）已入 `tests/DIFFS.md` §6，**门禁按「先 A2 后 A1」**。A2 在 HTTP 与 HTTPS 均为 38/0（R3）。旧测试只读 GET/字符串断言，深业务路径与浏览器交互覆盖有限（`gaps/T06.md`、`tests/DIFFS.md`）。
 3. **ALC 回收时机**：紧凑的「重载→立即停用」序列中 ALC 可能晚一两轮 GC 回收（`ALC 卸载后仍被引用` WARN）；形态 3 缓存删除有挂起重试 + 启动清理兜底；A3 专项测试待补（`gaps/T05.md` §3）。
 4. **控制台/关停/HTTPS 真实终端未实测**：`XingYu>` TTY 输入、Ctrl+C/SIGTERM 优雅关停未在交互环境实测；HTTPS 已由 A1 推荐门禁（自签证书 + 握手自检）与 A5 演练覆盖（`gaps/T08.md` §4）。
 5. **发布包**：`package-server.cmd` 已落地（白名单 + A4 扫描 + zip + sha256，见上）；形态 1/3 的旁路 `.sha256` 仍仅由打包环节生成，v1 发布只产形态 2。
 6. **i18n**：已纳入范围（默认 zh-CN、显式切换、错误码不变，05 §6）；R1 先在客户端 `ui/i18n/` 落地 zh-CN/en 字典，面板页接入为后续项。
-7. **其他**：T3 插件 `lib/` 静态资产在 PanelCore 启动后新增需重载 PanelCore 才登记（`gaps/T09.md` §4）；插件资产/页面浏览器端交互未做全量 DOM 实测；`/admin/plugins` 页面由宿主内建，未计 37 功能；旧版回滚需按 07 §3 先移除 v2 自包含 x64 运行时文件（勿只换 exe）。
+7. **其他**：T3 插件 `lib/` 静态资产在 PanelCore 启动后新增需重载 PanelCore 才登记（`gaps/T09.md` §4）；插件资产/页面浏览器端交互未做全量 DOM 实测；`/admin/plugins` 页面由宿主内建，未计 37 功能；旧版回滚需按 07 §3 先移除 v2 自包含 x64 运行时文件（勿只换 exe）；日志目录仍在部署根（迁 `logs/` 为 backlog）。
+8. **错误文案语言协商（N1 Phase 0）**：默认 zh-CN；`X-XYL-Lang` → `Accept-Language`（按 q）→ zh-CN；`error.code`/HTTP 状态码/信封不变；CORS `Access-Control-Allow-Headers` 仍为冻结的 `Content-Type, Authorization`（不含 `X-XYL-Lang`）；Yggdrasil 协议 `error` 字段保持英文，仅 429 的 `errorMessage` 随语言。已覆盖 Web 管线 404/500/429、宿主内建（含插件操作）、Platform 账号/皮肤路由、Feat.Admin 部分 401；**Feat.Security/Observe/Data/Tools/Content/Ops 的管理员 401 仍中文**（待接 `ILocalizer`）；界面 i18n（R1）与 API 错误文案语言相互独立（03 §1.1）。
 
 ## 约定
 

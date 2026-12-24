@@ -343,33 +343,88 @@ public sealed class WebServer : IAsyncDisposable
 
     // ------------------------------ TLS 自检 ------------------------------
 
-    /// <summary>启动后真实连本机 HTTPS 端口做 TLS 1.2 握手；失败大声报错但不静默降级。</summary>
+    // 冷启动自检参数（R3 修复 E-05：5s 单次探测偶发 "The operation was canceled."）：
+    // 首次尝试前预热 300ms；单次超时放宽到 10s；失败后间隔 500ms 最多重试 1 次（共 2 次）。
+    // 仍失败 → TlsProbe.Ok=false / HttpsProbeOk=false（/admin/security 的 tls、https-protocol 报 err）；
+    // 只认 TLS 1.2 握手成功，不降级、不静默放过（fail-closed 语义不变）。
+    private const int TlsProbeMaxAttempts = 2;
+    private const int TlsProbeWarmupMs = 300;
+    private const int TlsProbeRetryDelayMs = 500;
+    private const int TlsProbeAttemptTimeoutMs = 10000;
+
+    /// <summary>
+    /// 启动后真实连本机 HTTPS 端口做 TLS 1.2 握手。冷启动（SChannel/证书链尚未预热）可能超过旧的 5s；
+    /// 这里预热 300ms + 单次 10s + 最多 2 次尝试（重试 1 次，间隔 500ms）。
+    /// 失败大声报错但不静默降级：只有 TLS 1.2 握手成功才置 Ok=true。
+    /// </summary>
     private async Task ProbeHttpsAsync(CancellationToken ct)
     {
-        var result = new TlsProbeResult { Ran = true, Time = NowText() };
+        var result = new TlsProbeResult
+        {
+            Ran = true,
+            Time = NowText(),
+            MaxAttempts = TlsProbeMaxAttempts,
+            AttemptTimeoutMs = TlsProbeAttemptTimeoutMs,
+            WarmupMs = TlsProbeWarmupMs,
+        };
+        string lastError = "";
+
+        // 冷启动预热：给 SChannel/证书链一点初始化时间（不改变安全检查本身）。
         try
         {
-            using var tcp = new TcpClient();
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(TimeSpan.FromSeconds(5));
-            await tcp.ConnectAsync("127.0.0.1", HttpsPort, cts.Token).ConfigureAwait(false);
-            using var ssl = new SslStream(tcp.GetStream(), false, (_, _, _, _) => true);
-            await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
-            {
-                TargetHost = "localhost",
-                EnabledSslProtocols = SslProtocols.Tls12,
-                CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
-            }, cts.Token).ConfigureAwait(false);
-            result.Ok = true;
-            result.Protocol = ssl.SslProtocol.ToString();
-            Log($"[INFO] HTTPS 自检通过：本机可用 {ssl.SslProtocol}（{ssl.NegotiatedCipherSuite}）");
+            if (TlsProbeWarmupMs > 0) await Task.Delay(TlsProbeWarmupMs, ct).ConfigureAwait(false);
         }
-        catch (Exception ex)
+        catch (OperationCanceledException)
         {
-            var msg = ex.InnerException?.Message ?? ex.Message;
-            result.Ok = false;
-            result.Error = msg;
-            Log("[ERROR] HTTPS 自检失败：本机 SChannel 无法以 TLS 1.2 提供服务（" + msg + "）。"
+            // 服务正在关停：继续走一次尝试会立刻失败，保留失败结果（不静默当作通过）。
+        }
+
+        for (var attempt = 1; attempt <= TlsProbeMaxAttempts; attempt++)
+        {
+            result.Attempts = attempt;
+            result.RetryCount = attempt - 1;
+            try
+            {
+                using var tcp = new TcpClient();
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts.CancelAfter(TimeSpan.FromMilliseconds(TlsProbeAttemptTimeoutMs));
+                await tcp.ConnectAsync("127.0.0.1", HttpsPort, cts.Token).ConfigureAwait(false);
+                using var ssl = new SslStream(tcp.GetStream(), false, (_, _, _, _) => true);
+                await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+                {
+                    TargetHost = "localhost",
+                    EnabledSslProtocols = SslProtocols.Tls12,
+                    CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
+                }, cts.Token).ConfigureAwait(false);
+                result.Ok = true;
+                result.Protocol = ssl.SslProtocol.ToString();
+                result.Error = "";
+                Log($"[INFO] HTTPS 自检通过：第 {attempt}/{TlsProbeMaxAttempts} 次尝试（单次超时 {TlsProbeAttemptTimeoutMs}ms，预热 {TlsProbeWarmupMs}ms，重试 {attempt - 1} 次）：本机可用 {ssl.SslProtocol}（{ssl.NegotiatedCipherSuite}）");
+                break;
+            }
+            catch (Exception ex)
+            {
+                lastError = ex.InnerException?.Message ?? ex.Message;
+                if (!ct.IsCancellationRequested && attempt < TlsProbeMaxAttempts)
+                {
+                    Log($"[WARN] HTTPS 自检第 {attempt}/{TlsProbeMaxAttempts} 次失败（{lastError}）；{TlsProbeRetryDelayMs}ms 后重试（单次超时 {TlsProbeAttemptTimeoutMs}ms，预热 {TlsProbeWarmupMs}ms）");
+                    try
+                    {
+                        await Task.Delay(TlsProbeRetryDelayMs, ct).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (!result.Ok)
+        {
+            result.Error = lastError;
+            Log("[ERROR] HTTPS 自检失败：本机 SChannel 无法以 TLS 1.2 提供服务（" + lastError + "）；已尝试 "
+                + $"{result.Attempts}/{TlsProbeMaxAttempts} 次（单次超时 {TlsProbeAttemptTimeoutMs}ms，预热 {TlsProbeWarmupMs}ms，重试间隔 {TlsProbeRetryDelayMs}ms），不静默降级。"
                 + "现代浏览器已彻底移除 TLS 1.0/1.1，因此 https 端口在浏览器里会报 ERR_SSL_VERSION_OR_CIPHER_MISMATCH；"
                 + "请改由反向代理（nginx 等自带 OpenSSL 的方案）终结 TLS，或仅在本机使用 HTTP。"
                 + "确需兼容老客户端可临时设 https.allowLegacyTls=true（不安全，勿用于公网）。");

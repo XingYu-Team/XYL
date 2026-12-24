@@ -34,6 +34,18 @@ internal static class ToolsCommon
         try { return ctx.Resolve<T>(); } catch { return null; }
     }
 
+    /// <summary>N1：管理员 401 文案本地化（宿主 ILocalizer；缺失时回退原中文，默认 zh-CN 逐字不变）。</summary>
+    internal static string AdminErrorText(IPluginContext ctx, ReqCtx req, string key, string fallbackZh)
+    {
+        try
+        {
+            var loc = ctx.Resolve<ILocalizer>();
+            if (loc != null) return loc.T(req.Language, key);
+        }
+        catch { }
+        return fallbackZh;
+    }
+
     /// <summary>
     /// 管理员鉴权（语义与旧版 Program.RequireAdmin 一致）：
     /// 管理台未启用 → UNAUTHORIZED「管理台未启用…」；令牌缺失/无效 → UNAUTHORIZED「管理员令牌缺失、格式错或已过期」。
@@ -43,7 +55,8 @@ internal static class ToolsCommon
         var auth = ResolveSafe<IAdminAuth>(ctx);
         if (auth == null || !auth.IsEnabled)
         {
-            await req.WriteErrorAsync(ErrorCodes.Unauthorized, "管理台未启用（server.json 未配置 adminPassword）", 401);
+            await req.WriteErrorAsync(ErrorCodes.Unauthorized,
+                AdminErrorText(ctx, req, LocKeys.AdminDisabledConfig, "管理台未启用（server.json 未配置 adminPassword）"), 401);
             return false;
         }
         var token = req.BearerToken;
@@ -54,7 +67,8 @@ internal static class ToolsCommon
         }
         if (!ok)
         {
-            await req.WriteErrorAsync(ErrorCodes.Unauthorized, "管理员令牌缺失、格式错或已过期", 401);
+            await req.WriteErrorAsync(ErrorCodes.Unauthorized,
+                AdminErrorText(ctx, req, LocKeys.AdminTokenInvalid, "管理员令牌缺失、格式错或已过期"), 401);
             return false;
         }
         return true;

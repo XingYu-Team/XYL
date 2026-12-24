@@ -1,13 +1,27 @@
 # XYL 项目 · 内部协议契约 v0.1
 
-> 本文档是 **Server 端与客户端之间的唯一契约**。两端实现必须完全服从本文档，
+> ⚠️ **v0.1 历史契约（已归档）** —— 本文是旧版 v0.1.x 服务端（`src/server-cs/`，已 deprecated）与客户端之间的字段级契约，保留作历史参考与兼容性对照。
+> **v2 服务端（v0.2.0，权威实现：`XingYu-Launcher-Server/`）的契约基线见 `D:\Backup\Docs\XingYu-Launcher\server\03-api-contract.md`**（配套 01/04/05/06/07 与 `XingYu-Launcher-Server/README.md`；当前实现以 03 与源码为准）。
+>
+> 阅读 v2 时请以以下差异为准（**与本文冲突处一律以 v2 03/实现为准**）：
+> - **传输**：v2 支持 **HTTPS / TLS 1.2**（`7011`，`allowLegacyTls=false` fail-closed；`--gen-cert`），默认仍只监听 `127.0.0.1`；不再是"仅明文 HTTP"。本文 §0 的「传输：HTTP/1.1，明文」仅描述 v0.1。
+> - **版本**：health 与 Yggdrasil 元数据的 `version` / `implementationVersion` 为 **`0.2.0`**（本文示例中的 `0.1.0` 为历史值）；health 为统一信封 `{"ok":true,"data":{"server":"xyl","version":"0.2.0","uptimeSec":n}}`。
+> - **错误文案语言协商（v2 新增）**：默认 zh-CN；`X-XYL-Lang` → `Accept-Language`（按 q）→ zh-CN；`error.code` / HTTP 状态码 / 信封结构不变；Yggdrasil 协议 `error` 字段保持英文，仅 429 的 `errorMessage` 随语言；CORS `Access-Control-Allow-Headers` 仍冻结为 `Content-Type, Authorization`（不含 `X-XYL-Lang`）；覆盖范围与缺口见 03 §1.1。
+> - **登录限流（v2）**：4 条受保护 POST 路径共用按 IP 桶；失败 = 响应状态 ≥400 且 ≠429；429 + `Retry-After`；桶与阈值（`MaxFailures` / `WindowSeconds`）落盘 `ratelimit.json`（重启恢复）。
+> - **插件与宿主（v2 新增）**：`/admin/plugins`、`GET /api/v1/admin/plugins`、`POST /api/v1/admin/plugins/{reload,enable,disable}`（仅 T3 可启停重载；A 级属主停用未确认 → 409 `CONFIRMATION_REQUIRED`，确认带 `confirm:true`）；`/auth/login` 是**玩家登录**，管理员登录在 `/admin` 卡片（`POST /api/v1/admin/login`）；`/admin` 始终注册。
+> - **日志留存**：日志仍在部署根 `server-yyyyMMdd.log`；`server.json` 的 `logRetentionDays` 控制留存（默认 30；0=永久；负数/非法回退 30+WARN）。
+> - **数据**：`audit.jsonl` 行尾追加 sha 链（容忍旧无链行与回滚 trailing legacy）；`plugins/`、`plugins-state.json`、`ratelimit.json` 为 v2 新增；`cache/` 由 platform 经 `IStore` 自管。皮肤上传 API（`/api/v1/user/skin*`）已实现（本文 §8.2 已有）。
+> - **Yggdrasil 前缀**：v2 仅 `/api/yggdrasil/*`（与本文 2026-12-10 迁移后一致）；**不提供根路径 `/authserver/*`、`/sessionserver/*`、`/api/profiles/minecraft`**；新旧客户端/服务端不交叉兼容。
+> - 其他 v2 契约（A 级冻结集、B 级路由全表、`/panel/nav`、`/panel/asset`、health 信封、i18n 等）见 v2 03 文档；本文其余字段与语义在 2026-12-10 迁移后与 v2 大体兼容，可作对照。
+
+> 本文档是 **v0.1 时期 Server 端与客户端之间的契约**。两端实现必须完全服从本文档，
 > 不得自行增删字段或改变语义。任何变更须先改本文档并通知对方。
 
 ## 0. 基本约定
 
 | 项 | 值 |
 |---|---|
-| 传输 | HTTP/1.1，明文，绑定 `127.0.0.1` |
+| 传输 | HTTP/1.1，明文，绑定 `127.0.0.1`（**v0.1 历史**；v2 支持 HTTPS/TLS 1.2，见顶部横幅） |
 | 默认端口 | `7010` |
 | 字符编码 | 请求与响应正文统一 UTF-8，无 BOM |
 | Content-Type | 请求 `application/json`；响应 `application/json; charset=utf-8` |

@@ -120,6 +120,18 @@ internal static class ObserveCommon
         }
     }
 
+    /// <summary>N1：管理员 401 文案本地化（宿主 ILocalizer；缺失时回退原中文，默认 zh-CN 逐字不变）。</summary>
+    internal static string AdminErrorText(IPluginContext ctx, ReqCtx req, string key, string fallbackZh)
+    {
+        try
+        {
+            var loc = ctx.Resolve<ILocalizer>();
+            if (loc != null) return loc.T(req.Language, key);
+        }
+        catch { }
+        return fallbackZh;
+    }
+
     /// <summary>是否管理员：只认 Bearer 管理员令牌；失败写 401 信封（UNAUTHORIZED）。</summary>
     internal static async Task<bool> RequireAdminAsync(ReqCtx req, IPluginContext ctx)
     {
@@ -139,7 +151,8 @@ internal static class ObserveCommon
         }
         if (!ok)
         {
-            await req.WriteErrorAsync("UNAUTHORIZED", "管理员令牌缺失、格式错或已过期", 401);
+            await req.WriteErrorAsync("UNAUTHORIZED",
+                AdminErrorText(ctx, req, LocKeys.AdminTokenInvalid, "管理员令牌缺失、格式错或已过期"), 401);
             return false;
         }
         return true;

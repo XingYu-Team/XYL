@@ -81,12 +81,25 @@ internal sealed class SecurityFeature
         }
     }
 
+    /// <summary>N1：管理员 401 文案本地化（宿主 ILocalizer；缺失时回退原中文，默认 zh-CN 逐字不变）。</summary>
+    private string AdminErrorText(ReqCtx req, string key, string fallbackZh)
+    {
+        try
+        {
+            var loc = _ctx.Resolve<ILocalizer>();
+            if (loc != null) return loc.T(req.Language, key);
+        }
+        catch { }
+        return fallbackZh;
+    }
+
     private async Task<bool> RequireAdminAsync(ReqCtx req)
     {
         var auth = Auth;
         if (auth == null || !auth.IsEnabled || !auth.IsAdminToken(req.BearerToken))
         {
-            await req.WriteErrorAsync("UNAUTHORIZED", "管理员令牌缺失、格式错或已过期", 401);
+            await req.WriteErrorAsync("UNAUTHORIZED",
+                AdminErrorText(req, LocKeys.AdminTokenInvalid, "管理员令牌缺失、格式错或已过期"), 401);
             return false;
         }
         return true;

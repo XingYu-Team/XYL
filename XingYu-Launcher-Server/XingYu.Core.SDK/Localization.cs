@@ -124,6 +124,7 @@ public sealed class Localizer : ILocalizer
         [LocKeys.AdminDisabledConfig] = "管理台未启用（server.json 未配置 adminPassword）",
         [LocKeys.AdminTokenInvalid] = "管理员令牌缺失、格式错或已过期",
         [LocKeys.AdminPasswordWrong] = "管理员密码错误",
+        [LocKeys.AdminTokenRequired] = "需要管理员令牌",
 
         [LocKeys.AccountUsernameInvalid] = "用户名需为 3-16 位，仅允许字母、数字和下划线",
         [LocKeys.AccountPasswordLength] = "密码长度需为 1-64 位",
@@ -161,6 +162,7 @@ public sealed class Localizer : ILocalizer
         [LocKeys.AdminDisabledConfig] = "Admin console is disabled (adminPassword is not configured in server.json)",
         [LocKeys.AdminTokenInvalid] = "Admin token is missing, malformed, or expired",
         [LocKeys.AdminPasswordWrong] = "Incorrect admin password",
+        [LocKeys.AdminTokenRequired] = "Admin token required",
 
         [LocKeys.AccountUsernameInvalid] = "Username must be 3-16 characters, containing only letters, digits, and underscores",
         [LocKeys.AccountPasswordLength] = "Password must be 1-64 characters long",

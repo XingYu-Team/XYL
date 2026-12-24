@@ -115,6 +115,8 @@ CEF 窗口 + xyl-app:// 加载 HTML/CSS/JS
   → 游戏 stdout 逐行回显到页面日志区
 ```
 
+> **服务端门禁（R3，2026-12-25）**：`XingYu-Launcher-Server/tests/` 已入树（旧 A1/A2 脚本副本 + `DIFFS.md` + `README.md` + `baseline/`）。推荐配置（HTTPS + 管理员口令哈希 + 自签证书、临时部署 17010/17011）下：先跑 **A2**（**HTTP 与 HTTPS 均 38 PASS / 0 FAIL**）再跑 **A1**（**465 PASS / 0 FAIL / 3 SKIP**；3 条为冻结的导航差异 D-01..D-03）。干净部署冷启动若先跑 A1，会因 E-04（缺真实账号 `Steve`）与 E-05（冷启动 HTTPS 自检 5s 超时）失败，已记 `tests/DIFFS.md` §6；运行方式见 `XingYu-Launcher-Server/tests/README.md`。
+
 ## 5. 界面：无边框窗口（自绘标题栏）
 
 主窗口样式为 `WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN`
