@@ -1,29 +1,45 @@
 # Server（服务端）
 
-C# / ASP.NET Core net10.0，单进程 Kestrel。源码在 `src/server-cs/`。
+> **权威实现（v2）**：`XingYu-Launcher-Server/` —— .NET 10（`net10.0`）+ **自研 Web 层**（`XingYu.Web.Server`，原始 TCP + `SslStream`，**不用 ASP.NET Core / Kestrel**）+ **运行时插件**（每插件一个可收集 `AssemblyLoadContext`）。当前版本 **v0.2.0**。
+> 设计基线：`D:\Backup\Docs\XingYu-Launcher\server\00-goals.md … 07-migration.md`；构建/发布见 `XingYu-Launcher-Server/README.md`。
+> 旧 C# 服务端（`src/server-cs/`，ASP.NET Core/Kestrel）与旧 C++ 服务端（`src/server/`，0.1.0）**已 deprecated**：默认构建不再产出，不再与新客户端配套；旧 C# 交接材料见 [HANDOFF](../HANDOFF.md)（历史归档）。
 
-> `src/server/` 是早期 C++ 实现，保留作对照与回退，**不是**当前部署目标。
+## 结构（v2）
 
-## 结构
+```text
+XingYu-Launcher-Server/
+├─ xyl_server.exe（入口 = XingYu.Server.App）   进程锁 / server.json / 装配 / 内建路由 / 双监听
+├─ XingYu.SDK / XingYu.Core.SDK               插件契约（IWebPlugin/IPluginContext/ReqCtx/IStore…）与默认实现（FileStore/日志/COW 路由表/模板渲染）
+├─ XingYu.Web.Server(.Core)                   自研 HTTP/TLS 服务与管线（CORS/ALI/安全头/限流/trustedProxies）
+├─ XingYu.Plugin.System                       插件宿主：ALC/manifest/拓扑/热重载/注销/plugins-state.json
+├─ XingYu.Command.System + XingYu.Console     指令框架 + XingYu> 交互式控制台（reload/enable/disable 经 App 适配）
+├─ XingYu.Down.mgr / XingYu.Task.System       下载网络原语（IMetaDownloader）/ 计划任务（ITaskScheduler）
+├─ plugins/                                   9 个运行时插件包：platform(T1) · panelcore(T2) · feat.*(T3 × 7 = 37 功能)
+└─ wwwroot/                                   面板静态资产（panel.css / panel.js / 共享 partial）
+```
 
-| 文件 | 职责 |
+- **宿主零业务**：内建路由只有 `/`、`/api/v1/health`、`/api/v1/admin/features`、`/admin/plugins`、`GET /api/v1/admin/plugins` 与 `POST /api/v1/admin/plugins/{reload,enable,disable}`；业务全部在插件里。
+- **插件只引用 `XingYu.SDK`**（+ BCL），不引用 Web 层/主进程/其他插件内部类型；跨插件取数只经 `ctx.Resolve<T>()`（SDK 接口，如 `IAccountStore`/`ISkinStore`/`IBanStore`/`IAdminAuth`）。
+- 插件工程程序集名固定 `Main`；`manifest.json`（id/name/version/tier/depends/entry/sha256）随包分发。v1 随包交付 9 包均为**形态 2 目录**；宿主同时支持形态 1 单文件 dll 与形态 3 `.tar.gz/.zip`（解包到 `plugins/.cache/`）。
+- 详细架构见基线文档 `D:\Backup\Docs\XingYu-Launcher\server\01-architecture.md`；功能归组见同目录 `02-features.md`。
+
+## 插件与热重载
+
+| 项 | 说明 |
 |---|---|
-| `Program.cs` | 进程入口、Kestrel 装配、CORS/访问日志/指标中间件、`/api/v1/*` 核心路由、`server.json` 解析 |
-| `Features.cs` | 面板功能注册表：反射装配 + `Pre`/`OnRequest`/`LogTee` 三个钩子 |
-| `Panel.cs` | 三个基础页面（`/auth/login`、`/user`、`/admin`）+ 共用 CSS |
-| `Shell.cs` | 页面外壳与格式化工具 |
-| `Metrics.cs` | 请求指标（分状态码计数、60 秒序列、最近样本、TOP 路径） |
-| `Accounts.cs` | 账号库与令牌表、离线 UUID、密码摘要 |
-| `Admin.cs` | 管理员令牌（TTL 可配） |
-| `Meta.cs` | Mojang 版本元数据代理 + 缓存 |
-| `Yggdrasil.cs` | Yggdrasil 协议端点（`/api/yggdrasil/*`） |
-| `SkinStore.cs` | 皮肤库 + 生成 Yggdrasil `textures` 属性 |
-| `ServerSecurity.cs` | 密码哈希（PBKDF2）、受信代理、自签证书生成、HTTPS 自检 |
-| `Feature*.cs` | 37 个面板功能，每个一个文件、互不依赖 |
+| 装载 | 启动时扫描 `plugins\`：T1（platform）/T2（panelcore）缺失或损坏 = **宿主启动失败**；T3 缺失/损坏 = 跳过 + ERROR；**A 级属主**（feat.content→/api/v1/notice、feat.tools→/api/v1/status、feat.admin→/api/v1/user/skin*）缺包/损坏/对应路由缺失 = 启动失败 |
+| 校验 | 形态 2：`manifest.sha256 == Main.dll`；形态 3：同左 + 旁路 `<包文件名>.sha256` 校验整包；形态 1：旁路 `<dll 文件名>.sha256` 校验 dll；缺失/不匹配 = 拒载 |
+| 热重载 | `/admin/plugins` 手动 / `XingYu> reload <id>` / `POST /api/v1/admin/plugins/reload`；新 ALC + 影子登记 → 路由表原子切换（零 404 窗口、在途请求走完）→ 注销旧 ALC；失败保留旧版 |
+| 停用 | `disable <id>`（控制台）/ `POST …/disable`（面板需 `confirm:true`）；摘除该属主全部路由/页面/导航/钩子/任务/命令/服务/功能登记，随后其路由 404；A 级属主未确认 → 409 `CONFIRMATION_REQUIRED`；确认后 `plugins-state.json` 记 `enabled=false`，重启跳过其 A 级校验。**v1 仅 T3 可启停/重载，T1/T2 返回 `NOT_SUPPORTED`** |
+| 记账 | `plugins-state.json`（按 manifest.id 记 version/name/tier/enabled/sha256/loadedAt/lastError）；删除 = 重扫重建 |
+| 管理面 | `/admin/plugins`（启停/重载/版本/最近日志）、`GET /api/v1/admin/plugins`、`POST /api/v1/admin/plugins/{reload,enable,disable}`（管理令牌必需，body `{"id":"<pluginId>","confirm":true?}`） |
+| 兜底 | 重启宿主 = 全插件重载（目录不动、数据不动）；目录监听自动热重载与独立 CLI `--reload` 为 v2 预留 |
+
+> 设计文档中的「重启后跳过 A 级校验」是为避免"确认停用 A 级插件后下次启动必失败"的实现决定，详见 01 §2 / 03 §2。
 
 ## `server.json` 全部配置项
 
-放在 exe 同级目录。缺失或非法一律回落默认值。
+放在 exe 同级目录。缺失或非法一律回落默认值（配置改动需重启生效）。
 
 ```json
 {
@@ -51,16 +67,18 @@ C# / ASP.NET Core net10.0，单进程 Kestrel。源码在 `src/server-cs/`。
 |---|---|---|
 | `bind` | `127.0.0.1` | 监听地址。改 `0.0.0.0` 会暴露到网络，见 [Security](Security-and-Deployment) |
 | `port` | `7010` | HTTP 端口 |
-| `adminPassword` | 空 = 管理台关闭 | 可填**明文**（启动会 WARN）或 `pbkdf2-sha256$...` 哈希（推荐，用 `--hash-password` 生成） |
-| `adminPasswordFile` | — | 指向只含密码/哈希的文件。与 `adminPassword` 二选一，**推荐这个** |
-| `https.enabled` | `false` | 是否额外监听 HTTPS |
+| `adminPassword` | 未配置 | 可填**明文**（启动会 WARN）或 `pbkdf2-sha256$...` 哈希（推荐，用 `--hash-password` 生成） |
+| `adminPasswordFile` | — | 指向只含密码/哈希的文件，**推荐**。与 `adminPassword` 二选一 |
+| （两者都未配置） | 首启生成 | **v2 无出厂口令**：首次启动生成随机管理员口令 → 写 `admin.password` + 控制台一次性打印（不进日志文件）。此后管理台默认启用 |
+| `https.enabled` | `false` | 是否同时监听 HTTPS（自研 Web 层 `SslStream`） |
 | `https.port` | `7011` | HTTPS 端口 |
 | `https.certPath` | — | PFX 路径（相对 exe 目录）。用 `--gen-cert` 生成自签证书 |
 | `https.certPassword` | 空 | PFX 口令 |
-| `https.allowLegacyTls` | `false` | `false` = **只提供 TLS 1.2**。Win7 上必须保持 false，见 [Troubleshooting](Troubleshooting) |
-| `trustedProxies` | `[]` | 受信反向代理。**空 = 完全忽略 `X-Forwarded-For`**（安全默认）。前置代理时必须填，否则限流/会话分桶看到的是代理地址，所有用户共用一个桶 |
+| `https.allowLegacyTls` | `false` | `false` = **只提供 TLS 1.2**（fail-closed）。Win7 上必须保持 false，见 [Troubleshooting](Troubleshooting) |
+| `trustedProxies` | `[]` | 受信反向代理。**空 = 完全忽略 `X-Forwarded-For`**（安全默认）；前置代理时必须填，否则限流/日志看到的是代理地址 |
 | `adminTokenMinutes` | `120` | 管理员令牌有效期（5–1440） |
-| `securityHeaders` | `true` | 是否发送 CSP / X-Frame-Options / nosniff / Referrer-Policy；HTTPS 下另加 HSTS |
+| `securityHeaders` | `true` | 是否发送 CSP / X-Frame-Options / nosniff / Referrer-Policy / Permissions-Policy；HTTPS 下另加 HSTS |
+| `plugins`（v2 新增） | `{}` | 每插件自留配置节（`plugins:{id}`）；缺失 = 默认 |
 
 ## 离线安全工具（不启动服务）
 
@@ -72,37 +90,43 @@ xyl_server.exe --help
 
 ## 运行时数据文件
 
-都落在 exe 同级目录，全部不入库：
+都落在 exe 同级目录，全部不入库（`plugins\` 是代码目录，不是数据）：
 
 | 文件/目录 | 内容 | 敏感 |
 |---|---|---|
 | `users.json` | 账号库（`salt` + `hash` + `createdAt`） | 是（哈希可离线爆破） |
 | `server.json` | 配置 | 是（可能含明文密码） |
-| `admin.password` | 管理员密码/哈希（若使用 `adminPasswordFile`） | 是 |
+| `admin.password` | 管理员密码/哈希（首启生成或 `adminPasswordFile` 指向） | 是 |
 | `cert.pfx` | TLS 证书（含私钥） | 是 |
-| `skins.json` + `skins/` | 皮肤元数据与 PNG | 否 |
-| `notices.json` / `bans.json` / `messages.json` / `access.json` | 各功能状态 | 部分（私信内容） |
+| `skins.json` + `skins/` | 皮肤元数据与 PNG（platform·skins，经 `ISkinStore`） | 否 |
+| `notices.json` / `bans.json` / `messages.json` / `access.json` | 公告 / 封禁 / 站内信 / 访问控制 | 部分（私信内容） |
 | `maintenance.json` / `tasks.json` / `schedule.json` / `skinupload.json` | 各功能状态 | 否 |
-| `backups/` | 账号库快照（`users-*.json` 手动 + `auto-users-*.json` 定时） | 是 |
+| `backups/` | 账号库快照（`users-*.json` 手动 + `auto-users-*.json` 定时）+ 证书备份 | 是 |
 | `trash/` | 删号前自动快照（`users-*.json`） | 是 |
-| `cache/` | Mojang 版本元数据缓存 | 否 |
-| `audit.jsonl`(+`.1`) | 审计落盘 | 否 |
+| `cache/` | Mojang 版本元数据缓存（platform 经 `IStore` 自管；Down.mgr 只提供 `IMetaDownloader`） | 否 |
+| `audit.jsonl`(+`.1`) | 审计落盘（feat.observe 写；每行追加 sha 链；2MB 轮转 ×1） | 否 |
 | `report.json` | 小时级报表持久化 | 否 |
+| `ratelimit.json` | 登录失败限流桶状态（重启不清空；可删=回退内存语义） | 否 |
+| `plugins-state.json` | 插件记账（按 manifest.id） | 否 |
+| `plugins/` + `plugins/.cache/` | 9 个插件包与形态 3 解包缓存（**代码**，不进备份/导出/发布包的运行态） | 否 |
+| `server-yyyyMMdd.log` | 宿主/插件业务日志（LogBus 按日追加；不含管理员口令） | 否 |
 
 ## 端点总览
 
 | 前缀 | 说明 |
 |---|---|
-| `/api/v1/health` · `/api/v1/status` | 健康检查 / 公开状态 |
-| `/api/v1/auth/*` | 账号登录、当前身份、登出 |
-| `/api/v1/meta/versions` · `/api/v1/meta/version/{id}` | 版本元数据（服务端代理 Mojang，URL 已重写指向本服务） |
-| `/api/v1/admin/*` | 管理接口（需管理员 Bearer） |
-| `/api/v1/user/*` | 玩家自助（需用户 Bearer，如皮肤上传） |
-| `/api/yggdrasil/*` | Yggdrasil 协议，authlib-injector 使用 |
-| `/skins/{uuid}.png` | 皮肤纹理（公开） |
-| `/` · `/admin` · `/user` · `/auth/login` · `/status` · `/notice` | 页面（HTML 响应带 ALI 头） |
+| `/` | 200 + meta refresh 跳 `/admin` + ALI |
+| `/api/v1/health` · `/api/v1/status` | 健康检查（`{"ok":true,"data":{"server":"xyl","version":"0.2.0","uptimeSec":n}}`）/ 公开状态 |
+| `/api/v1/auth/*` | 账号登录、当前身份、登出（A 级） |
+| `/api/v1/meta/versions` · `/api/v1/meta/version/{id}` | 版本元数据（platform 代理 Mojang + `cache/` 自管，URL 重写指向本服务） |
+| `/api/v1/admin/*` | 管理接口（需管理员 Bearer；含 `features` / `plugins` 与各功能面） |
+| `/api/v1/user/*` | 玩家自助（需用户 Bearer；皮肤上传 `GET/POST /api/v1/user/skin`、`POST /api/v1/user/skin/delete`） |
+| `/api/yggdrasil/*` | Yggdrasil 协议，authlib-injector 使用（原生 JSON，不套信封） |
+| `/skins/{uuid}.png` | 皮肤纹理（公开，A 级） |
+| `/panel/nav` · `/panel/asset/{owner}/{file}` | 导航数据（供 panel.js 客户端渲染）与静态资产派发（panelcore） |
+| `/` · `/admin` · `/user` · `/auth/login` · `/status` · `/notice` · `/admin/plugins` | 页面（HTML 带 ALI）；`/auth/login` 是**玩家登录**，管理员登录在 `/admin` 登录卡片；`/admin` 始终注册 |
 
-完整契约见 [API](API)。面板功能提供的额外接口见 [Panel Features](Panel-Features)。
+完整契约见 [API](API) 与 `D:\Backup\Docs\XingYu-Launcher\server\03-api-contract.md`；面板功能接口见 [Panel Features](Panel-Features)。
 
 ## 关于 `GET /` 与 ALI
 

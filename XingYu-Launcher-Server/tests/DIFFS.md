@@ -1,0 +1,51 @@
+# tests/DIFFS.md —— v1 旧断言 与 v2 服务端 的冻结差异
+
+> 冻结日期：2026-12-24 · 基线服务端：`build/out`（0.2.0）· 测试来源：`src/server-cs/panel_selftest.mjs`（旧 A1，1186 行）
+> 原则：只登记「旧断言假设 vs v2 实际」的差异并显式处置；本轮**不**为通过而删除断言，其余断言保持原样。
+> 运行方式与基线结果见 [README.md](README.md)；逐条失败记录见 `gaps/T06.md` 的 R2 章。
+
+## 1. 冻结的导航断言（3 条，已标记 SKIP）
+
+v2 的功能页（`/admin/logs` 等）不再由服务端输出导航 HTML，而是在页面放 `<div id="xyl-nav"></div>`，由 `panel.js` 在浏览器执行后渲染；`/admin` 基础页（PanelCore）仍服务端渲染导航骨架。旧断言中有 3 条依赖「功能页服务端 HTML 里有分组导航/active/nav-count 位置」，在 v2 必然失败，已在 `tests/panel_selftest.mjs` 中改为 `skip(...)`（原断言文本保留在注释里），合计 `SKIP 3`：
+
+| 编号 | 旧位置（`panel_selftest.orig.mjs`） | 旧断言 | v2 实际 | 处置 |
+|---|---|---|---|---|
+| D-01 | :176-177（section 2b） | `/admin/logs 的分组链接带 class="active"`：`logPg.text.includes('href="/admin/logs" class="active"')` | `/admin/logs` 响应 HTML 无 `navAllList`、无 `class="active"`；导航由 panel.js 渲染，服务端拿不到 active 链接 | **SKIP**（`[DIFF D-01]`）；后续改「DOM 执行后断言」 |
+| D-02 | :178-180（section 2b） | `/admin/logs 的分组列表内 active 恰好 1 个`：`navListSlice(logPg.text)` 非空且 `class="active"` 计数 = 1 | 同上，`navListSlice` 为空（`id="navAllList"` 不存在） | **SKIP**（`[DIFF D-02]`）；与 D-01 同源 |
+| D-03 | :196-210（section 2b） | `/user/skin 链接归属「内容与皮肤」组（相对位置判定）`：`idxSkin > idxGroup` 且在下个分组标题前 | v2 `/admin` 基础页导航把「我的皮肤」`/user/skin` 归入「账号与访问」组：实测 `idxSkin=369 < idxGroup=797`、`idxNextGroup=976`（分组顺序/归属为 v2 有意变更） | **SKIP**（`[DIFF D-03]`）；待产品确认分组后改为新归属断言或保留为差异 |
+
+关联说明（未改动、保留原样）：
+- :181 `/admin/logs 的总览链接不是 active`：v2 功能页无服务端 `<a href="/admin" class="active">`，该断言**空过（vacuous pass）**，不再构成有效保护；本轮保留，待 DOM 断言补齐后由 lead 决定去留。
+- :125 `/admin 导航含功能入口`、section 2b 的 `/admin` 骨架/分组/active/nav-count 断言：`/admin` 基础页仍服务端渲染导航，故**继续有效并通过**；失效面仅在功能页（`/admin/logs` 等）。
+- 旧 :128-131 注释「顶部导航…只是视觉上收进面板，无 JS 时直接访问不受影响」在 v2 对功能页不再成立：无 JS 时功能页没有导航（由 panel.js 渲染），这是 v2 的既定设计。
+
+## 2. 非导航差异：环境/配置依赖的 3 条失败（未改测试）
+
+使用「HTTP 明文 + `admin.password` 文件」的最小配置跑 `tests/panel_selftest.mjs` 时，section 10 / 41d 另有 3 条失败；改用「HTTPS 启用 + `adminPassword` 哈希」配置后这 3 条**全部通过**（实测 465 PASS / 0 FAIL / 3 SKIP）。因此它们不是 v2 功能回归，而是旧测试隐含的部署前提（哈希口令 + HTTPS + 已配置证书）：
+
+| 编号 | 旧位置 | 断言 | HTTP + admin.password 时 | HTTPS + 哈希口令时 | 说明 |
+|---|---|---|---|---|---|
+| E-01 | :…（section 10） | `security 自检项数量 = 10` | FAIL：9 | PASS：10 | v2 仅在 HTTPS 启用时追加 `https-protocol` 检查项；旧实现同样按 HTTPS 条件追加（旧 `FeatureSecurity.cs` :907 分支），旧测试的 10 项前提即 HTTPS 启用 |
+| E-02 | section 10 | `自检 10 项全部 ok（哈希密码 + HTTPS + 不信任 XFF + 安全响应头）` | FAIL：`secret-storage=warn,tls=warn` | PASS | 明文 `admin.password` 触发 secret-storage warn、未启用 HTTPS 触发 tls warn；用 `--hash-password` 写 `server.json.adminPassword` + 启用 HTTPS 即全 ok |
+| E-03 | section 41d | `daysLeft 是数字且证书可用` | FAIL：`daysLeft=0` | PASS | 未配置 `https.certPath`/证书文件时 `/api/v1/admin/cert` 返回 `enabled=false,daysLeft=0`；`--gen-cert` 生成 `cert.pfx` 并在 `server.json` 启用 HTTPS 后通过 |
+
+> 结论：A1 门禁基线配置建议固定为 **HTTPS 启用 + `adminPassword` 哈希 + cert.pfx**；若必须以 `admin.password` + HTTP 运行，需接受 E-01..E-03 三条环境失败并单独归类，不得改断言去迎合。
+
+## 3. 本轮对测试脚本的改动清单（可审计）
+
+- `panel_selftest.mjs`：新增 `skipped` 计数与 `skip(name, diffId)`；仅把 D-01/D-02/D-03 三条断言改为 `skip`（旧断言文本以注释保留）；结果行改为 `结果：PASS x / FAIL y / SKIP z`；文件头用法改指 `tests/` 并注明差异来源。其余断言与逻辑未改。
+- `yggdrasil_selftest.ps1`：仅更新文件头用法注释路径与来源说明，断言未改。
+- `panel_selftest.orig.mjs`：旧脚本逐字节副本（审计对照，**不参与运行**）。旧/新 SHA-256 见 README。
+- 所有未通过断言均记录在 `gaps/T06.md` R2 章，未删除、未放宽。
+
+## 4. 后续建议
+
+1. section 2b 的导航保护改为「真实 DOM 执行后断言」（引入最小 DOM 环境或浏览器冒烟，执行 panel.js 后查 `#xyl-nav` 的 `a` 与 `.active`、`/user/skin` 分组），替代 D-01/D-02/D-03；届时删除对应 SKIP 与本节条目。
+2. 若产品确认 `/user/skin` 归「账号与访问」，把 D-03 改为新归属断言并同步冻结记录。
+3. 把「HTTPS + 哈希口令 + cert」的基线启动方式写进 CI/发布前检查（见 README）。
+
+## 5. 复跑记录（2026-12-25，新 build/out）
+
+- **无新增冻结差异**：D-01..D-03 仍为 SKIP 3；panel 465 PASS / 0 FAIL / 3 SKIP；E-01..E-03 在推荐配置（HTTPS + 哈希口令 + cert）下未出现（security 10 项全 ok、cert `daysLeft` 通过）。
+- **A2 HTTPS + 自签证书**：不加开关直接跑会在首个 `GetResponse()` 抛 SSL 信任异常（旧脚本用 `[System.Net.WebRequest]`，不信任自签证书）——属测试证书信任前提，不是服务端故障；**未改任何断言**，仅在 `tests/yggdrasil_selftest.ps1` 增 `-AllowSelfSigned` 传输层开关（仅 HTTPS 且显式传入时改用 `Invoke-WebRequest -SkipCertificateCheck`，需 PowerShell 7+；HTTP 与原 WebRequest 路径不变）。加开关后 HTTPS 38 PASS / 0 FAIL；无开关对照留档 `baseline/rerun-20261225-ygg-https-asis.log`，加开关留档 `baseline/rerun-20261225-ygg-https.log`。
+- 本次复跑配置与细节见 `tests/README.md` §6 与 `gaps/T06.md` 的 R2-46 章。

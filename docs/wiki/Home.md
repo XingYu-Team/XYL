@@ -5,6 +5,12 @@ Yggdrasil / authlib-injector 服务端，附带一个 37 个功能的内置 Web 
 
 不需要 Mojang 账号，不需要第三方登录服务——账号体系、皮肤、元数据代理、管理面板全部在你自己的机器上。
 
+> **服务端权威入口（v2，当前唯一支持）**：`XingYu-Launcher-Server/`，版本 **v0.2.0**，运行
+> `XingYu-Launcher-Server\build\out\xyl_server.exe`。架构 = 最小宿主 + 自研 `XingYu.Web.Server`（不用 ASP.NET Core/Kestrel）+
+> **运行时插件**（9 个插件包：`platform` / `panelcore` / `feat.*`，每包独立 ALC，支持热重载与停用/路由注销）。
+> 设计基线：`D:\Backup\Docs\XingYu-Launcher\server\00-goals.md … 07-migration.md`；源码说明：`XingYu-Launcher-Server/README.md`。
+> **已 deprecated**：旧 C# 服务端（`src/server-cs/`、`build-server-cs.cmd`）与旧 C++ 服务端（`src/server/`，0.1.0）；旧交接材料归档在 [HANDOFF](../HANDOFF.md)。
+
 ---
 
 ## 它长什么样
@@ -12,26 +18,32 @@ Yggdrasil / authlib-injector 服务端，附带一个 37 个功能的内置 Web 
 | 部分 | 技术栈 | 产物 |
 |---|---|---|
 | 启动器 | C++17 + CEF 109，UI 用 HTML/CSS/JS 承载在自定义协议 `xyl-app://` 下 | `XYL.exe` + 5 个 DLL |
-| 服务端 | C# / ASP.NET Core net10.0，Kestrel | `xyl_server.exe` |
-| 管理面板 | 内嵌在服务端里，零外部依赖、离线可用 | `/admin` 等 40+ 页面 |
+| 服务端（v2） | .NET 10，自研 Web 层（TCP + SslStream，TLS 1.2）+ 运行时插件（9 包） | `XingYu-Launcher-Server\build\out\xyl_server.exe` + `XingYu.*.dll` + `wwwroot/` + `plugins/` |
+| 管理面板 | 插件化面板（PanelCore + 7 个特性插件），零外部依赖、离线可用；导航由 `panel.js` 读 `/panel/nav` 渲染 | `/admin`、`/admin/plugins`、`/admin/*` 等 37 功能页面 |
 
 两端的连接方式：启动器把 `authlib-injector.jar` 以 `-javaagent` 形式注入 Minecraft，
-指向你的服务端；服务端对外提供 `/api/yggdrasil/*` 的 Yggdrasil 协议端点。
+指向你的服务端；服务端对外提供 `/api/yggdrasil/*` 的 Yggdrasil 协议端点（**没有**根路径 `/authserver/*`）。
 
 ---
 
 ## 五分钟上手
 
 ```bat
-rem 服务端（先建，客户端要连它）
-build-server-cs.cmd
-set DOTNET_ROOT=D:\Backup\dotnet
-build-server-cs\out\xyl_server.exe
+rem 服务端（v2，先建，客户端要连它）
+cd XingYu-Launcher-Server
+build-server.cmd
+build\out\xyl_server.exe
+rem 首次启动会生成随机管理员口令（写入 admin.password，仅控制台显示一次）
 
 rem 客户端
+cd ..
 build.cmd
 build\out\XYL.exe
 ```
+
+- 服务端默认 `127.0.0.1:7010`（HTTP）；HTTPS 7011 可选：`xyl_server.exe --gen-cert cert.pfx "<口令>" localhost 127.0.0.1` 后配 `server.json` 的 `https` 节（TLS 1.2 fail-closed）。
+- v2 产物是 **self-contained**（含 .NET 运行时），**不需要 `DOTNET_ROOT`**；只有构建时才需要本机 `.NET 10.0.404`（`D:\Backup\dotnet`）。
+- 登录地址栏只填**服务端根地址**（如 `http://127.0.0.1:7010/`），不要带 `/api/yggdrasil/` 后缀。
 
 细节见 [Getting Started](Getting-Started)，包括 Win7 上的工具链要求。
 
@@ -39,28 +51,32 @@ build\out\XYL.exe
 
 ## 文档导航
 
-- **[Getting Started](Getting-Started)** —— 构建、运行、目录布局、Win7 注意事项
-- **[Client](Client)** —— 启动器架构、模块拆分、`/xyl/*` 命令、UI 五区
-- **[Server](Server)** —— 服务端结构、`server.json` 全部配置项
+- **[Getting Started](Getting-Started)** —— 构建、运行、目录布局、Win7 注意事项（v2 服务端入口）
+- **[Client](Client)** —— 启动器架构、模块拆分、`/xyl/*` 命令、UI 五区（T01 已更新）
+- **[Server](Server)** —— v2 服务端结构、插件/热重载、`server.json` 全部配置项
 - **[Panel Features](Panel-Features)** —— 37 个面板功能索引（按用途分组）
-- **[API](API)** —— 对外协议：`/api/v1/*` 与 Yggdrasil `/api/yggdrasil/*`
-- **[Security & Deployment](Security-and-Deployment)** —— 密码哈希、TLS、反向代理、自检清单
+- **[API](API)** —— 对外协议：`/api/v1/*`、`/api/yggdrasil/*` 与 v2 新增管理端点
+- **[Security & Deployment](Security-and-Deployment)** —— 密码哈希、HTTPS、反向代理、限流、自检清单
 - **[Troubleshooting](Troubleshooting)** —— 常见故障与坑（含 Win7 特有）
-- **[Development](Development)** —— 如何新增一个面板功能、测试怎么写
+- **[Development](Development)** —— v2 插件/功能开发、测试约定、并行协作
+
+v2 服务端设计基线（权威）：`D:\Backup\Docs\XingYu-Launcher\server\00-goals.md … 07-migration.md`；
+协议字段级契约：仓库 `docs/API.md`；构建/发布与已知缺口：`XingYu-Launcher-Server/README.md` 与 `XingYu-Launcher-Server/gaps/`。
 
 ---
 
-## 当前状态
+## 当前状态（2026-12-24）
 
 | 项 | 值 |
 |---|---|
-| 面板功能 | 37 个（反射装配，一个功能一个文件） |
-| 集成测试 | 468 项断言全绿 |
-| 服务端编译 | 零错误零警告 |
-| 客户端编译 | `cmake --build` 零错误 |
+| 面板功能 | 37 个（由 7 个 `feat.*` 插件经 `ctx.Feature()` 登记；`/api/v1/admin/features` 返回 37 条） |
+| 服务端 | v2（v0.2.0），9 个插件包全部装载；正式产物冒烟通过（9 包 loaded、features=37、plugins=9） |
+| 服务端编译 | `build-server.cmd` 全量发布通过（Win7 构建机，偶发 CLR 0x80131506 重试 3 次） |
+| 客户端编译 | `cmake --build` 零错误；产物 `build\out\XYL.exe` |
+| 回归测试 | v2 尚未入库测试工程；旧 A1（`panel_selftest.mjs`）/A2（`yggdrasil_selftest.ps1`）整套回归与 A3 卸载断言待补（差异见 07 §4 D6–D8） |
 | 目标系统 | Windows 7 SP1 x64 起（开发与验证环境就是 Win7） |
 
-未实现/已知边界见 [Troubleshooting](Troubleshooting) 与各页末尾。
+未实现/已知边界见 [Troubleshooting](Troubleshooting) 与 `XingYu-Launcher-Server/README.md`「已知缺口」。
 
 ---
 
@@ -68,27 +84,15 @@ build\out\XYL.exe
 
 1. **面板不联网**：所有页面零外部资源、零 CDN、不做"检查更新"。所以离线部署不会白屏，也不会暴露部署方 IP。
 2. **玩家密码沿用 `sha256(salt_hex + password)`**：为了与早期 C++ 版 `users.json` 逐位兼容。**管理员密码**则用 PBKDF2-SHA256/120k。两者强度不同，见 [Security](Security-and-Deployment)。
-3. **配置改动需重启**：`server.json` 在启动时一次性加载（`private init`），没有热更新。面板里的生效配置页会明确标注哪些项改了要重启。
-4. **面板只监听回环**：默认 `bind=127.0.0.1`。要对外必须先加 HTTPS 反向代理，见 [Security](Security-and-Deployment)。
+3. **配置改动需重启**：`server.json` 在启动时一次性加载；面板里的生效配置页会明确标注哪些项改了要重启（**插件**则可经 `/admin/plugins` 热重载，无需重启宿主）。
+4. **面板默认只监听回环**：默认 `bind=127.0.0.1`。要对外请启用 v2 HTTPS（直连）或加 HTTPS 反向代理并配置 `trustedProxies`，见 [Security](Security-and-Deployment)。
+5. **插件化与隔离**：业务全部是运行时插件（独立 ALC）；热重载为影子路由表原子切换（失败保留旧版）；停用即摘除该属主全部路由/钩子/任务/命令/服务/功能（随后 404）。A 级路径属主（feat.content/feat.tools/feat.admin）缺包或路由缺失 = 启动失败，显式停用需二次确认。
+6. **i18n 已纳入范围**：默认 `zh-CN`，显式切换语言（不按 `Accept-Language` 自动切换）；切换只改界面文案与 `<html lang>`，API 路径/状态码/错误码不变。
 
 ---
 
-## 开发里程碑
+## 关于旧版本（历史）
 
-这套东西不是一次写成的，而是「调研 → 并行实现 → 编译 → 扩测试 → 推送」的闭环反复迭代出来的。
-每一轮都先派**只读调研员**盘点"还能加什么"，有货就按每波 ≤4 个并行子智能体实现，直到调研员判定饱和。
-
-| 指标 | 起点 | 现在 |
-|---|---|---|
-| 面板功能 | 12 | **37** |
-| 集成测试断言 | 183 | **468**（全绿） |
-| 客户端改进 | 0 | **21 项** |
-| 修掉的真 bug | — | **16 个** |
-
-本次开发会话累计调度了 **64 个子智能体**（调研 + 实现），并行开发靠的是"一个功能一个文件"的
-架构——这也是 [Development](Development) 里被反复强调的那条约定。
-
-闭环在第 5 轮由调研员判定**饱和**，理由不是"想不出来"，而是：管理员日常动作已全覆盖；
-多个角度已被 2–5 个功能重复覆盖；真正卡住过的点都已修完并留了代码痕迹；
-唯一还需手改 `server.json` 是明确的边界决策（配置热更新已被权衡排除）。
-
+v0.1.1 及更早的旧服务端（C#/ASP.NET Core Kestrel 单程序集）已完成使命：37 个面板功能与客户端联调在旧实现上验证，
+其交接材料见 [HANDOFF](../HANDOFF.md)（**历史归档**，其中的 `build-server-cs` / `DOTNET_ROOT` / 出厂口令 `adminpw-test` 说明不再适用）。
+旧服务端没有 `/api/yggdrasil/` 前缀，**新客户端不兼容旧服务端**；v2 服务端也不提供根路径 `/authserver/*`，**旧客户端不兼容 v2 服务端**。请配套使用 v2 服务端 + 当前源码树构建的新客户端。

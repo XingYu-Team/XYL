@@ -8,6 +8,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include "../logger/xy_logger.h"
 #include "../cef/xy_cef.h"
@@ -331,30 +332,102 @@ void HostDestroyMainWindow() {
   g_main_hwnd = nullptr;
 }
 
-// 结束除自己外的所有 XYL.exe 进程（CEF 的 GPU/渲染子进程都叫 XYL.exe）。
-// 实测：主进程被 TerminateProcess 后，CEF 子进程不会立刻自行退出（5 秒后仍在），
-// 于是等效用户旧习惯的 taskkill /IM XYL.exe /f —— 一次全清。
-// 安全性：单实例互斥保证只有一个主实例，其他 XYL.exe 只能是本实例的 CEF 子进程。
+// 判断 pid 是否与当前进程使用同一 exe 映像（CEF 子进程会沿用宿主 exe）。
+// 先按完整映像路径比较；查询失败（权限等）时退化为文件名比较。
+static bool SameImageAsSelf(DWORD pid, const wchar_t* exe_name,
+                            const std::wstring& self_image,
+                            const std::wstring& self_file) {
+  HANDLE h = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (h != nullptr) {
+    wchar_t path[1024] = {};
+    DWORD len = static_cast<DWORD>(_countof(path));
+    const BOOL ok = ::QueryFullProcessImageNameW(h, 0, path, &len);
+    ::CloseHandle(h);
+    if (ok != 0 && self_image.size() > 0 &&
+        lstrcmpiW(path, self_image.c_str()) == 0) {
+      return true;
+    }
+  }
+  return !self_file.empty() && exe_name != nullptr &&
+         lstrcmpiW(exe_name, self_file.c_str()) == 0;
+}
+
+// 结束本进程创建的 CEF 子进程（GPU / renderer / utility 都是本 exe 的子进程）。
+// 实测：主进程被 TerminateProcess 后，CEF 子进程不会立刻自行退出（5 秒后仍在）。
+// 旧实现按映像名枚举并杀掉所有 XYL.exe；单实例互斥按目录隔离，多个目录副本可并存，
+// 那会把别的副本一起杀掉（B1 多副本误杀）。现在只清「本进程子树 + 同一映像」：
+//   · 先按 ParentProcessId 从自身 PID 扩展出后代集合（CEF 子进程都是后代）；
+//   · 只收与当前 exe 同映像的进程：java.exe（游戏进程）虽是子进程但不同映像，不会被误杀；
+//   · 其它目录的 XYL 副本不是本进程的后代，不受影响。
 void HostTerminateSiblings() {
   const DWORD self = ::GetCurrentProcessId();
+  wchar_t self_path[MAX_PATH] = {};
+  const DWORD self_len = ::GetModuleFileNameW(nullptr, self_path, MAX_PATH);
+  const std::wstring self_image = self_len > 0 ? self_path : L"";
+  std::wstring self_file;
+  if (!self_image.empty()) {
+    const size_t slash = self_image.find_last_of(L"\\/");
+    self_file = slash == std::wstring::npos ? self_image : self_image.substr(slash + 1);
+  }
+
   HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
   if (snap == INVALID_HANDLE_VALUE) {
     return;
   }
+  std::vector<PROCESSENTRY32W> procs;
   PROCESSENTRY32W e{};
   e.dwSize = sizeof(e);
   if (::Process32FirstW(snap, &e)) {
     do {
-      if (e.th32ProcessID != self && lstrcmpiW(e.szExeFile, L"XYL.exe") == 0) {
-        HANDLE h = ::OpenProcess(PROCESS_TERMINATE, FALSE, e.th32ProcessID);
-        if (h != nullptr) {
-          ::TerminateProcess(h, 0);
-          ::CloseHandle(h);
-        }
-      }
+      procs.push_back(e);
     } while (::Process32NextW(snap, &e));
   }
   ::CloseHandle(snap);
+
+  // 从自身 PID 出发反复扩展后代集合（只纳入与当前 exe 同映像的进程）。
+  std::vector<DWORD> tree;
+  tree.push_back(self);
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (const auto& p : procs) {
+      if (p.th32ProcessID == self) {
+        continue;
+      }
+      bool known = false;
+      for (DWORD id : tree) {
+        if (id == p.th32ProcessID) {
+          known = true;
+          break;
+        }
+      }
+      if (known) {
+        continue;
+      }
+      bool parent_known = false;
+      for (DWORD id : tree) {
+        if (id == p.th32ParentProcessID) {
+          parent_known = true;
+          break;
+        }
+      }
+      if (!parent_known) {
+        continue;
+      }
+      if (!SameImageAsSelf(p.th32ProcessID, p.szExeFile, self_image, self_file)) {
+        continue;
+      }
+      tree.push_back(p.th32ProcessID);
+      changed = true;
+    }
+  }
+
+  for (size_t i = 1; i < tree.size(); ++i) {
+    HANDLE h = ::OpenProcess(PROCESS_TERMINATE, FALSE, tree[i]);
+    if (h != nullptr) {
+      ::TerminateProcess(h, 0);
+      ::CloseHandle(h);
+    }
+  }
 }
 
 void HostRequestClose() {
@@ -528,7 +601,8 @@ extern "C" XYMAIN_API int xylmain_run(void* hinstance_raw) {
   //    静态析构 / DllMain detach，未经 CefShutdown 的 libcef 静态对象会卡死退出
   //    （实测日志已打印 "exiting"，进程仍存活 30 秒+ 直至被强杀）。
   // CEF 子进程（GPU/渲染，同样叫 XYL.exe）在主进程死后并不会立刻自退
-  // （实测 5 秒后仍残留），所以先按用户旧的 taskkill /IM XYL.exe 习惯把它们全清掉。
+  // （实测 5 秒后仍残留），所以先只清理本进程创建的 CEF 子进程
+  // （HostTerminateSiblings：进程树 + 同一映像，不碰其它目录的副本与 java 游戏进程）。
   xyl::HostTerminateSiblings();
   xyl::LogFormat("[boot] terminating process (TerminateProcess)\n");
   ::TerminateProcess(::GetCurrentProcess(), 0);

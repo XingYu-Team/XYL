@@ -48,13 +48,15 @@ build-server.cmd clean    REM 先删 build\ 再全量
 > `DOTNET_CLI_HOME` 指向 `.scratch\dotnet-home`（构建机 CLI home + NuGet 缓存，实跑后约 322MB；含已下载的 win-x64 runtime pack，后续 clean 可复用；已 gitignore）。
 >
 > 脚本必须保持 **ASCII-only + CRLF** 行尾：cmd.exe 在 LF-only 的 .cmd 里找不到 `:label`（T01 已实测：`call :buildplugin` 报 “cannot find the batch label”），且 echo 里未转义的 `<`/`>` 会被当作重定向。
+>
+> **构建稳定性（task-44/47）**：本机 `dotnet publish` 偶发挂起（无 CPU、无日志；D7 的另一表现）。脚本已固化 `MSBUILDDISABLENODEREUSE=1`、`DOTNET_CLI_USE_MSBUILD_SERVER=0`、`UseSharedCompilation=false` 三个环境变量规避；`0x80131506` 偶发 CLR 错误仍由 3 次重试覆盖。无需手工设置。
 
 脚本行为（继承 D7）：
 
 1. `dotnet publish XingYu.Server.App -c Release -r win-x64 --self-contained true -o build\out`（**目录模式**，不启用单文件；`xyl_server.exe` + `XingYu.*.dll` + 运行时同目录）。
 2. 拷贝 `XingYu.Web.wwwroot\` -> `build\out\wwwroot\`。
 3. 每个插件 `dotnet publish -c Release -o build\plugins-src\<id>`，再把 `Main.dll` + `manifest.json` + `pages/` + 其余 dll（`lib/`）拷到 `build\out\plugins\<id>\`；随后用 PowerShell 把 `manifest.json` 的 `sha256` 填成 `Main.dll` 的 SHA-256（64 位小写 hex，UTF-8 无 BOM）。
-4. 每次 publish 失败重试至多 3 次、间隔 2s（Win7 构建机偶发 `0x80131506` 内部 CLR 错误，D7）。
+4. 每次 publish 失败重试至多 3 次、间隔 2s（Win7 构建机偶发 `0x80131506` 内部 CLR 错误，D7）；publish 挂起由上述三项环境变量规避（脚本已固化）。
 5. `clean` 之外不清理 `build\out` 残留；发布前建议 `clean`，并按 06 §4 白名单打包。
 
 > 形态 3（`.zip` / `.tar.gz`）整包旁路文件 `<包文件名>.sha256` 与形态 1 的 `<dll 文件名>.sha256` 由打包环节生成；本脚本只产出形态 2 目录，故只回填 `manifest.json` 的 sha256。
@@ -72,7 +74,7 @@ build/out/
 │   ├── feat.admin/ feat.security/ feat.data/ feat.content/
 │   ├── feat.observe/ feat.ops/ feat.tools/
 │   └── ...
-├── server.example.json       # 随包提供（A4：无出厂口令；由打包环节补入，见「已知缺口」5）
+├── server.example.json       # 随包提供（A4：无出厂口令；build-server.cmd 拷入）
 ├── LICENSE / README
 └── （运行后生成）server.json / plugins-state.json / users.json / backups/ / cache/ ...
 ```
@@ -105,26 +107,30 @@ package-server.cmd 0.2.0 --dry-run REM 版本 + dry-run
 - 产物：`build\package\XYL-Server-v<ver>.zip` 与 `XYL-Server-v<ver>.zip.sha256`（内容 `<sha256>  <zip 文件名>`，64 位小写 hex）；staging 在 `build\package\XYL-Server-v<ver>\`。旧同名包不会被直接覆盖：新包先写 `.zip.new`，条目数校验 + sha256 计算通过后才删旧包并按原名落位。
 - 白名单（只从 `build\out` 复制）：`xyl_server.exe`、`createdump.exe`、`*.dll`（`XingYu.*` 框架 dll + 自包含运行时文件）、`xyl_server.deps.json`、`xyl_server.runtimeconfig.json`、`wwwroot/`、`plugins/`（9 包）、`server.example.json`、`LICENSE`、`README`。`build\out` 里白名单外的未知项直接失败（提示补分类）；服务运行后留在 `build\out` 的 `server.json` / `admin.password` / `users.json` / `skins.json` / `plugins-state.json` / `ratelimit.json` / `audit.jsonl*` / `cache/` / `backups/` / `trash/` / `skins/` / `*.log` / `*.pfx` / `*.corrupt-*` 与 `*.pdb` 一律跳过（并在报告里列出）。发布前建议先 `build-server.cmd clean`。
 - A4 扫描（命中即失败，退出码 1）：staging 任意位置出现黑名单文件名/目录段；文本资产出现旧出厂测试口令字面量或凭据模式（GitHub / AWS / Slack 等 token、私钥块、非空 JSON 凭据字段、Bearer 长 token）；9 个插件包缺 `Main.dll` / `manifest.json`、`manifest.id` 与目录名不符、`manifest.sha256` 非 64 位小写 hex 或与 `Main.dll` 不符、插件目录携带 `XingYu.SDK.dll`；必需产物 / 框架 dll 缺失。
-- 二进制旧口令字面量的已知例外：`xyl_server.dll` 与 `plugins\feat.security\Main.dll` 各含该字面量，仅用于启动时检测旧配置并 WARN（06 §6-2），按已知例外放行；其他二进制命中即失败（出现新位置需评审后更新脚本例外表）。
+- A4 扫描**零例外**：旧出厂口令字面量（UTF-8 / UTF-16LE）在文本资产或二进制中出现即失败。v2 已改为 SHA-256 常量检测（T08/T11），正常产物不含该字面量；扫描器本身不再有例外表。
 - 打包工具：`.NET Framework 4.5` 的 `ZipFile`（脚本内嵌 C# 助手，用系统 `csc.exe` 编到 `build\package\.tools\`）。本机 Windows PowerShell 2.0 没有 `Compress-Archive` / `Get-FileHash`，脚本不依赖 PowerShell 7；`package-server.ps1` 须保持 **UTF-8 with BOM + CRLF**（PS 2.0 解析中文需要 BOM）。`package-server.cmd` 保持 ASCII-only + CRLF。
 - `server.example.json`：以旧版示例为底稿；`adminPassword` / `adminPasswordFile` 留空 —— 复制成 `server.json` 后首启会生成随机管理员口令并写 `admin.password`，不再有公开出厂口令。
 
 ## 测试现状
 
-- 单工程编译：各任务均已 `dotnet build <csproj>` 通过（0 error）；`build-server.cmd` 全量发布通过（T01 `gaps/T01.md`）。
-- 各任务临时自测（未入库）：SDK/Core/Web/PluginHost/Command/Task/Down.mgr 等有临时 harness/冒烟断言（见各 `gaps/Txx.md`）；正式产物冒烟见 `gaps/T08.md` §3b。
-- **尚未完成**：A1（旧 `panel_selftest.mjs` 437 断言）与 A2（`yggdrasil_selftest.ps1`）尚未在新产物上整套复跑（差异见 07 §4，尤其 D6 功能页导航改为客户端渲染）；**尚无入库测试工程**（`gaps/T01.md` 记录的 19 工程范围不含测试工程），A3 的 ×N 轮 ALC 卸载/泄漏断言待补。
-- 发布打包（白名单/黑名单、A4 产物扫描、zip+sha256）由 R1 `package-server.cmd` 落地（见 `gaps/T01.md`、06 §4）。
+- 单工程编译：各任务均已 `dotnet build <csproj>` 通过（0 error）；`build-server.cmd` 全量发布通过（`gaps/T01.md`）；正式产物冒烟见 `gaps/T08.md` §3b。
+- **A1/A2 门禁已入树（`tests/`，2026-12-24 R2）**：旧 `src/server-cs/panel_selftest.mjs` / `yggdrasil_selftest.ps1` 的可运行副本 + `panel_selftest.orig.mjs`（审计对照）+ `DIFFS.md`（差异冻结）+ `README.md`（运行方式）+ `baseline/*.log`。
+  - **推荐门禁配置**：HTTPS 启用 + `server.json.adminPassword` 哈希 + `cert.pfx`；**临时部署目录**（勿在 `build/out`/生产实例上跑；基线端口 17010/17011）。命令与准备步骤见 `tests/README.md`。
+  - **基线结果**：`panel 465 PASS / 0 FAIL / 3 SKIP`（退出码 0）、`yggdrasil 38 PASS / 0 FAIL`。3 条 SKIP = `tests/DIFFS.md` 冻结的 D-01/D-02/D-03（导航断言：功能页导航改客户端渲染 2 条；`/user/skin` 分组归属 1 条），原断言文本保留、未删除。
+  - 最小配置（HTTP + `admin.password`）另有 3 条**环境依赖失败** E-01..E-03（安全自检 10 项 / 全 ok / 证书 daysLeft），换推荐配置即全过，不属功能回归（`tests/DIFFS.md` §2）。
+- **旧数据切换/回滚演练（R2 A5，`gaps/T08.md`）**：旧 v0.1.1 数据 → v2 **切换通过**（旧管理员哈希登录、旧用户/皮肤/审计链 3206 条无链行兼容、37 功能、HTTPS 自检 Tls12）；**回滚不能原样换回旧 exe**——v2 自包含发布在部署目录新增约 187 个 x64 运行时文件（hostfxr/coreclr/System.* 等），旧 v0.1.1 是 x86 apphost，会报 `0x800700C1`；**移除 v2 运行时文件后回滚成功**，回滚期间旧版追加的无链审计行再切回 v2 按 trailing legacy 容忍（`chainOk` 仍 true）。详见 `D:\Backup\Docs\XingYu-Launcher\server\07-migration.md` §3 与 `gaps/T08.md` R2 章。
+- 各任务临时自测（未入库）：SDK/Core/Web/PluginHost/Command/Task/Down.mgr 等有临时 harness/冒烟断言（见各 `gaps/Txx.md`）。
+- **尚未完成**：xunit 插件单测工程、Web 协议一致性套件、A3 的 ×N 轮 ALC 卸载/泄漏断言仍无入库工程；A1/A2 目前为手工按 `tests/README.md` 运行，CI 未接；3 条导航 SKIP 待改「DOM 执行后断言」替换；A2 未在 HTTPS 配置重跑。
 
 ## 已知缺口（摘要，详见 gaps/）
 
-1. **测试工程/CI 门禁未建**：01 §10 的插件单测、协议套件、A3 卸载断言尚无入库工程；当前为手工冒烟。
-2. **A1/A2 迁移回归未跑**：旧 437 断言中「功能页服务端 HTML 导航」类断言需按 07 §4 D6 调整；头部导航新增「插件」入口（D7）；`/auth/login` 现为玩家登录（D8）。
+1. **测试工程/CI 门禁未全建**：A1/A2 脚本门禁已入树并跑出基线；但 01 §10 的插件 xunit 单测、Web 协议套件、A3 卸载/泄漏断言仍无入库工程，CI 自动化未接（当前手工按 `tests/README.md` 跑）。
+2. **A1 保留 3 条冻结 SKIP**：D-01/D-02（功能页服务端导航改客户端渲染）、D-03（`/user/skin` 归「账号与访问」而非「内容与皮肤」，分组待产品确认）；后续以 DOM 执行后断言替换。A2 仅 HTTP 基线（38/0），未在 HTTPS 重跑；旧测试只读 GET/字符串断言，深业务路径与浏览器交互覆盖有限（`gaps/T06.md`、`tests/DIFFS.md`）。
 3. **ALC 回收时机**：紧凑的「重载→立即停用」序列中 ALC 可能晚一两轮 GC 回收（`ALC 卸载后仍被引用` WARN）；形态 3 缓存删除有挂起重试 + 启动清理兜底；A3 专项测试待补（`gaps/T05.md` §3）。
-4. **控制台/关停/HTTPS 未做真实终端冒烟**：`XingYu>` TTY 输入、Ctrl+C/SIGTERM 优雅关停、真实 `cert.pfx` 握手自检未在交互环境实测（`gaps/T08.md` §4）。
-5. **发布包资产**：`server.example.json` / `LICENSE` / `README` 随包与产物扫描由 R1 打包任务处理（T01 `gaps/T01.md`）；形态 1/3 的旁路 `.sha256` 仅打包环节生成，v1 发布只产形态 2。
+4. **控制台/关停/HTTPS 真实终端未实测**：`XingYu>` TTY 输入、Ctrl+C/SIGTERM 优雅关停未在交互环境实测；HTTPS 已由 A1 推荐门禁（自签证书 + 握手自检）与 A5 演练覆盖（`gaps/T08.md` §4）。
+5. **发布包**：`package-server.cmd` 已落地（白名单 + A4 扫描 + zip + sha256，见上）；形态 1/3 的旁路 `.sha256` 仍仅由打包环节生成，v1 发布只产形态 2。
 6. **i18n**：已纳入范围（默认 zh-CN、显式切换、错误码不变，05 §6）；R1 先在客户端 `ui/i18n/` 落地 zh-CN/en 字典，面板页接入为后续项。
-7. **其他**：T3 插件 `lib/` 静态资产在 PanelCore 启动后新增需重载 PanelCore 才登记（`gaps/T09.md` §4）；插件资产/页面浏览器端交互未做全量 DOM 实测；`/admin/plugins` 页面由宿主内建，未计 37 功能。
+7. **其他**：T3 插件 `lib/` 静态资产在 PanelCore 启动后新增需重载 PanelCore 才登记（`gaps/T09.md` §4）；插件资产/页面浏览器端交互未做全量 DOM 实测；`/admin/plugins` 页面由宿主内建，未计 37 功能；旧版回滚需按 07 §3 先移除 v2 自包含 x64 运行时文件（勿只换 exe）。
 
 ## 约定
 

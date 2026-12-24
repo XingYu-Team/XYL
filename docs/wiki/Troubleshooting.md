@@ -1,56 +1,90 @@
 # Troubleshooting
 
 按症状查。带 ⚠️ 的是**本项目实际踩过**的坑，不是猜测。
+服务端部分以 **v2（`XingYu-Launcher-Server/`，v0.2.0）** 为准；旧 C# 服务端（`build-server-cs`）已 deprecated，其 `DOTNET_ROOT` 等历史说明见 [HANDOFF](../HANDOFF.md)。
 
 ---
 
-## 服务端起不来 / 日志空白
+## 服务端起不来 / 闪退（v2）
 
-⚠️ **`DOTNET_ROOT` 没设**。apphost 会打印 `You must install .NET to run this application` 然后退出，
-日志一片空白——**不是代码问题**。
+⚠️ 先看 exe 同级的 `server-yyyyMMdd.log`（启动早期日志在控制台，绑定 LogBus 后写该文件）。常见原因：
 
-```bat
-set DOTNET_ROOT=D:\Backup\dotnet
-build-server-cs\out\xyl_server.exe
+1. **必需插件缺失/损坏**：`platform`（T1）或 `panelcore`（T2）目录不存在、`manifest.json` 校验失败、`sha256` 不匹配 → 宿主启动失败（日志含「插件宿主(致命)」与包名）。先跑 `XingYu-Launcher-Server\build-server.cmd clean` 重新产出完整的 `build\out\plugins\` 9 包再启动。
+2. **A 级属主缺失**：`feat.content`（/api/v1/notice）、`feat.tools`（/api/v1/status）、`feat.admin`（/api/v1/user/skin*）缺包/损坏/对应路由缺失 = 启动失败（A3 隔离例外，见 01 §2、03 §2）。非 A 级 T3 插件缺失/损坏只是跳过 + ERROR，不影响启动。
+3. **端口被占用 / 单实例**：同一部署目录已有 `xyl_server` 在运行 → 新实例终止（单实例锁）。
+4. **v2 产物是 self-contained**：**不需要** `DOTNET_ROOT`（那是旧 C# 服务端的坑，已归档）。如果你在跑旧 `build-server-cs\out\xyl_server.exe`，请改用 `XingYu-Launcher-Server\build\out\xyl_server.exe`。
+
+启动日志正常应能看到 `插件装载完成: 9 个已装载` 与 `xyl_server 就绪，监听 …`。
+
+---
+
+## 回滚到旧版（v0.1.1）后起不来：`hostfxr.dll` / `0x800700C1`
+
+⚠️ R2 A5 演练实测：只把旧的 `xyl_server.exe`（0.1.1，**x86** 框架依赖）与 dll/deps/runtimeconfig 换回部署目录、保留 v2 自包含新增的 **x64** 运行时文件 → 启动失败：
+
+```text
+Failed to load [...\hostfxr.dll], HRESULT: 0x800700C1
+... Ensure the library matches the current process architecture: x86.
 ```
+
+- **修复**：回滚前先移除 v2 新增的 x64 运行时文件（`hostfxr.dll` / `coreclr.dll` / `clrjit.dll` / `System.*.dll` / `createdump.exe` 等约 187 个，只保留旧部署原有文件），再换回旧 exe/dll/deps/runtimeconfig；旧版是框架依赖，**设 `DOTNET_ROOT=D:\Backup\dotnet`** 后启动（旧版不需要这些 v2 运行时文件）。
+- **数据不动**：`users.json`/`skins.json`/`audit.jsonl` 等原样保留；旧版忽略 `plugins/`、`plugins-state.json`、`ratelimit.json`、`XingYu.*`。v2 新用户、v2 追加的审计行在旧版仍可见。
+- 回滚期间旧版写出的**无链审计行**再切回 v2 时按 trailing legacy 容忍（`chainOk` 仍 true）；完整步骤见设计文档 07 §3 与 [Security & Deployment](Security-and-Deployment)。
+
+---
+
+## 管理台打不开 / 401
+
+- v2 **没有出厂口令**。首次启动若 `server.json` 未配置管理员凭据，随机口令已写入 `admin.password`，且**只在控制台打印一次**（日志文件里没有）；忘了就改 `admin.password` 或 `server.json` 后重启。
+- `/auth/login` 是**玩家登录**；管理员登录在 `/admin` 登录卡片（POST `/api/v1/admin/login` → `localStorage[xyl_admin]`）。
+- `/api/v1/*` 未授权一律 401 + 统一信封（不 302）；面板 JS 收到 401 会清 `xyl_admin` 并跳回 `/admin`。旧版"提示去 /admin 重登"文案已作废。
 
 ---
 
 ## 浏览器打不开 https 端口：`ERR_SSL_VERSION_OR_CIPHER_MISMATCH`
 
-⚠️ 这是 Win7 上最容易踩的坑。
+⚠️ 这是 Win7 上最容易踩的坑（旧版 Kestrel 与 v2 自研 Web 层都踩过同一根因）。
 
 - **现象**：`https://127.0.0.1:7011` 显示"此网站无法提供安全连接 / 客户端和服务器不支持一般 SSL 协议版本或加密套件"
-- **根因**：Kestrel 未指定协议时，Win7 SChannel **会挑 TLS 1.0** 协商；而现代浏览器已彻底移除 TLS 1.0/1.1
-  （注意：客户端强制 TLS 1.2 也会失败，因为当时**服务端只肯给 1.0**，看起来像"SChannel 不支持 TLS 1.2"，其实不是）
-- **现状**：本服务端已**默认把 HTTPS 限定为 TLS 1.2**。确认三件事：
-  1. 启动日志有 `HTTPS 已启用 ... 协议 仅 TLS 1.2`
-  2. 紧接着有 `HTTPS 自检通过：本机可用 Tls12`
-  3. `/admin/security` 的 `tls` 与 `https-protocol` 均为 `ok`
-- 修复后实测协商：`TLSv1.2 / ECDHE-RSA-AES256-SHA384`，Chromium 内核可正常访问
+- **根因**：Win7 SChannel 不指定协议版本时会挑 **TLS 1.0** 协商；现代浏览器已彻底移除 TLS 1.0/1.1。
+- **v2 现状**：自研 Web 层用 `SslStream` **显式钉死 TLS 1.2**（`allowLegacyTls=false` 时 fail-closed），并在启动后做真实握手自检。排查三件事：
+  1. `server.json` 里 `https.allowLegacyTls` 为 `false`（不要改成 true）；
+  2. 启动日志没有「HTTPS 自检未通过：本机 SslStream 不能以 TLS 1.2 握手」；
+  3. `/admin/security` 的 `tls` 与 `https-protocol` 均为 `ok`。
+- 若 SslStream 自检失败：改用反向代理终结 TLS（见 [Security & Deployment](Security-and-Deployment)），或只用 HTTP 并限制在本机/内网。
+
+---
+
+## 客户端连不上 HTTPS 服务端 / 证书错误
+
+- 客户端 RPC 与下载统一走 **WinINet**（系统代理；回环直连）；Win7 的 `winhttp.dll` 6.1.7600 不支持 TLS 1.2，因此**不要**再用 WinHTTP 路径。
+- 自签证书需先让 Windows 信任（或换受信任证书）；客户端不提供"关闭证书校验"开关。证书不受信时界面会显示可读错误。
+- 服务端地址填**根地址**（如 `https://xyl.example.com/`），不要带 `/api/yggdrasil/` 后缀。
 
 ---
 
 ## 构建卡住不动（CPU 个位数、长时间无输出）
 
-⚠️ 残留的 Roslyn 编译器服务（`VBCSCompiler`）卡死。杀掉它，或构建时加 `-p:UseSharedCompilation=false`：
+⚠️ 残留的 Roslyn 编译器服务（`VBCSCompiler`）卡死。杀掉它：
 
 ```powershell
 Get-Process VBCSCompiler | Stop-Process -Force
-dotnet publish src\server-cs\XylServer.csproj -c Release -o build-server-cs\out -p:UseSharedCompilation=false
 ```
 
----
+或在手动 `dotnet publish` 时加 `-p:UseSharedCompilation=false`（`build-server.cmd` 内部 publish 可同样加；通常杀进程即可）。
 
 ## 构建报"文件被锁定"
 
-⚠️ `xyl_server.exe` 正在运行。先 `taskkill /F /IM xyl_server.exe /T` 再构建。
-
----
+⚠️ `xyl_server.exe` 正在运行。先 `taskkill /F /IM xyl_server.exe /T` 再构建；`build-server.cmd` 的 publish 阶段也会遇到。
 
 ## 偶发 `Fatal error. Internal CLR error. (0x80131506)`
 
-⚠️ 这台机器（Win7）的已知环境问题，与代码无关。`build-server-cs.cmd` 已内置重试 3 次。
+⚠️ 这台机器（Win7）的已知环境问题，与代码无关。`build-server.cmd` 与 `build.cmd` 已内置重试（服务端 publish 至多 3 次）。
+
+## 构建机拉不到 NuGet 运行时包（NU1301 / TLS 握手失败）
+
+⚠️ 本机构建 `XingYu-Launcher-Server` 需要 `Microsoft.NETCore.App.Runtime.win-x64`（self-contained）；`api.nuget.org` 在 dotnet 内 TLS 握手失败。
+`build-server.cmd` 默认改用华为云镜像 `https://repo.huaweicloud.com/repository/nuget/v3/index.json`；可用 `XYL_NUGET_SOURCE=<url>` 覆盖，`default` = 走机器配置源。首次会下载到 `.scratch\dotnet-home`（已 gitignore，约 322MB）。
 
 ---
 
@@ -66,7 +100,7 @@ dotnet publish src\server-cs\XylServer.csproj -c Release -o build-server-cs\out 
 
 ## 游戏启动后一闪而过，面板毫无反应
 
-已修（第 4 轮）。现在 `xyl_launch.cpp` 把进程句柄交给独立的 `ProcessWatcher` 线程，
+已修。`xyl_launch.cpp` 把进程句柄交给独立的 `ProcessWatcher` 线程，
 退出码带中文解释推给页面（`window.__xylGameExit`），例如：
 
 ```
@@ -81,10 +115,10 @@ dotnet publish src\server-cs\XylServer.csproj -c Release -o build-server-cs\out 
 
 分两种情况：
 
-1. **正常**：首次安装 `client.jar`(23MB) + libraries + 3600 个 asset，确实要几分钟。
+1. **正常**：首次安装 `client.jar`(23MB) + libraries + assets，确实要几分钟。
    日志会滚动出现下载条目；面板显示"正在准备/启动中"。
-2. **异常**：半开 TCP / IE 代理失效导致下载不返回。第 5 轮已给 WinINet 加了三档超时 +
-   总时限兜底，超时会写 `download timeout after N ms` 并删掉半截文件。
+2. **异常**：半开 TCP / IE 代理失效导致下载不返回。WinINet 已有三档超时 + 总时限兜底，
+   超时会写 `download timeout after N ms` 并删掉半截文件。
 
 若再次出现"永远不动"，看日志有没有进度；没有就是网络层卡住。
 
@@ -101,8 +135,7 @@ dotnet publish src\server-cs\XylServer.csproj -c Release -o build-server-cs\out 
 
 ## 改了 `ui/` 却没生效
 
-⚠️ `ui/` 是 POST_BUILD 的 `copy_directory` 复制到 `build\out\ui` 的。直接改 `ui/` 后
-**必须重新构建**（或手动把文件复制过去）。
+`ui/` 由独立 ALL 目标 `xyl_ui_sync` 在每次 `cmake --build` 时同步到 `build\out\ui\`（不需要重新链接 `XYL.exe`，但**必须触发一次构建/同步**；不要直接改 `build\out\ui`，下次构建会被覆盖）。
 
 ---
 
@@ -138,16 +171,21 @@ Get-Process -Name xyl_server | Stop-Process -Force
 
 ## 皮肤不显示
 
-1. `/api/v1/admin/skins` 里有没有这个玩家？
-2. `GET /skins/{uuid}.png` 能不能取到？（404 说明文件或 `skins.json` 不一致）
+v2 皮肤链路：`platform·skins` 提供 `GET /skins/{uuid}.png`（A 级）与 `ISkinStore`；`feat.content` 管 `/admin/skins`、`/admin/skinpool`；`feat.admin` 管玩家自助 `/api/v1/user/skin*` 与 `/admin/skinupload` 开关/配额。
+
+1. 对应插件是否 `loaded`（`/admin/plugins` 或 `GET /api/v1/admin/plugins`）？`feat.content` 缺失只会跳过（非 A 级），但皮肤管理就没了；`feat.admin` 是 A 级属主，缺包会让宿主启动失败。
+2. `GET /skins/{uuid}.png` 能不能取到？（404 检查 `skins.json` 与 `skins/{uuid 无横线}.png` 是否一致）
 3. 玩家用的是**离线 UUID**（由用户名派生）；改名 = 换号，皮肤不会跟着走。
-4. 玩家自助上传默认**关闭**，需在 `/admin/skinupload` 开启。
+4. 玩家自助上传默认**关闭**（`skinupload.json` 未配置 = 关闭，上传 403 `FEATURE_DISABLED`），需在 `/admin/skinupload` 开启；删除不受开关限制。
 
 ---
 
-## 面板某项功能消失了
+## 面板某项功能消失了 / 插件没装上
 
-`Features.Load()` 对单个功能注册失败只打 `ERROR` 然后跳过。看启动日志里有没有
-`功能 xxx 注册失败`，或用 `GET /api/v1/admin/features` 看当前实际装配数。
+v2 里 37 个功能由 7 个 `feat.*` 插件经 `ctx.Feature()` 登记：
 
-集成测试里有 `已装配功能数 ≥ 34` 的断言，就是为了让"功能静默消失"能被发现。
+1. 先看 `/admin/plugins`（或 `GET /api/v1/admin/plugins`）的 `status`：`loaded` / `disabled` / `failed` / `rejected`，以及 `lastError`。
+2. 非 A 级 T3 插件缺失/损坏/依赖失败 = 跳过 + ERROR（其余功能不受影响）；检查 `plugins-state.json` 是否被记成 `enabled=false`（停用过），用 `enable <id>` / `POST /api/v1/admin/plugins/enable` 恢复。
+3. `feat.content` / `feat.tools` / `feat.admin` 缺失或对应 A 级路由缺失 = **启动失败**，必须补齐包（重新 `build-server.cmd`）。
+4. 插件内部某个功能注册失败只会记 ERROR（"功能 xxx 注册失败"），看 `server-*.log`；`GET /api/v1/admin/features` 返回当前已装配的 37 条 id。
+5. 改了插件文件要 `reload <id>`（或面板重载）才生效；sha 校验不通过会拒载并保留旧版。

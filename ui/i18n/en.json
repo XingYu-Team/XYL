@@ -4,7 +4,6 @@
   "nav.server": "Servers",
   "nav.settings": "Settings",
   "nav.more": "More",
-  "topbar.status.title": "Server status",
   "win.min": "Minimize",
   "win.max": "Maximize",
   "win.close": "Close",
@@ -176,5 +175,19 @@
   "log.logoutFailed": "Logout request failed ({msg}); local session cleared",
   "log.loggedOut": "Signed out",
   "log.serverSuffix": "Server address contains a /api/yggdrasil suffix; save rejected: {url}",
-  "log.serverSwitched": "Server switched: {from} → {to}; session cleared"
+  "log.serverSwitched": "Server switched: {from} → {to}; session cleared",
+  "a11y.skipToMain": "Skip to main content",
+  "nav.main": "Main navigation",
+  "auth.modeGroup": "Login method",
+  "game.username.aria": "Game username",
+  "game.password.aria": "Password",
+  "settings.appearance": "Appearance",
+  "settings.theme": "Theme",
+  "settings.theme.dark": "Dark",
+  "settings.theme.light": "Light",
+  "settings.theme.system": "Follow system",
+  "settings.fontScale": "Font scale",
+  "settings.appearance.hint": "Applies to this device only and is remembered. “Follow system” falls back to dark when unsupported.",
+  "log.themeChanged": "Theme switched: {theme}",
+  "log.fontScaleChanged": "Font scale switched: {scale}%"
 }

@@ -2,6 +2,8 @@
 // + POST /api/v1/admin/security/limit + POST /api/v1/admin/password。
 // 限流经 SDK IRateLimiter（宿主服务）读写；被拦截记录/开关服务暂缺（记 gaps）。
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using XingYu.Sdk;
 
@@ -15,7 +17,26 @@ internal sealed class SecurityFeature
     private const string ApiBase = "/api/v1/admin/security";
     private const string LimitPath = "/api/v1/admin/security/limit";
     private const string PasswordPath = "/api/v1/admin/password";
-    private const string FactoryPassword = "adminpw-test";
+    /// <summary>
+    /// 出厂测试口令的 SHA-256（小写 hex）。源码中不保留明文，只用于对"明文口令配置值"做摘要后比对：
+    /// 明文配置恰好等于该出厂值时命中（自检报 err）；PBKDF2 哈希串无法反查明文，不参与判定（不误报）。
+    /// </summary>
+    private const string FactoryPasswordSha256 = "0c1ed914eb396cd93e1d65347c4aa16af463da346e9a801183de579f1b1de5c4";
+
+    /// <summary>对明文口令配置值做 SHA-256 并与出厂测试口令摘要比对（仅明文；空值/异常返回 false）。</summary>
+    private static bool IsFactoryPassword(string plain)
+    {
+        if (string.IsNullOrEmpty(plain)) return false;
+        try
+        {
+            var digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(plain)));
+            return string.Equals(digest, FactoryPasswordSha256, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     /// <summary>T04 限流守卫覆盖的 4 条 POST 路径（与管线 RateLimitOptions.GuardedPaths 同步；SDK 未提供，故此处静态列出）。</summary>
     private static readonly string[] GuardedPaths =
@@ -265,10 +286,10 @@ internal sealed class SecurityFeature
             list.Add(new SecurityCheck("default-admin-password", "管理员密码不是出厂默认值", true, "ok",
                 "密码以 PBKDF2-SHA256 哈希存储，无法反查明文；只要不是用出厂值生成的哈希即可。运行期改密仅本进程生效（不回写 server.json / admin.password），重启恢复配置文件中的口令，请同步修改配置"));
         }
-        else if (string.Equals(stored, FactoryPassword, StringComparison.Ordinal))
+        else if (IsFactoryPassword(stored))
         {
             list.Add(new SecurityCheck("default-admin-password", "管理员密码不是出厂默认值", false, "err",
-                "管理员密码仍是出厂测试值 " + FactoryPassword + "，知道该值的人都能登录管理台；请用 --hash-password 生成哈希串替换（或改用 adminPasswordFile）"));
+                "管理员密码仍是出厂测试口令，知道该值的人都能登录管理台；请用 --hash-password 生成哈希串替换（或改用 adminPasswordFile）"));
         }
         else
         {

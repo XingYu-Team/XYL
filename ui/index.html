@@ -9,6 +9,29 @@
   <script src="app.js" defer></script>
 </head>
 <body>
+  <!-- 首屏前先应用已保存的主题/字体缩放，避免先暗后亮的闪烁（与 app.js 的 applyDisplayPrefs 同逻辑） -->
+  <script>
+    (function () {
+      try {
+        var theme = localStorage.getItem('xyl_theme') || 'dark';
+        if (theme !== 'light' && theme !== 'system' && theme !== 'dark') theme = 'dark';
+        var effective = theme;
+        if (theme === 'system') {
+          effective = 'dark';
+          if (window.matchMedia) {
+            if (window.matchMedia('(prefers-color-scheme: light)').matches) effective = 'light';
+            else if (window.matchMedia('(prefers-color-scheme: dark)').matches) effective = 'dark';
+          }
+        }
+        document.body.setAttribute('data-theme', effective);
+        var scale = localStorage.getItem('xyl_font_scale') || '100';
+        if (scale !== '90' && scale !== '100' && scale !== '115' && scale !== '130') scale = '100';
+        document.documentElement.setAttribute('data-font-scale', scale);
+      } catch (e) { /* 忽略：按默认暗色/100% */ }
+    })();
+  </script>
+  <a class="skip-link" href="#mainContent" data-i18n="a11y.skipToMain">跳到主要内容</a>
+
   <!-- 星空背景层（纯装饰，不接收鼠标） -->
   <div class="stars" aria-hidden="true"></div>
 
@@ -20,32 +43,32 @@
         <span class="logo">XYL</span>
       </div>
 
-      <nav class="mainnav" id="mainnav">
-        <button class="nav-item active" data-page="game">
-          <span class="ico">&#9654;</span><span data-i18n="nav.game">游戏</span>
+      <nav class="mainnav" id="mainnav" aria-label="主导航" data-i18n-aria-label="nav.main">
+        <button class="nav-item active" type="button" data-page="game" aria-controls="page-game" aria-current="page">
+          <span class="ico" aria-hidden="true">&#9654;</span><span data-i18n="nav.game">游戏</span>
         </button>
-        <button class="nav-item" data-page="download">
-          <span class="ico">&#8595;</span><span data-i18n="nav.download">下载</span>
+        <button class="nav-item" type="button" data-page="download" aria-controls="page-download">
+          <span class="ico" aria-hidden="true">&#8595;</span><span data-i18n="nav.download">下载</span>
         </button>
-        <button class="nav-item" data-page="server">
-          <span class="ico">&#9678;</span><span data-i18n="nav.server">服务器</span>
+        <button class="nav-item" type="button" data-page="server" aria-controls="page-server">
+          <span class="ico" aria-hidden="true">&#9678;</span><span data-i18n="nav.server">服务器</span>
         </button>
-        <button class="nav-item" data-page="settings">
-          <span class="ico">&#9881;</span><span data-i18n="nav.settings">设置</span>
+        <button class="nav-item" type="button" data-page="settings" aria-controls="page-settings">
+          <span class="ico" aria-hidden="true">&#9881;</span><span data-i18n="nav.settings">设置</span>
         </button>
-        <button class="nav-item" data-page="more">
-          <span class="ico">&#8943;</span><span data-i18n="nav.more">更多</span>
+        <button class="nav-item" type="button" data-page="more" aria-controls="page-more">
+          <span class="ico" aria-hidden="true">&#8943;</span><span data-i18n="nav.more">更多</span>
         </button>
       </nav>
 
       <div class="topbar-right">
-        <div class="status" id="status" title="服务端状态" data-i18n-title="topbar.status.title">
+        <div class="status" id="status" role="status" aria-live="polite" title="服务端状态" aria-label="服务端状态">
           <span class="dot" id="statusDot"></span>
         </div>
         <div class="win-btns">
-          <button class="win-btn" id="btnMin" title="最小化" data-i18n-title="win.min">&#8212;</button>
-          <button class="win-btn" id="btnMax" title="最大化" data-i18n-title="win.max">&#9723;</button>
-          <button class="win-btn close" id="btnClose" title="关闭" data-i18n-title="win.close">&#10005;</button>
+          <button class="win-btn" id="btnMin" type="button" title="最小化" data-i18n-title="win.min" aria-label="最小化" data-i18n-aria-label="win.min">&#8212;</button>
+          <button class="win-btn" id="btnMax" type="button" title="最大化" data-i18n-title="win.max" aria-label="最大化" data-i18n-aria-label="win.max">&#9723;</button>
+          <button class="win-btn close" id="btnClose" type="button" title="关闭" data-i18n-title="win.close" aria-label="关闭" data-i18n-aria-label="win.close">&#10005;</button>
         </div>
       </div>
     </header>
@@ -54,27 +77,29 @@
     <div id="securityWarn" class="security-warn hidden" role="alert"></div>
 
     <!-- ===== 内容 ===== -->
-    <main class="content">
+    <main class="content" id="mainContent" tabindex="-1">
 
       <!-- ---------- 游戏 ---------- -->
       <section class="page active" id="page-game">
 
         <!-- 左面板 -->
         <aside class="side">
-          <div class="auth-switch" id="authSwitch">
-            <button class="pill" data-mode="skins">XungYuSkins</button>
-            <button class="pill active" data-mode="offline"><span data-i18n="auth.offline">离线</span></button>
+          <div class="auth-switch" id="authSwitch" role="group" aria-label="登录方式" data-i18n-aria-label="auth.modeGroup">
+            <button class="pill" type="button" data-mode="skins" aria-pressed="false">XungYuSkins</button>
+            <button class="pill active" type="button" data-mode="offline" aria-pressed="true"><span data-i18n="auth.offline">离线</span></button>
           </div>
 
           <div class="avatar" id="avatar">?</div>
 
           <div class="side-form" id="sideForm">
             <input id="username" type="text" autocomplete="off" spellcheck="false"
-                   placeholder="游戏用户名" data-i18n-placeholder="game.username.placeholder" />
+                   placeholder="游戏用户名" data-i18n-placeholder="game.username.placeholder"
+                   aria-label="游戏用户名" data-i18n-aria-label="game.username.aria" />
             <input id="password" type="password" autocomplete="off"
-                   placeholder="密码（首次登录即注册）" data-i18n-placeholder="game.password.placeholder" />
-            <button id="loginBtn" class="primary block"><span data-i18n="game.login">登录</span></button>
-            <p class="hint" id="loginHint"></p>
+                   placeholder="密码（首次登录即注册）" data-i18n-placeholder="game.password.placeholder"
+                   aria-label="密码" data-i18n-aria-label="game.password.aria" />
+            <button id="loginBtn" class="primary block" type="button"><span data-i18n="game.login">登录</span></button>
+            <p class="hint" id="loginHint" role="status" aria-live="polite"></p>
           </div>
 
           <div class="side-user hidden" id="sideUser">
@@ -86,12 +111,12 @@
           <div class="side-spacer"></div>
 
           <div class="side-actions">
-            <button class="side-btn" id="btnStart" data-sub="start">
+            <button class="side-btn" id="btnStart" type="button" data-sub="start" aria-controls="sub-start" aria-current="page">
               <span class="side-btn-title" id="startTitle" data-i18n="game.start">开始游戏</span>
               <span class="side-btn-sub" id="startSub" data-i18n="game.startSub.notLoggedIn">未登录</span>
             </button>
-            <button class="side-btn" id="btnVersions" data-sub="versions"><span data-i18n="game.versions">版本选择</span></button>
-            <button class="side-btn" id="btnVersionSettings" data-sub="versionsettings"><span data-i18n="game.versionSettings">版本设置</span></button>
+            <button class="side-btn" id="btnVersions" type="button" data-sub="versions" aria-controls="sub-versions"><span data-i18n="game.versions">版本选择</span></button>
+            <button class="side-btn" id="btnVersionSettings" type="button" data-sub="versionsettings" aria-controls="sub-versionsettings"><span data-i18n="game.versionSettings">版本设置</span></button>
           </div>
         </aside>
 
@@ -102,16 +127,16 @@
           <div class="subpage active" id="sub-start">
             <div class="hero">
               <div class="hero-line" id="heroVersion" data-i18n="game.hero.initial">选择版本后即可开始</div>
-              <div class="hero-sub" id="heroHint" data-i18n="game.hero.initialSub">登录 → 选择版本 → 开始游戏</div>
+              <div class="hero-sub" id="heroHint" role="status" aria-live="polite" data-i18n="game.hero.initialSub">登录 → 选择版本 → 开始游戏</div>
             </div>
 
             <!-- 下载进度（native window.__xylDownloadProgress 驱动；active=false / 启动失败时收起） -->
-            <div class="card dl-card hidden" id="dlCard">
+            <div class="card dl-card hidden" id="dlCard" role="region" aria-label="下载进度" data-i18n-aria-label="progress.title">
               <div class="card-head">
                 <h2 data-i18n="progress.title">下载进度</h2>
                 <span class="dl-percent" id="dlPercent">0%</span>
               </div>
-              <div class="bar dl-bar"><i id="dlBar"></i></div>
+              <div class="bar dl-bar" id="dlBarTrack" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="下载进度" data-i18n-aria-label="progress.title"><i id="dlBar"></i></div>
               <div class="dl-steps" id="dlSteps">
                 <span class="dl-step" data-stage="client" data-i18n="progress.stage.client">下载客户端</span>
                 <span class="dl-step" data-stage="libraries" data-i18n="progress.stage.libraries">下载依赖库</span>
@@ -126,7 +151,7 @@
 
             <div class="card log-card">
               <div class="card-head"><h2 data-i18n="game.log">日志</h2></div>
-              <pre id="log" class="log"></pre>
+              <pre id="log" class="log" role="log" aria-live="polite" aria-label="日志" data-i18n-aria-label="game.log"></pre>
             </div>
           </div>
 
@@ -135,10 +160,10 @@
             <div class="card">
               <div class="card-head">
                 <h2 data-i18n="versions.title">版本选择</h2>
-                <button id="refreshBtn" class="ghost"><span data-i18n="versions.refresh">刷新列表</span></button>
+                <button id="refreshBtn" class="ghost" type="button"><span data-i18n="versions.refresh">刷新列表</span></button>
               </div>
-              <div class="version-list" id="versionList"></div>
-              <p class="hint" id="versionHint"></p>
+              <div class="version-list" id="versionList" role="group" aria-label="版本选择" data-i18n-aria-label="versions.title"></div>
+              <p class="hint" id="versionHint" role="status" aria-live="polite"></p>
             </div>
           </div>
 
@@ -148,9 +173,9 @@
             <div class="card">
               <div class="card-head">
                 <h2 data-i18n="vs.title">版本设置</h2>
-                <button id="vsReload" class="ghost"><span data-i18n="vs.reload">重新读取</span></button>
+                <button id="vsReload" class="ghost" type="button"><span data-i18n="vs.reload">重新读取</span></button>
               </div>
-              <p class="hint" id="vsStatus"></p>
+              <p class="hint" id="vsStatus" role="status" aria-live="polite"></p>
             </div>
 
             <!-- 内存 -->
@@ -174,21 +199,22 @@
                        placeholder="（未探测到，可点下方自动探测）" data-i18n-placeholder="vs.java.placeholder" />
               </label>
               <div class="vs-actions">
-                <button id="vsJavaProbe" class="ghost"><span data-i18n="vs.java.probe">自动探测</span></button>
-                <button id="vsJavaAuto" class="ghost"><span data-i18n="vs.java.auto">恢复自动</span></button>
+                <button id="vsJavaProbe" class="ghost" type="button"><span data-i18n="vs.java.probe">自动探测</span></button>
+                <button id="vsJavaAuto" class="ghost" type="button"><span data-i18n="vs.java.auto">恢复自动</span></button>
               </div>
               <label class="hidden" id="vsJavaPickWrap">
                 <span data-i18n="vs.java.picked">探测到的可用 Java</span>
                 <select id="vsJavaPick"></select>
               </label>
-              <p class="hint" id="vsJavaHint"></p>
+              <p class="hint" id="vsJavaHint" role="status" aria-live="polite"></p>
             </div>
 
             <!-- JVM 参数 -->
             <div class="card">
               <h2 data-i18n="vs.jvm">JVM 参数</h2>
               <textarea id="vsJvmArgs" class="vs-textarea" spellcheck="false"
-                        rows="6" placeholder="-XX:+UseG1GC&#10;-XX:+AlwaysPreTouch"></textarea>
+                        rows="6" placeholder="-XX:+UseG1GC&#10;-XX:+AlwaysPreTouch"
+                        aria-label="JVM 参数" data-i18n-aria-label="vs.jvm"></textarea>
               <p class="hint" data-i18n="vs.jvm.hint">一行一条，保存时忽略空行</p>
             </div>
 
@@ -210,9 +236,9 @@
             <!-- 操作 -->
             <div class="card">
               <div class="vs-actions">
-                <button id="vsSave" class="primary"><span data-i18n="common.save">保存</span></button>
+                <button id="vsSave" class="primary" type="button"><span data-i18n="common.save">保存</span></button>
               </div>
-              <p class="hint" id="vsHint"></p>
+              <p class="hint" id="vsHint" role="status" aria-live="polite"></p>
             </div>
 
           </div>
@@ -244,16 +270,37 @@
                    placeholder="http://127.0.0.1:7010" />
           </label>
           <div class="row">
-            <button id="saveServerBase" class="primary"><span data-i18n="common.save">保存</span></button>
-            <button id="reloadServerBase" class="ghost"><span data-i18n="common.reload">重载</span></button>
+            <button id="saveServerBase" class="primary" type="button"><span data-i18n="common.save">保存</span></button>
+            <button id="reloadServerBase" class="ghost" type="button"><span data-i18n="common.reload">重载</span></button>
           </div>
-          <p class="hint" id="serverBaseHint" data-i18n="settings.hint">保存后立即生效，无需重启</p>
+          <p class="hint" id="serverBaseHint" role="status" aria-live="polite" data-i18n="settings.hint">保存后立即生效，无需重启</p>
+        </div>
+        <div class="card">
+          <h2 data-i18n="settings.appearance">外观</h2>
+          <label>
+            <span data-i18n="settings.theme">主题</span>
+            <select id="themeSelect" autocomplete="off">
+              <option value="dark" data-i18n="settings.theme.dark">暗色</option>
+              <option value="light" data-i18n="settings.theme.light">浅色</option>
+              <option value="system" data-i18n="settings.theme.system">跟随系统</option>
+            </select>
+          </label>
+          <label>
+            <span data-i18n="settings.fontScale">字体缩放</span>
+            <select id="fontScaleSelect" autocomplete="off">
+              <option value="90">90%</option>
+              <option value="100">100%</option>
+              <option value="115">115%</option>
+              <option value="130">130%</option>
+            </select>
+          </label>
+          <p class="hint" data-i18n="settings.appearance.hint">仅影响本机界面，立即生效并记住选择；“跟随系统”在系统不支持时回落暗色。</p>
         </div>
         <div class="card">
           <h2 data-i18n="settings.language">语言</h2>
           <label>
             <span data-i18n="settings.language.label">界面语言</span>
-            <select id="langSelect">
+            <select id="langSelect" autocomplete="off">
               <option value="zh-CN">简体中文</option>
               <option value="en">English</option>
             </select>

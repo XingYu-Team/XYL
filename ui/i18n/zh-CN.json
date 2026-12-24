@@ -4,7 +4,6 @@
   "nav.server": "服务器",
   "nav.settings": "设置",
   "nav.more": "更多",
-  "topbar.status.title": "服务端状态",
   "win.min": "最小化",
   "win.max": "最大化",
   "win.close": "关闭",
@@ -176,5 +175,19 @@
   "log.logoutFailed": "登出请求失败（{msg}），已清理本地会话",
   "log.loggedOut": "已登出",
   "log.serverSuffix": "服务端地址包含 /api/yggdrasil 后缀，已拒绝保存：{url}",
-  "log.serverSwitched": "服务端已切换：{from} → {to}，已清除登录态"
+  "log.serverSwitched": "服务端已切换：{from} → {to}，已清除登录态",
+  "a11y.skipToMain": "跳到主要内容",
+  "nav.main": "主导航",
+  "auth.modeGroup": "登录方式",
+  "game.username.aria": "游戏用户名",
+  "game.password.aria": "密码",
+  "settings.appearance": "外观",
+  "settings.theme": "主题",
+  "settings.theme.dark": "暗色",
+  "settings.theme.light": "浅色",
+  "settings.theme.system": "跟随系统",
+  "settings.fontScale": "字体缩放",
+  "settings.appearance.hint": "仅影响本机界面，立即生效并记住选择；“跟随系统”在系统不支持时回落暗色。",
+  "log.themeChanged": "主题已切换：{theme}",
+  "log.fontScaleChanged": "字体缩放已切换：{scale}%"
 }

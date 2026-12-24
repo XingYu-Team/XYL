@@ -112,7 +112,6 @@ $credRegexes = @(
     'bearer\s+[A-Za-z0-9_\-\.]{20,}'
 )
 $textExtRegex = '\.(json|md|html|htm|js|css|txt|xml|config)$'
-$binaryLiteralAllowed = @("xyl_server.dll", "plugins/feat.security/Main.dll")
 
 # ---------------- 源目录检查 ----------------
 if (-not [System.IO.Directory]::Exists($src)) {
@@ -241,7 +240,7 @@ foreach ($f in $allFiles) {
     }
 }
 
-# ---------------- A4 扫描：文本资产旧口令 + 凭据；二进制旧口令字面量 ----------------
+# ---------------- A4 扫描（零例外）：文本资产旧口令 + 凭据；二进制旧口令字面量 ----------------
 $needleAscii = "adminpw-test"
 $needleUtf16 = $script:Latin1.GetString([System.Text.Encoding]::Unicode.GetBytes("adminpw-test"))
 $textScanned = 0
@@ -267,15 +266,11 @@ foreach ($f in $allFiles) {
         $hitAscii = $latin.IndexOf($needleAscii, [System.StringComparison]::Ordinal) -ge 0
         $hitUtf16 = $latin.IndexOf($needleUtf16, [System.StringComparison]::Ordinal) -ge 0
         if ($hitAscii -or $hitUtf16) {
-            if ($binaryLiteralAllowed -contains $rel) {
-                Add-Info ("A4: " + $rel + " 含旧口令字面量（仅用于检测旧配置并 WARN，06 §6-2；已知例外，放行）")
-            } else {
-                Add-Err ("A4: 二进制文件含旧出厂口令字面量 adminpw-test：" + $rel)
-            }
+            Add-Err ("A4: 二进制文件含旧出厂口令字面量 adminpw-test：" + $rel)
         }
     }
 }
-Add-Info ("A4 scan: " + $textScanned + " text assets (literal + credential patterns), " + $binaryScanned + " binaries (literal bytes)")
+Add-Info ("A4 scan: " + $textScanned + " text assets (literal + credential patterns), " + $binaryScanned + " binaries (literal bytes), 0 exceptions")
 
 $totalBytes = 0
 foreach ($f in $allFiles) { $totalBytes += (Get-Item -LiteralPath $f).Length }

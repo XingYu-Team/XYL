@@ -1,4 +1,4 @@
-// AdminPasswordProvisioner.cs —— 首启随机管理员口令（06 §6 / 04 §3 / A4：出厂不再含 adminpw-test）。
+// AdminPasswordProvisioner.cs —— 首启随机管理员口令（06 §6 / 04 §3 / A4：出厂不再含旧版公开口令）。
 // 规则：server.json 无 adminPassword/adminPasswordFile 时；admin.password 存在则沿用，否则生成随机口令，
 // 以明文写入 admin.password（收紧权限），并只在启动日志打印一次（lead 决策 2026-12-24）。
 // 配置解析由 Core.SDK 的 AppConfig 完成；本类只做运行态决策并经 ApplyAdminPassword 回写。
@@ -21,14 +21,30 @@ internal enum AdminProvisionResult
     Generated,
     /// <summary>server.json 显式配置了 adminPasswordFile 但读取失败：管理台不可用（旧语义，不覆盖用户配置）。</summary>
     ConfiguredButUnavailable,
-    /// <summary>server.json 中仍是出厂公开口令 adminpw-test：已 WARN，等待用户改密。</summary>
+    /// <summary>server.json 中仍是旧版公开的出厂口令（SHA-256 命中）：已 WARN，等待用户改密。</summary>
     LegacyFactoryPassword,
 }
 
 internal static class AdminPasswordProvisioner
 {
-    /// <summary>旧版公开仓库暴露过的出厂口令；出现即 WARN（06 §6-2）。</summary>
-    public const string LegacyFactoryPassword = "adminpw-test";
+    /// <summary>
+    /// 旧版公开仓库暴露过的出厂口令的 SHA-256（小写十六进制）。
+    /// 只保存摘要、不保存明文；判定时对配置里的明文值计算 SHA-256 后常量时间比较。
+    /// </summary>
+    private const string LegacyFactoryPasswordSha256 = "0c1ed914eb396cd93e1d65347c4aa16af463da346e9a801183de579f1b1de5c4";
+
+    /// <summary>
+    /// 判断生效口令是否是旧版公开的出厂口令。PBKDF2 哈希串不参与判定
+    /// （旧版只对明文字面量告警；旧哈希登录仍走正常校验路径，行为不变）。
+    /// </summary>
+    private static bool IsLegacyFactoryPassword(string stored)
+    {
+        if (string.IsNullOrEmpty(stored)) return false;
+        if (AppConfig.LooksHashed(stored)) return false;
+        var actual = SHA256.HashData(Encoding.UTF8.GetBytes(stored.Trim()));
+        var expected = Convert.FromHexString(LegacyFactoryPasswordSha256);
+        return CryptographicOperations.FixedTimeEquals(actual, expected);
+    }
 
     /// <summary>
     /// 在配置加载后调用，必要时生成/装载 admin.password 并回写 cfg。
@@ -36,10 +52,10 @@ internal static class AdminPasswordProvisioner
     /// </summary>
     public static AdminProvisionResult Ensure(AppConfig cfg, AppPaths paths)
     {
-        // 1) 旧出厂口令：启动 WARN（server.json 明文或 admin.password 内容命中都算）
-        if (cfg.AdminEnabled && cfg.AdminPassword == LegacyFactoryPassword)
+        // 1) 旧出厂口令：启动 WARN（server.json 明文或 admin.password 内容命中都算；按 SHA-256 摘要判定）
+        if (cfg.AdminEnabled && IsLegacyFactoryPassword(cfg.AdminPassword))
         {
-            AppLog.Warn("检测到公开仓库已暴露的出厂口令 adminpw-test，请立即改密（--hash-password 生成哈希后填入 server.json，或改写 admin.password）");
+            AppLog.Warn("检测到公开仓库已暴露的旧出厂口令，请立即改密（--hash-password 生成哈希后填入 server.json，或改写 admin.password）");
             return AdminProvisionResult.LegacyFactoryPassword;
         }
 

@@ -9,7 +9,8 @@ namespace XingYu.Web.Server.Core;
 
 /// <summary>
 /// 文件落盘版限流器。全部状态由单个锁保护；锁内只做字典/队列 O(1) 操作与小的状态文件写。
-/// 状态文件（ratelimit.json）缺失/损坏 = 从零开始（回退内存语义），不阻断启动。
+/// 状态文件（ratelimit.json）缺失/损坏 = 阈值回退默认 5/60、桶从零开始（回退内存语义），不阻断启动。
+/// N4：阈值（MaxFailures/WindowSeconds）与桶状态同文件持久化——运行期 Configure 调整后重启仍生效。
 /// </summary>
 public sealed class FileRateLimiter : ILoginRateLimiter
 {
@@ -40,7 +41,8 @@ public sealed class FileRateLimiter : ILoginRateLimiter
     private readonly LinkedList<BlockedHit> _recent = new();
 
     /// <summary>
-    /// 构造并尝试从 <paramref name="statePath"/> 载入桶状态（只载入桶，不载入配置）。
+    /// 构造并尝试从 <paramref name="statePath"/> 载入桶状态与上次生效的阈值；
+    /// 文件缺失/损坏或字段非法时阈值回退构造参数默认（5/60）。
     /// </summary>
     /// <param name="statePath">ratelimit.json 路径（相对路径按当前目录）。</param>
     /// <param name="failLimit">窗口内失败阈值（默认 5）。</param>
@@ -59,8 +61,9 @@ public sealed class FileRateLimiter : ILoginRateLimiter
         int maxRecent = 20)
     {
         _statePath = string.IsNullOrWhiteSpace(statePath) ? "ratelimit.json" : statePath;
-        _failLimit = failLimit;
-        _windowSec = windowSec;
+        // 构造参数非法时回退默认（1-100 / 10-3600，默认 5/60）；持久化阈值随后由 Load() 覆盖。
+        _failLimit = failLimit is >= 1 and <= 100 ? failLimit : 5;
+        _windowSec = windowSec is >= 10 and <= 3600 ? windowSec : 60;
         _maxTrackedIps = maxTrackedIps;
         _maxRecent = maxRecent;
         _log = log;
@@ -277,6 +280,8 @@ public sealed class FileRateLimiter : ILoginRateLimiter
                 snapshot = new PersistedState
                 {
                     Version = 1,
+                    MaxFailures = _failLimit,
+                    WindowSeconds = _windowSec,
                     Fails = _fails.ToDictionary(kv => kv.Key, kv => kv.Value.ToArray(), StringComparer.Ordinal),
                     BlockedUntil = new Dictionary<string, long>(_blockedUntil, StringComparer.Ordinal),
                     Recent = _recent.ToArray(),
@@ -332,8 +337,21 @@ public sealed class FileRateLimiter : ILoginRateLimiter
             var json = File.ReadAllText(_statePath, Utf8NoBom);
             var state = JsonSerializer.Deserialize<PersistedState>(json, JsonOpts);
             if (state is null || state.Version != 1) return;
+            int effectiveFail;
+            int effectiveWindow;
             lock (_gate)
             {
+                // N4：先恢复上次生效的阈值；缺省/非法回退构造参数默认（通常 5/60）。
+                if (state.MaxFailures.HasValue)
+                {
+                    if (state.MaxFailures.Value is >= 1 and <= 100) _failLimit = state.MaxFailures.Value;
+                    else Log($"[WARN] ratelimit.json 的 MaxFailures={state.MaxFailures.Value} 非法，回退默认 {_failLimit}");
+                }
+                if (state.WindowSeconds.HasValue)
+                {
+                    if (state.WindowSeconds.Value is >= 10 and <= 3600) _windowSec = state.WindowSeconds.Value;
+                    else Log($"[WARN] ratelimit.json 的 WindowSeconds={state.WindowSeconds.Value} 非法，回退默认 {_windowSec}");
+                }
                 if (state.Fails is not null)
                 {
                     foreach (var kv in state.Fails)
@@ -367,12 +385,14 @@ public sealed class FileRateLimiter : ILoginRateLimiter
                     _blockedUntil.Remove(key);
                 }
                 foreach (var queue in _fails.Values) Prune(queue, now);
+                effectiveFail = _failLimit;
+                effectiveWindow = _windowSec;
             }
-            Log($"[INFO] 已载入限流状态: {_statePath}");
+            Log($"[INFO] 已载入限流状态: {_statePath}（failLimit={effectiveFail} windowSec={effectiveWindow}）");
         }
         catch (Exception ex)
         {
-            Log("[WARN] 限流状态文件损坏或无法读取，已回退内存语义: " + ex.Message);
+            Log("[WARN] 限流状态文件损坏或无法读取，已回退默认阈值(5/60)与内存语义: " + ex.Message);
         }
     }
 
@@ -418,6 +438,10 @@ public sealed class FileRateLimiter : ILoginRateLimiter
     private sealed class PersistedState
     {
         public int Version { get; set; } = 1;
+        /// <summary>N4：上次生效的阈值（可选；缺省=默认 5/60；非法值回退默认）。</summary>
+        public int? MaxFailures { get; set; }
+        /// <summary>N4：上次生效的窗口/冷却秒数（可选；缺省=默认 60）。</summary>
+        public int? WindowSeconds { get; set; }
         public Dictionary<string, long[]> Fails { get; set; }
         public Dictionary<string, long> BlockedUntil { get; set; }
         public BlockedHit[] Recent { get; set; }

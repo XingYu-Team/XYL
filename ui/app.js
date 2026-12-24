@@ -8,6 +8,7 @@
 
   const el = {
     statusDot: $('statusDot'),
+    status: $('status'),
     mainnav: $('mainnav'),
     authSwitch: $('authSwitch'),
     avatar: $('avatar'),
@@ -35,10 +36,13 @@
     reloadServerBase: $('reloadServerBase'),
     serverBaseHint: $('serverBaseHint'),
     langSelect: $('langSelect'),
+    themeSelect: $('themeSelect'),
+    fontScaleSelect: $('fontScaleSelect'),
     securityWarn: $('securityWarn'),
     dlCard: $('dlCard'),
     dlPercent: $('dlPercent'),
     dlBar: $('dlBar'),
+    dlBarTrack: $('dlBarTrack'),
     dlStage: $('dlStage'),
     dlDetail: $('dlDetail'),
     dlSteps: $('dlSteps'),
@@ -114,6 +118,11 @@
   function setStatus(ok, text) {
     el.statusDot.className = 'dot ' + (ok ? 'ok' : 'bad');
     el.statusDot.title = text || '';
+    // 状态点同时作为 aria-live 区域（#status）的可读文本
+    if (el.status) {
+      el.status.title = text || '';
+      el.status.setAttribute('aria-label', text || '');
+    }
     if (text) log(text);
   }
 
@@ -125,7 +134,7 @@
 
   function setHero(text, ok) {
     el.heroHint.textContent = text || '';
-    el.heroHint.style.color = ok === true ? '#34d399' : (ok === false ? '#f87171' : '');
+    el.heroHint.style.color = ok === true ? 'var(--ok)' : (ok === false ? 'var(--err)' : '');
   }
 
   // ---------------- i18n / 安全提示 ----------------
@@ -223,7 +232,75 @@
       setHint(el.serverBaseHint, t('settings.current', { v: el.serverBase.value }), '');
       refreshSecurityWarning(el.serverBase.value);
     }
+    if (el.themeSelect) el.themeSelect.value = themePref;
+    if (el.fontScaleSelect) {
+      el.fontScaleSelect.value = document.documentElement.getAttribute('data-font-scale') || '100';
+    }
     dlRepaint();
+  }
+
+  // ---------------- 外观：主题 / 字体缩放 ----------------
+  const FONT_SCALES = ['90', '100', '115', '130'];
+  let themePref = 'dark';
+  let systemThemeMql = null;
+
+  function readStoredPref(key, fallback, allowed) {
+    try {
+      const v = localStorage.getItem(key);
+      return allowed.indexOf(v) >= 0 ? v : fallback;
+    } catch (e) {
+      return fallback;
+    }
+  }
+
+  function writeStoredPref(key, value) {
+    try { localStorage.setItem(key, value); } catch (e) { /* 隐私模式等：忽略 */ }
+  }
+
+  function effectiveTheme() {
+    if (themePref !== 'system') return themePref;
+    // 手动选择优先；仅「跟随系统」时查询 prefers-color-scheme。
+    // Win7/旧环境不支持或不可靠时回落暗色，不依赖它。
+    try {
+      if (window.matchMedia) {
+        if (window.matchMedia('(prefers-color-scheme: light)').matches) return 'light';
+        if (window.matchMedia('(prefers-color-scheme: dark)').matches) return 'dark';
+      }
+    } catch (e) { /* 忽略 */ }
+    return 'dark';
+  }
+
+  function applyTheme(pref, persist) {
+    const next = (pref === 'light' || pref === 'system' || pref === 'dark') ? pref : 'dark';
+    themePref = next;
+    if (persist) writeStoredPref('xyl_theme', next);
+    document.body.setAttribute('data-theme', effectiveTheme());
+    if (el.themeSelect) el.themeSelect.value = next;
+  }
+
+  function applyFontScale(scale, persist) {
+    const value = FONT_SCALES.indexOf(String(scale)) >= 0 ? String(scale) : '100';
+    document.documentElement.setAttribute('data-font-scale', value);
+    if (el.fontScaleSelect) el.fontScaleSelect.value = value;
+    if (persist) writeStoredPref('xyl_font_scale', value);
+  }
+
+  function applyDisplayPrefs() {
+    applyTheme(readStoredPref('xyl_theme', 'dark', ['dark', 'light', 'system']), false);
+    applyFontScale(readStoredPref('xyl_font_scale', '100', FONT_SCALES), false);
+  }
+
+  // 跟随系统时监听系统配色变化（不可用则忽略，回落暗色/当前值）
+  function bindSystemTheme() {
+    if (systemThemeMql || typeof window.matchMedia !== 'function') return;
+    try {
+      systemThemeMql = window.matchMedia('(prefers-color-scheme: light)');
+      const onChange = () => { if (themePref === 'system') applyTheme('system', false); };
+      if (systemThemeMql.addEventListener) systemThemeMql.addEventListener('change', onChange);
+      else if (systemThemeMql.addListener) systemThemeMql.addListener(onChange);
+    } catch (e) {
+      systemThemeMql = null;
+    }
   }
 
   // ---------------- 下载进度（A5） ----------------
@@ -324,6 +401,14 @@
     }
     if (ev.file) detail = detail ? String(ev.file) + ' · ' + detail : String(ev.file);
     if (el.dlDetail) el.dlDetail.textContent = detail;
+
+    // 进度条 ARIA：已知百分比给 aria-valuenow；否则只给 valuetext（阶段 + 详情）
+    if (el.dlBarTrack) {
+      if (pct >= 0) el.dlBarTrack.setAttribute('aria-valuenow', String(Math.round(pct)));
+      else el.dlBarTrack.removeAttribute('aria-valuenow');
+      var stageText = el.dlStage ? el.dlStage.textContent : '';
+      el.dlBarTrack.setAttribute('aria-valuetext', stageText + (detail ? ' · ' + detail : ''));
+    }
   }
 
   function dlRepaint() {
@@ -340,6 +425,10 @@
     if (el.dlDetail) el.dlDetail.textContent = '';
     if (el.dlPercent) el.dlPercent.textContent = t('progress.percentUnknown');
     dlMarkSteps('');
+    if (el.dlBarTrack) {
+      el.dlBarTrack.removeAttribute('aria-valuenow');
+      el.dlBarTrack.setAttribute('aria-valuetext', '');
+    }
   }
 
   // 消费 native 事件：active=false 立即收起；active=true 显示并按 100ms 节流刷新 DOM。
@@ -380,7 +469,9 @@
       if (!btn) return;
       const page = btn.dataset.page;
       document.querySelectorAll('.nav-item').forEach((n) => {
-        n.classList.toggle('active', n === btn);
+        const active = n === btn;
+        n.classList.toggle('active', active);
+        if (active) n.setAttribute('aria-current', 'page'); else n.removeAttribute('aria-current');
       });
       document.querySelectorAll('.page').forEach((p) => {
         p.classList.toggle('active', p.id === 'page-' + page);
@@ -413,7 +504,9 @@
       if (!btn) return;
       authMode = btn.dataset.mode === 'skins' ? 'skins' : 'offline';
       el.authSwitch.querySelectorAll('.pill').forEach((p) => {
-        p.classList.toggle('active', p === btn);
+        const active = p === btn;
+        p.classList.toggle('active', active);
+        p.setAttribute('aria-pressed', active ? 'true' : 'false');
       });
       setHint(el.loginHint, '', '');
       log(t('log.authMode', { mode: authMode === 'skins' ? 'XungYuSkins' : t('auth.offline') }));
@@ -422,7 +515,9 @@
 
   function showSubPage(name, btn) {
     [el.btnStart, el.btnVersions, el.btnVersionSettings].forEach((b) => {
-      b.classList.toggle('active', btn ? b === btn : b.dataset.sub === name);
+      const active = btn ? b === btn : b.dataset.sub === name;
+      b.classList.toggle('active', active);
+      if (active) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
     });
     document.querySelectorAll('.subpage').forEach((p) => {
       p.classList.toggle('active', p.id === 'sub-' + name);
@@ -528,7 +623,9 @@
     if (el.logoutBtn) el.logoutBtn.disabled = false;
     // 回到游戏页的开始子页，保证左侧登录表单可见
     document.querySelectorAll('.nav-item').forEach((n) => {
-      n.classList.toggle('active', n.dataset.page === 'game');
+      const active = n.dataset.page === 'game';
+      n.classList.toggle('active', active);
+      if (active) n.setAttribute('aria-current', 'page'); else n.removeAttribute('aria-current');
     });
     document.querySelectorAll('.page').forEach((p) => {
       p.classList.toggle('active', p.id === 'page-game');
@@ -646,9 +743,12 @@
   function renderVersions() {
     el.versionList.innerHTML = '';
     versions.forEach((v) => {
-      const item = document.createElement('div');
+      // 版本项用原生 button：天然可 Tab 聚焦、Enter/Space 触发，无需额外键盘补丁
+      const item = document.createElement('button');
+      item.type = 'button';
       item.className = 'version-item';
       item.dataset.id = v.id;
+      item.setAttribute('aria-pressed', 'false');
       const idSpan = document.createElement('span');
       idSpan.className = 'version-id';
       idSpan.textContent = v.id;
@@ -665,7 +765,9 @@
   function selectVersion(id) {
     selectedVersion = id;
     el.versionList.querySelectorAll('.version-item').forEach((n) => {
-      n.classList.toggle('selected', n.dataset.id === id);
+      const selected = n.dataset.id === id;
+      n.classList.toggle('selected', selected);
+      n.setAttribute('aria-pressed', selected ? 'true' : 'false');
     });
     el.heroVersion.textContent = t('hero.version', { v: id });
     if (session) {
@@ -723,6 +825,7 @@
     if (!btn) return;
     btn.textContent = maximized ? ICON_RESTORE : ICON_MAXIMIZE;
     btn.title = maximized ? t('win.restore') : t('win.max');
+    btn.setAttribute('aria-label', btn.title);
   }
 
   // 主动向宿主查询当前窗口状态（/xyl/window/state 返回 data.maximized）
@@ -1172,9 +1275,26 @@
         });
       });
     }
+    if (el.themeSelect) {
+      el.themeSelect.addEventListener('change', () => {
+        applyTheme(el.themeSelect.value, true);
+        const themeLabel = themePref === 'light' ? 'settings.theme.light'
+          : (themePref === 'system' ? 'settings.theme.system' : 'settings.theme.dark');
+        log(t('log.themeChanged', { theme: t(themeLabel) }));
+      });
+    }
+    if (el.fontScaleSelect) {
+      el.fontScaleSelect.addEventListener('change', () => {
+        applyFontScale(el.fontScaleSelect.value, true);
+        log(t('log.fontScaleChanged', { scale: el.fontScaleSelect.value }));
+      });
+    }
   }
 
   async function boot() {
+    // 先应用已保存的主题/字体缩放（index.html 首屏内联脚本已提前设置过，这里同步状态/下拉值）
+    applyDisplayPrefs();
+    bindSystemTheme();
     await whenI18nReady();
     refreshUiLanguage();
 

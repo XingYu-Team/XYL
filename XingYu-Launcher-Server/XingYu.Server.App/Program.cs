@@ -55,7 +55,7 @@ internal static class Program
             config.Version = BuildInfo.Version;
             config.StartedAt = startedAt;
 
-            // 4) 首启随机管理员口令（写 admin.password、日志一次性打印；旧出厂 adminpw-test → WARN）
+            // 4) 首启随机管理员口令（写 admin.password、日志一次性打印；旧出厂口令（SHA-256 命中）→ WARN）
             var provision = AdminPasswordProvisioner.Ensure(config, paths);
             if (config.AdminEnabled)
                 AppLog.Info($"管理台已启用: /admin（管理员令牌有效期 {config.AdminTokenMinutes} 分钟，凭据来源={config.AdminPasswordSource}）");
@@ -115,7 +115,8 @@ internal static class Program
             builtIn.Map(new RouteTableRouteSink(routes));
 
             // 7) Web 层：管线（CORS/安全头/ALI 由 Web.Server 统一追加）+ 双监听
-            var dispatcher = new RouteTableDispatcher(routes);
+            // Pre 链恢复旧语义：T3（maintenance/bans/access 等）先于 T2/T1；platform 的路径参数 Pre 排最后。
+            var dispatcher = new RouteTableDispatcher(routes, id => pluginHost.GetPlugin(id)?.Tier ?? 0);
             var pipeline = new WebPipeline(dispatcher, rateLimiter, message => OnWebLog(logBus, message));
             var webOptions = new WebServerOptions
             {

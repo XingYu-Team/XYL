@@ -18,6 +18,8 @@ REM  NOTE: keep this file ASCII-only. cmd.exe parses .cmd in the OEM code page
 REM        and mangles UTF-8 multi-byte comments.
 REM  NOTE: D7 - this build machine occasionally fails with
 REM        "Fatal error. Internal CLR error. (0x80131506)"; retry up to 3.
+REM  NOTE: node reuse / MSBuild server / shared compilation are disabled below
+REM        to avoid publish hangs on this machine (task-44/47).
 REM ==========================================================================
 
 set "DOTNET_ROOT=D:\Backup\dotnet"
@@ -25,6 +27,16 @@ set "DOTNET_CLI_HOME=%~dp0.scratch\dotnet-home"
 set "DOTNET_NOLOGO=1"
 set "DOTNET_CLI_TELEMETRY_OPTOUT=1"
 set "PATH=%DOTNET_ROOT%;%PATH%"
+
+REM Build-stability guards (task-44/47): MSBuild node reuse, the MSBuild server and
+REM the shared Roslyn compiler can make "dotnet publish" hang on this machine
+REM (no CPU, no log). Disable all three; the retry loop below still covers the
+REM intermittent 0x80131506 CLR error.
+REM NOTE: keep "set "NAME=value"" quoted; "set NAME=value && ..." would keep a
+REM trailing space in the value (MSB4030 "false " is not a valid Boolean).
+set "MSBUILDDISABLENODEREUSE=1"
+set "DOTNET_CLI_USE_MSBUILD_SERVER=0"
+set "UseSharedCompilation=false"
 
 REM NuGet source for the self-contained runtime pack
 REM (Microsoft.NETCore.App.Runtime.win-x64). This Win7 build machine cannot

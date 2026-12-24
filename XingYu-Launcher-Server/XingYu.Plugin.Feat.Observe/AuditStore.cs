@@ -1,5 +1,8 @@
 // AuditStore.cs —— 审计留痕存储（G5c：每行追加 sha 链；内存环 1000；落盘 2MB 轮转 ×1）。
 // 读端容忍无链旧文件（旧版写出的 audit.jsonl 行没有 prev/sha 字段，跳过校验）。
+// 回滚容忍（R2）：v2 链行之后被旧二进制追加的无链行（trailing legacy）只计入 legacy 计数，
+//   不重置链尾——旧二进制再回滚到 v2 后继续追加的链行仍以回滚前链尾为 prev，因此不报断链；
+//   链条本身的篡改/删行（prev 或内容不匹配）仍计入 broken 并使 chainOk=false。
 // 落盘策略：请求线程只把行追加到内存文件缓冲（不阻塞请求），由插件经 ctx.Schedule 注册的
 //           1 秒任务调用 Flush() 写 IStore（原子写）；轮转时把旧缓冲写到 audit.jsonl.1。
 // 链定义：sha = SHA256(prev + "|" + at + "|" + method + "|" + path + "|" + status + "|" +
@@ -129,7 +132,8 @@ internal sealed class AuditStore
 
     /// <summary>
     /// 启动时读 audit.jsonl 的链状态：找最后一行带 sha 的记录作为链尾，并校验既有链。
-    /// 文件不存在/读取失败只告警，不抛出；无链旧行计入 legacy（容忍）。
+    /// 文件不存在/读取失败只告警，不抛出；无链旧行与链后追加的 legacy 行（回滚残留）计入 legacy，
+    /// 不重置链尾、不计断链；只有链行（带 sha 的行）的 prev/顺序不匹配才计入 broken。
     /// </summary>
     public void Load()
     {
@@ -154,30 +158,42 @@ internal sealed class AuditStore
                 if (line.Length == 0) continue;
                 string sha = null;
                 string linePrev = null;
+                AuditEntry entry = null;
                 try
                 {
                     using var doc = JsonDocument.Parse(line);
                     if (doc.RootElement.ValueKind == JsonValueKind.Object)
                     {
-                        if (doc.RootElement.TryGetProperty("sha", out var s) && s.ValueKind == JsonValueKind.String) sha = s.GetString();
-                        if (doc.RootElement.TryGetProperty("prev", out var p) && p.ValueKind == JsonValueKind.String) linePrev = p.GetString();
+                        var root = doc.RootElement;
+                        if (root.TryGetProperty("sha", out var s) && s.ValueKind == JsonValueKind.String) sha = s.GetString();
+                        if (root.TryGetProperty("prev", out var p) && p.ValueKind == JsonValueKind.String) linePrev = p.GetString();
+                        // 带 sha 的行按链字段还原（字段缺失/类型不符 → entry 为 null → 视为坏链行）
+                        if (!string.IsNullOrEmpty(sha)) entry = TryReadEntry(root);
                     }
                 }
                 catch
                 {
-                    // 坏行：无链，计入 legacy（读端容忍，不影响后续行）
+                    // 坏行/无链行：计入 legacy，容忍且不重置链尾（回滚后旧二进制追加的行就是这种形态）
                     legacy++;
                     continue;
                 }
 
                 if (string.IsNullOrEmpty(sha))
                 {
+                    // 无链行（旧格式行，或回滚旧二进制追加的行）：只计 legacy，不重置 prev。
+                    // 保留链尾才能让"链行 → 回滚追加 legacy 行 → 切回 v2 继续追加链行"不误报断链；
+                    // 纯旧文件（前面全是 legacy 行）时 prev 仍为 ""，首条链行 prev="" 自然匹配。
                     legacy++;
-                    // 旧文件/无链行之后，新链的第一行 prev 应为空串
-                    prev = "";
                     continue;
                 }
-                if (!string.Equals(linePrev ?? "", prev, StringComparison.Ordinal)) broken++;
+
+                // 带 sha 的链行必须同时通过两项校验，否则计断链：
+                //   ① 链连接：本行 prev 必须等于上一链行的 sha（删行/插行/改 prev 会破坏）；
+                //   ② 内容完整性：用本行字段按链定义重算 sha，必须等于行内 sha（改内容不改 sha 会破坏）。
+                var linkOk = string.Equals(linePrev ?? "", prev, StringComparison.Ordinal);
+                var contentOk = entry != null &&
+                                string.Equals(ComputeSha(linePrev ?? "", entry), sha, StringComparison.Ordinal);
+                if (!linkOk || !contentOk) broken++;
                 prev = sha;
                 lastSha = sha;
             }
@@ -193,6 +209,36 @@ internal sealed class AuditStore
         {
             WarnOnce("读取 audit.jsonl 失败（审计从空链继续）: " + ex.Message);
         }
+    }
+
+    /// <summary>从带 sha 的链行还原 AuditEntry；任一字段缺失/类型不符返回 null（按坏链行处理）。</summary>
+    private static AuditEntry TryReadEntry(JsonElement root)
+    {
+        try
+        {
+            if (!TryStr(root, "method", out var method) || !TryStr(root, "path", out var path) ||
+                !TryStr(root, "ip", out var ip) || !TryStr(root, "action", out var action) ||
+                !TryStr(root, "result", out var result)) return null;
+            if (!root.TryGetProperty("at", out var atEl) || !atEl.TryGetInt64(out var at)) return null;
+            if (!root.TryGetProperty("status", out var stEl) || !stEl.TryGetInt32(out var status)) return null;
+            if (!root.TryGetProperty("ms", out var msEl) || !msEl.TryGetInt64(out var ms)) return null;
+            return new AuditEntry(at, method, path, status, ms, ip, action, result);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool TryStr(JsonElement root, string name, out string value)
+    {
+        value = null;
+        if (root.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String)
+        {
+            value = el.GetString() ?? "";
+            return true;
+        }
+        return false;
     }
 
     // ------------------------------ 记录 ------------------------------

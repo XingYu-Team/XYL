@@ -1,6 +1,15 @@
-# 交接说明（XYL Server 面板功能）
+> ⚠️ **旧版 v0.1.1 交接材料（历史归档，v2 见设计文档）**
+>
+> 本文描述的是**旧 C# 服务端**（`src/server-cs/`、`build-server-cs.cmd`、ASP.NET Core/Kestrel、`DOTNET_ROOT`、出厂口令 `adminpw-test`）在 v0.1.x 时代的交接信息，**已 deprecated，不再适用**；仅作为历史记录保留。
+>
+> **v2 服务端权威入口**：`XingYu-Launcher-Server/`（.NET 10、v0.2.0，自研 Web 层 + 运行时插件，运行 `XingYu-Launcher-Server\build\out\xyl_server.exe`，构建 `build-server.cmd`）。
+> 设计基线：`D:\Backup\Docs\XingYu-Launcher\server\00-goals.md … 07-migration.md`；构建/运行/已知缺口：`XingYu-Launcher-Server/README.md` 与 `XingYu-Launcher-Server/gaps/`；当前 Wiki：`docs/wiki/`（Getting-Started / Server / Security-and-Deployment / Troubleshooting / Development / API 已更新到 v2）。
+>
+> 归档日期：2026-12-24。
 
-> 最后更新：2026-12-16 · 状态：**功能数持续增长中，以 `GET /api/v1/admin/features` 与实际测试输出为准**
+# 交接说明（旧版 v0.1.1 · 历史归档）
+
+> 最后更新：2026-12-16（旧版时期）· 状态：**旧版功能数/测试输出仅作历史参考；v2 以 `GET /api/v1/admin/features`、`/api/v1/admin/plugins` 与实际运行结果为准**
 
 ## 1. 当前状态（已实测，不是推测）
 
