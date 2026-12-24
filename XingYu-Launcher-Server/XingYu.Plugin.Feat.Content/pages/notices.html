@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>公告栏 · XYL 管理台</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+<style>#f-body{font-family:Consolas,"Courier New",monospace;font-size:13px;min-height:130px}#rows td.nt-title{overflow-wrap:anywhere}#rows td button+button{margin-left:6px}</style>
+</head>
+<body>
+<div id="xyl-nav"></div>
+<main>
+<div class="card">
+  <h1>公告栏</h1>
+  <p class="muted small">公告是唯一对所有玩家公开的内容面：正文只接受纯文本（保留换行），服务端转义后直出到
+  <span class="mono">/notice</span>；管理页一律 <span class="mono">textContent</span> 渲染，任何 HTML 都按字面文字显示。</p>
+  <div class="grid">
+    <div class="stat">
+      <div class="k">公告总数</div>
+      <div class="v" id="nt-total">-</div>
+      <div class="sub">含已停用（上限 20 条）</div>
+    </div>
+    <div class="stat">
+      <div class="k">启用中</div>
+      <div class="v" id="nt-active">-</div>
+      <div class="sub">玩家在 /notice 可见</div>
+    </div>
+    <div class="stat">
+      <div class="k">最近更新</div>
+      <div class="v" id="nt-latest" style="font-size:16px">-</div>
+      <div class="sub">全部公告里最新的更新时间</div>
+    </div>
+  </div>
+  <p class="muted small mt">标题 ≤ 100 字，正文 ≤ 2000 字，总条数上限 20 条；超出由服务端直接拒绝。</p>
+</div>
+
+<div class="card">
+  <h2 id="formTitle">新建公告</h2>
+  <div class="toolbar">
+    <select id="f-level">
+      <option value="info" selected>公告（info）</option>
+      <option value="warn">注意（warn）</option>
+      <option value="maintenance">维护（maintenance）</option>
+    </select>
+    <input id="f-title" type="text" maxlength="100" placeholder="标题（≤100 字）" autocomplete="off" style="min-width:260px">
+    <label class="small" style="margin:0;display:inline-flex;align-items:center;gap:6px;color:#656d76">
+      <input id="f-enabled" type="checkbox" checked style="width:auto;min-width:0">启用（玩家可见）
+    </label>
+  </div>
+  <textarea id="f-body" maxlength="2000" placeholder="正文（纯文本，≤2000 字，保留换行）"></textarea>
+  <div class="toolbar mt">
+    <button id="btnSave" type="button" class="primary">保存</button>
+    <button id="btnReset" type="button">清空 / 取消编辑</button>
+    <span class="grow"></span>
+    <span class="small mono" id="f-count">0 / 2000</span>
+  </div>
+  <div id="msg" class="msg"></div>
+  <div class="small" style="color:var(--muted)">正文按字面文本保存与展示：换行会保留，<b>不会</b>渲染 HTML 或 Markdown。</div>
+</div>
+
+<div class="card">
+  <h2>全部公告</h2>
+  <div class="table-wrap" id="wrap">
+    <table class="zebra">
+      <thead><tr><th class="nowrap">级别</th><th>标题</th><th class="nowrap">状态</th><th class="nowrap">创建时间</th><th class="right nowrap">操作</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+  <div class="empty hidden" id="empty">暂无公告</div>
+  <div class="small mt" style="color:var(--muted)">"删除"不可恢复；"停用"后玩家在 /notice 立刻看不到该公告，但记录仍保留在管理页。</div>
+</div>
+</main>
+<script src="/panel/asset/wwwroot/panel.js"></script>
+<script>
+(function(){
+  'use strict';
+
+  var TKEY = 'xyl_admin';
+  var token = localStorage.getItem(TKEY);
+
+  var msg = document.getElementById('msg');
+  var wrap = document.getElementById('wrap');
+  var rows = document.getElementById('rows');
+  var empty = document.getElementById('empty');
+  var formTitle = document.getElementById('formTitle');
+  var fLevel = document.getElementById('f-level');
+  var fTitle = document.getElementById('f-title');
+  var fBody = document.getElementById('f-body');
+  var fEnabled = document.getElementById('f-enabled');
+  var fCount = document.getElementById('f-count');
+  var btnSave = document.getElementById('btnSave');
+  var btnReset = document.getElementById('btnReset');
+
+  var LEVEL_CLS = {info: 'info', warn: 'warn', maintenance: 'err'};
+  var LEVEL_LABEL = {info: '公告', warn: '注意', maintenance: '维护'};
+
+  var items = [];      // 最近一次接口返回：{id,title,body,level,enabled,createdAt,updatedAt}
+  var editingId = '';  // 空串 = 新建
+  var busy = false;
+
+  function hdr(){ return {'Authorization': 'Bearer ' + token}; }
+
+  function setMsg(text, cls){
+    msg.className = 'msg' + (cls ? ' ' + cls : '');
+    msg.textContent = text || '';
+  }
+
+  function setText(id, text){
+    var el = document.getElementById(id);
+    if (el) el.textContent = (text === null || text === undefined) ? '-' : String(text);
+  }
+
+  function errText(j){
+    if (!j || !j.error) return '未知错误';
+    return (j.error.code ? '[' + j.error.code + '] ' : '') + (j.error.message || '未知错误');
+  }
+
+  function pad(n){ return n < 10 ? '0' + n : '' + n; }
+
+  /* 与 Shell.Time 同格式（浏览器本地时区）：yyyy-MM-dd HH:mm:ss */
+  function fmtTime(ts){
+    if (!ts) return '-';
+    var d = new Date(Number(ts) * 1000);
+    if (isNaN(d.getTime())) return '-';
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' +
+      pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  }
+
+  function levelCls(lv){ return LEVEL_CLS[lv] || 'info'; }
+  function levelLabel(lv){ return LEVEL_LABEL[lv] || String(lv || 'info'); }
+
+  function fail401(){
+    token = null;
+    try { localStorage.removeItem(TKEY); } catch (e) { }
+    location.replace('/admin');
+  }
+
+  /* 统一请求；401 就地提示并清掉本地令牌；解析失败返回 null */
+  function api(url, payload){
+    var opt = {headers: hdr(), cache: 'no-store'};
+    if (payload) {
+      opt.method = 'POST';
+      opt.headers['Content-Type'] = 'application/json';
+      opt.body = JSON.stringify(payload);
+    }
+    return fetch(url, opt).then(function(r){
+      if (r.status === 401) { fail401(); return null; }
+      return r.json().then(function(j){ return j; }, function(){ return null; });
+    }, function(){
+      setMsg('网络错误：无法连接服务端', 'err');
+      return null;
+    });
+  }
+
+  function cell(tr, text, cls){
+    var td = document.createElement('td');
+    if (cls) td.className = cls;
+    td.textContent = (text === null || text === undefined) ? '' : String(text);
+    tr.appendChild(td);
+    return td;
+  }
+
+  function badge(cls, text){
+    var s = document.createElement('span');
+    s.className = 'badge' + (cls ? ' ' + cls : '');
+    s.textContent = text;
+    return s;
+  }
+
+  function actionBtn(text, act, id, cls){
+    var b = document.createElement('button');
+    b.type = 'button';
+    if (cls) b.className = cls;
+    b.textContent = text;
+    b.setAttribute('data-act', act);
+    b.setAttribute('data-id', id);
+    return b;
+  }
+
+  /* 一行：级别徽章 / 标题 / 状态 / 创建时间 / 操作（编辑、启用停用、删除） */
+  function rowOf(it){
+    var tr = document.createElement('tr');
+
+    var tdLevel = cell(tr, '', 'nowrap');
+    tdLevel.appendChild(badge(levelCls(it.level), levelLabel(it.level)));
+
+    cell(tr, it.title, 'nt-title');
+
+    var tdState = cell(tr, '', 'nowrap');
+    tdState.appendChild(badge(it.enabled ? 'ok' : '', it.enabled ? '启用' : '停用'));
+
+    cell(tr, fmtTime(it.createdAt), 'nowrap mono');
+
+    var tdAct = cell(tr, '', 'right nowrap');
+    tdAct.appendChild(actionBtn('编辑', 'edit', it.id, ''));
+    tdAct.appendChild(actionBtn(it.enabled ? '停用' : '启用', 'toggle', it.id, ''));
+    tdAct.appendChild(actionBtn('删除', 'del', it.id, 'danger'));
+    return tr;
+  }
+
+  function render(){
+    rows.textContent = '';
+
+    var active = 0, latest = 0;
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].enabled) active++;
+      var u = Number(items[i].updatedAt) || 0;
+      if (u > latest) latest = u;
+    }
+
+    for (var k = 0; k < items.length; k++) rows.appendChild(rowOf(items[k]));
+
+    setText('nt-total', items.length);
+    setText('nt-active', active);
+    setText('nt-latest', latest ? fmtTime(latest) : '-');
+
+    if (items.length) {
+      wrap.classList.remove('hidden');
+      empty.classList.add('hidden');
+    } else {
+      wrap.classList.add('hidden');
+      empty.classList.remove('hidden');
+    }
+  }
+
+  function resetForm(){
+    editingId = '';
+    formTitle.textContent = '新建公告';
+    fLevel.value = 'info';
+    fTitle.value = '';
+    fBody.value = '';
+    fEnabled.checked = true;
+    setText('f-count', '0 / 2000');
+    btnSave.textContent = '保存';
+  }
+
+  function fillForm(it){
+    editingId = it.id;
+    formTitle.textContent = '编辑公告：' + it.id;
+    fLevel.value = LEVEL_CLS[it.level] ? it.level : 'info';
+    fTitle.value = it.title;
+    fBody.value = it.body;
+    fEnabled.checked = it.enabled === true;
+    setText('f-count', String((it.body || '').length) + ' / 2000');
+    btnSave.textContent = '保存修改';
+    setMsg('正在编辑 ' + it.id + '（创建于 ' + fmtTime(it.createdAt) + '）');
+    fTitle.focus();
+  }
+
+  function findItem(id){
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].id === id) return items[i];
+    }
+    return null;
+  }
+
+  function load(){
+    return api('/api/v1/admin/notices').then(function(j){
+      if (!j) return;
+      if (!j.ok) { setMsg('加载失败：' + errText(j), 'err'); return; }
+
+      var list = (j.data && j.data.items) ? j.data.items : [];
+      items = [];
+      for (var i = 0; i < list.length; i++) {
+        var it = list[i] || {};
+        items.push({
+          id: String(it.id || ''),
+          title: String(it.title || ''),
+          body: String(it.body || ''),
+          level: String(it.level || 'info'),
+          enabled: it.enabled === true,
+          createdAt: Number(it.createdAt) || 0,
+          updatedAt: Number(it.updatedAt) || 0
+        });
+      }
+      render();
+    });
+  }
+
+  function save(){
+    if (busy) return;
+    if (!token) { setMsg('尚未登录管理台，无法保存', 'err'); return; }
+
+    var title = (fTitle.value || '').replace(/^\s+|\s+$/g, '');
+    var body = fBody.value || '';
+    if (!title) { setMsg('标题不能为空', 'err'); fTitle.focus(); return; }
+    if (title.length > 100) { setMsg('标题最多 100 字（当前 ' + title.length + ' 字）', 'err'); return; }
+    if (body.length > 2000) { setMsg('正文最多 2000 字（当前 ' + body.length + ' 字）', 'err'); return; }
+
+    var payload = {title: title, body: body, level: fLevel.value, enabled: fEnabled.checked === true};
+    if (editingId) payload.id = editingId;
+
+    var wasEdit = !!editingId;
+    busy = true;
+    btnSave.disabled = true;
+    setMsg('正在保存…');
+    api('/api/v1/admin/notices/save', payload).then(function(j){
+      busy = false;
+      btnSave.disabled = false;
+      if (!j) return;
+      if (!j.ok) { setMsg('保存失败：' + errText(j), 'err'); return; }
+      var id = (j.data && j.data.id) ? String(j.data.id) : '';
+      setMsg((wasEdit ? '已更新公告 ' : '已新建公告 ') + id, 'ok');
+      resetForm();
+      load();
+    });
+  }
+
+  function delOne(it){
+    if (!it) return;
+    if (!token) { setMsg('尚未登录管理台，无法删除', 'err'); return; }
+    if (!window.confirm('确认删除公告「' + it.title + '」？\n删除后不可恢复，玩家侧同时消失。')) return;
+    setMsg('正在删除…');
+    api('/api/v1/admin/notices/delete', {id: it.id}).then(function(j){
+      if (!j) return;
+      if (!j.ok) { setMsg('删除失败：' + errText(j), 'err'); return; }
+      setMsg('已删除公告 ' + it.id, 'ok');
+      if (editingId === it.id) resetForm();
+      load();
+    });
+  }
+
+  function toggleOne(it){
+    if (!it) return;
+    if (!token) { setMsg('尚未登录管理台，无法切换状态', 'err'); return; }
+    var next = !it.enabled;
+    api('/api/v1/admin/notices/toggle', {id: it.id, enabled: next}).then(function(j){
+      if (!j) return;
+      if (!j.ok) { setMsg('切换失败：' + errText(j), 'err'); return; }
+      setMsg('公告 ' + it.id + (next ? ' 已启用（玩家可见）' : ' 已停用（玩家不可见）'), 'ok');
+      load();
+    });
+  }
+
+  /* ---------------- 事件绑定 ---------------- */
+
+  fBody.oninput = function(){
+    setText('f-count', String((fBody.value || '').length) + ' / 2000');
+  };
+  btnSave.onclick = save;
+  btnReset.onclick = function(){
+    resetForm();
+    setMsg('已清空表单');
+    fTitle.focus();
+  };
+
+  /* 行内按钮走事件委托：重绘后无需重新绑定 */
+  rows.onclick = function(ev){
+    var t = ev.target || ev.srcElement;
+    while (t && t !== rows) {
+      if (t.getAttribute && t.getAttribute('data-act')) {
+        var act = t.getAttribute('data-act');
+        var it = findItem(t.getAttribute('data-id'));
+        if (!it) return;
+        if (act === 'edit') fillForm(it);
+        else if (act === 'toggle') toggleOne(it);
+        else if (act === 'del') delOne(it);
+        return;
+      }
+      t = t.parentNode;
+    }
+  };
+
+  if (token) {
+    load();
+  } else {
+    setMsg('尚未登录管理台：请先打开 /admin 用管理员密码登录，再回到本页。', 'err');
+    render();
+    wrap.classList.add('hidden');
+    empty.classList.remove('hidden');
+    empty.textContent = '未登录管理台，无法读取公告列表';
+  }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,477 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>用户管理 · XYL 管理台</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+
+</head>
+<body>
+<div id="xyl-nav"></div>
+<main>
+<div class="card"><div class="flex small"><span class="badge info">管理员专用</span><span class="grow" style="color:#656d76">删除用户不可恢复：账号会被移除且其全部令牌立即失效。单个删除需原样输入用户名，批量删除需输入 DELETE。</span></div></div>
+  <div class="card hidden" id="createCard">
+    <h2>新建用户</h2>
+    <div class="toolbar">
+      <input id="newName" type="text" placeholder="用户名（3-16 位字母数字下划线）" autocomplete="off" style="min-width:240px">
+      <input id="newPass" type="text" placeholder="密码（1-64 位）" autocomplete="off" style="min-width:200px">
+      <button id="newSubmit" type="button" class="primary">创建</button>
+      <button id="newCancel" type="button">取消</button>
+    </div>
+    <div class="small" style="color:#656d76">密码只在创建时提交一次，接口不回显也不写日志；请通过安全渠道告知用户。</div>
+  </div>
+
+  <div class="card">
+    <div class="toolbar">
+      <input id="q" type="search" placeholder="搜索用户名…" autocomplete="off" style="min-width:180px">
+      <select id="sort">
+        <option value="name">按用户名</option>
+        <option value="created">按创建时间（新→旧）</option>
+        <option value="online">在线优先</option>
+      </select>
+      <select id="size">
+        <option value="10">每页 10</option>
+        <option value="25" selected>每页 25</option>
+        <option value="50">每页 50</option>
+        <option value="100">每页 100</option>
+      </select>
+      <button id="refresh" type="button">刷新</button>
+      <button id="create" type="button">新建用户</button>
+      <span class="grow"></span>
+      <button id="kickSel" type="button">批量踢下线</button>
+      <button id="delSel" type="button" class="danger">批量删除</button>
+      <button id="export" type="button">导出 CSV</button>
+    </div>
+    <div id="msg" class="msg"></div>
+
+    <div class="table-wrap">
+      <table class="zebra">
+        <thead><tr>
+          <th style="width:36px"><input id="all" type="checkbox" style="width:auto;min-width:0" title="全选当前页"></th>
+          <th>用户名</th>
+          <th>UUID</th>
+          <th>创建时间</th>
+          <th>在线</th>
+          <th class="right">令牌数</th>
+          <th class="right">操作</th>
+        </tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+
+    <div class="pager">
+      <button id="first" type="button">首页</button>
+      <button id="prev" type="button">上一页</button>
+      <span id="pageInfo" class="small">-</span>
+      <button id="next" type="button">下一页</button>
+      <button id="last" type="button">末页</button>
+      <span class="grow"></span>
+      <span id="selInfo" class="small">未选择</span>
+    </div>
+  </div>
+</main>
+<script src="/panel/asset/wwwroot/panel.js"></script>
+<script>
+(function(){
+  'use strict';
+  var atoken = localStorage.getItem('xyl_admin');
+  var msg = document.getElementById('msg');
+  var q = document.getElementById('q');
+  var sortSel = document.getElementById('sort');
+  var sizeSel = document.getElementById('size');
+  var rows = document.getElementById('rows');
+  var all = document.getElementById('all');
+  var pageInfo = document.getElementById('pageInfo');
+  var selInfo = document.getElementById('selInfo');
+  var createCard = document.getElementById('createCard');
+  var newName = document.getElementById('newName');
+  var newPass = document.getElementById('newPass');
+  var firstBtn = document.getElementById('first');
+  var prevBtn = document.getElementById('prev');
+  var nextBtn = document.getElementById('next');
+  var lastBtn = document.getElementById('last');
+  var data = null;
+  var sel = {};        // 当前页已勾选：用户名 → 1（翻页/筛选后清空，不提心吊胆删到看不见的行）
+  var rowChecks = [];  // 当前页复选框 DOM，供全选用
+  var state = {q: '', sort: 'name', size: 25, page: 1};
+  var timer = null;
+
+  function hdr(){ return {'Authorization': 'Bearer ' + atoken}; }
+
+  function setMsg(text, cls){
+    msg.className = 'msg' + (cls ? ' ' + cls : '');
+    msg.textContent = text || '';
+  }
+
+  function pad(n){ return n < 10 ? '0' + n : '' + n; }
+
+  function time(ts){ return ts ? new Date(ts * 1000).toLocaleString() : '-'; }
+
+  function stamp(){
+    var d = new Date();
+    return '' + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '-'
+      + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds());
+  }
+
+  function errText(j){
+    if (!j || !j.error) return '未知错误';
+    return (j.error.code ? '[' + j.error.code + '] ' : '') + (j.error.message || '未知错误');
+  }
+
+  function failedText(list){
+    if (!list || !list.length) return '';
+    return '；失败 ' + list.length + ' 个：' + list.join('、');
+  }
+
+  function fail401(){
+    atoken = null;
+    try { localStorage.removeItem('xyl_admin'); } catch (e) { }
+    setMsg('管理员令牌无效或已过期，正在跳转登录…', 'err');
+    location.replace('/admin');
+  }
+
+  // 统一请求：401 就地提示并清掉本地令牌；其余返回信封对象，解析失败返回 null
+  function api(url, payload){
+    var opt = {headers: hdr()};
+    if (payload) {
+      opt.method = 'POST';
+      opt.headers['Content-Type'] = 'application/json';
+      opt.body = JSON.stringify(payload);
+    }
+    return fetch(url, opt).then(function(r){
+      if (r.status === 401) { fail401(); return null; }
+      return r.json().then(function(j){ return j; }, function(){ return null; });
+    });
+  }
+
+  function cell(tr, text, cls){
+    var td = document.createElement('td');
+    if (cls) td.className = cls;
+    td.textContent = text;
+    tr.appendChild(td);
+    return td;
+  }
+
+  function emptyRow(cols, text){
+    var tr = document.createElement('tr');
+    var td = document.createElement('td');
+    td.colSpan = cols;
+    td.className = 'empty';
+    td.textContent = text;
+    tr.appendChild(td);
+    rows.appendChild(tr);
+  }
+
+  function onlineCell(tr, online){
+    var td = document.createElement('td');
+    td.className = 'nowrap';
+    var dot = document.createElement('span');
+    dot.className = online ? 'dot on' : 'dot';
+    td.appendChild(dot);
+    td.appendChild(document.createTextNode(online ? '在线' : '离线'));
+    tr.appendChild(td);
+  }
+
+  function button(label, cls, handler){
+    var b = document.createElement('button');
+    b.type = 'button';
+    if (cls) b.className = cls;
+    b.textContent = label;
+    b.onclick = handler;
+    return b;
+  }
+
+  function bindToggle(name, chk){
+    return function(){
+      if (chk.checked) sel[name] = 1; else delete sel[name];
+      updateSel();
+    };
+  }
+
+  function bindReset(name){ return function(){ resetPassword(name); }; }
+  function bindKick(name){ return function(){ kick([name]); }; }
+  function bindDelete(name){ return function(){ deleteUser(name); }; }
+
+  function updateSel(){
+    var n = 0, k;
+    for (k in sel) { if (sel.hasOwnProperty(k)) n++; }
+    selInfo.textContent = n ? ('已选 ' + n + ' 个') : '未选择';
+  }
+
+  function selectedNames(){ return Object.keys(sel); }
+
+  function renderPager(){
+    var total = data ? data.total : 0;
+    var pages = data ? data.pages : 0;
+    var page = data ? data.page : 1;
+    pageInfo.textContent = pages
+      ? ('第 ' + page + ' / ' + pages + ' 页，共 ' + total + ' 个用户')
+      : (total ? ('共 ' + total + ' 个用户') : '暂无用户');
+    firstBtn.disabled = page <= 1;
+    prevBtn.disabled = page <= 1;
+    nextBtn.disabled = !pages || page >= pages;
+    lastBtn.disabled = !pages || page >= pages;
+  }
+
+  function addRow(it){
+    var name = String(it.username || '');
+    var tr = document.createElement('tr');
+
+    var tdChk = document.createElement('td');
+    var chk = document.createElement('input');
+    chk.type = 'checkbox';
+    chk.style.width = 'auto';
+    chk.style.minWidth = '0';
+    chk.checked = !!sel[name];
+    chk.onchange = bindToggle(name, chk);
+    tdChk.appendChild(chk);
+    tr.appendChild(tdChk);
+    rowChecks.push(chk);
+
+    cell(tr, name, 'mono nowrap');
+    cell(tr, String(it.uuid || '-'), 'mono small nowrap');
+    cell(tr, time(it.createdAt), 'nowrap');
+    onlineCell(tr, !!it.online);
+    cell(tr, String(it.tokenCount === undefined ? 0 : it.tokenCount), 'right nowrap');
+
+    var actions = cell(tr, '', 'right nowrap');
+    var bReset = button('重置密码', '', bindReset(name));
+    bReset.style.marginLeft = '4px';
+    var bKick = button('踢下线', '', bindKick(name));
+    bKick.style.marginLeft = '4px';
+    var bDel = button('删除', 'danger', bindDelete(name));
+    bDel.style.marginLeft = '4px';
+    actions.appendChild(bReset);
+    actions.appendChild(bKick);
+    actions.appendChild(bDel);
+
+    rows.appendChild(tr);
+  }
+
+  function render(){
+    rows.textContent = '';
+    rowChecks = [];
+    var items = (data && data.items) ? data.items : [];
+    for (var i = 0; i < items.length; i++) addRow(items[i]);
+    if (!items.length) emptyRow(7, state.q ? '没有匹配的用户名' : '暂无用户');
+    renderPager();
+    updateSel();
+  }
+
+  function load(){
+    if (!atoken) {
+      setMsg('尚未登录管理台：请先打开 /admin 用管理员密码登录，再回到本页。', 'err');
+      return null;
+    }
+    var url = '/api/v1/admin/users/list?q=' + encodeURIComponent(state.q)
+            + '&sort=' + encodeURIComponent(state.sort)
+            + '&page=' + state.page
+            + '&size=' + state.size;
+    return api(url).then(function(j){
+      if (!j) return;
+      if (!j.ok) { setMsg('加载失败：' + errText(j), 'err'); return; }
+      data = j.data;
+      state.page = data.page;
+      state.size = data.size;
+      // 每次重新加载都清空勾选：避免把"上一页/上一筛选条件下选中、现在已经看不见"的行一起删掉
+      sel = {};
+      if (all) all.checked = false;
+      render();
+      setMsg('');
+    }).catch(function(err){
+      setMsg('网络错误：' + err, 'err');
+    });
+  }
+
+  function reload(resetPage){
+    if (resetPage) state.page = 1;
+    sel = {};
+    if (all) all.checked = false;
+    return load();
+  }
+
+  // ---- 新建用户 ----
+
+  function showCreate(){
+    createCard.className = 'card';
+    newName.value = '';
+    newPass.value = '';
+    setMsg('');
+    newName.focus();
+  }
+
+  function hideCreate(){ createCard.className = 'card hidden'; }
+
+  function submitCreate(){
+    var name = newName.value ? newName.value.replace(/^\s+|\s+$/g, '') : '';
+    var pw = newPass.value ? newPass.value : '';
+    if (!/^[A-Za-z0-9_]{3,16}$/.test(name)) {
+      setMsg('用户名需为 3-16 位，仅允许字母、数字和下划线', 'err');
+      return;
+    }
+    if (pw.length < 1 || pw.length > 64) {
+      setMsg('密码长度需为 1-64 位', 'err');
+      return;
+    }
+    api('/api/v1/admin/users/create', {username: name, password: pw}).then(function(j){
+      if (!j) return;
+      if (!j.ok) { setMsg('创建失败：' + errText(j), 'err'); return; }
+      hideCreate();
+      setMsg('已创建用户「' + j.data.username + '」（UUID ' + j.data.uuid + '）', 'ok');
+      return reload(true);
+    }).catch(function(err){ setMsg('网络错误：' + err, 'err'); });
+  }
+
+  // ---- 重置密码（复用内核既有 POST /api/v1/admin/reset）----
+
+  function resetPassword(name){
+    var pw = window.prompt('输入「' + name + '」的新密码（1-64 位）：', '');
+    if (pw === null) return;
+    if (pw.length < 1 || pw.length > 64) { setMsg('新密码长度需为 1-64 位', 'err'); return; }
+    if (!window.confirm('重置后「' + name + '」的全部令牌立即失效，需要重新登录。继续？')) return;
+    api('/api/v1/admin/reset', {username: name, newPassword: pw}).then(function(j){
+      if (!j) return;
+      if (!j.ok) { setMsg('重置密码失败：' + errText(j), 'err'); return; }
+      setMsg('已重置「' + name + '」的密码（吊销 ' + j.data.revokedTokens + ' 个令牌）', 'ok');
+      return reload(false);
+    }).catch(function(err){ setMsg('网络错误：' + err, 'err'); });
+  }
+
+  // ---- 踢下线 ----
+
+  function kick(names){
+    if (!names || !names.length) { setMsg('请先勾选要踢下线的用户', 'err'); return; }
+    var tip = names.length === 1
+      ? ('确定让「' + names[0] + '」的全部令牌立即失效？')
+      : ('确定让选中的 ' + names.length + ' 个用户的全部令牌立即失效？');
+    if (!window.confirm(tip)) return;
+    api('/api/v1/admin/users/batch', {action: 'kick', usernames: names}).then(function(j){
+      if (!j) return;
+      if (!j.ok) { setMsg('踢下线失败：' + errText(j), 'err'); return; }
+      var failed = j.data.failed || [];
+      setMsg('已踢下线 ' + j.data.affected + ' 个用户（吊销 ' + j.data.revokedTokens + ' 个令牌）'
+        + failedText(failed), failed.length ? 'err' : 'ok');
+      return reload(false);
+    }).catch(function(err){ setMsg('网络错误：' + err, 'err'); });
+  }
+
+  // ---- 删除 ----
+
+  function deleteUser(name){
+    var typed = window.prompt('删除不可恢复。请原样输入用户名「' + name + '」以确认：', '');
+    if (typed === null) return;
+    if (typed.replace(/^\s+|\s+$/g, '') !== name) {
+      setMsg('输入的用户名与「' + name + '」不一致，已取消删除。', 'err');
+      return;
+    }
+    api('/api/v1/admin/users/delete', {username: name, confirm: typed}).then(function(j){
+      if (!j) return;
+      if (!j.ok) { setMsg('删除失败：' + errText(j), 'err'); return; }
+      setMsg('已删除「' + name + '」（连带吊销 ' + j.data.revokedTokens + ' 个令牌）', 'ok');
+      return reload(false);
+    }).catch(function(err){ setMsg('网络错误：' + err, 'err'); });
+  }
+
+  function deleteSelected(){
+    var names = selectedNames();
+    if (!names.length) { setMsg('请先勾选要删除的用户', 'err'); return; }
+    var typed = window.prompt('批量删除 ' + names.length + ' 个用户且不可恢复。请输入 DELETE 确认：', '');
+    if (typed === null) return;
+    if (typed.replace(/^\s+|\s+$/g, '') !== 'DELETE') {
+      setMsg('未输入 DELETE，已取消批量删除。', 'err');
+      return;
+    }
+    api('/api/v1/admin/users/batch', {action: 'delete', usernames: names, confirm: 'DELETE'}).then(function(j){
+      if (!j) return;
+      if (!j.ok) { setMsg('批量删除失败：' + errText(j), 'err'); return; }
+      var failed = j.data.failed || [];
+      setMsg('已删除 ' + j.data.affected + ' 个用户（吊销 ' + j.data.revokedTokens + ' 个令牌）'
+        + failedText(failed), failed.length ? 'err' : 'ok');
+      return reload(false);
+    }).catch(function(err){ setMsg('网络错误：' + err, 'err'); });
+  }
+
+  // ---- 导出 CSV ----
+
+  function exportCsv(){
+    if (!atoken) { setMsg('尚未登录管理台，无法导出。', 'err'); return; }
+    var url = '/api/v1/admin/users/export.csv?q=' + encodeURIComponent(state.q);
+    fetch(url, {headers: hdr()}).then(function(r){
+      if (r.status === 401) { fail401(); return null; }
+      if (!r.ok) {
+        return r.json().then(function(j){
+          setMsg('导出失败：' + errText(j), 'err');
+          return null;
+        }, function(){
+          setMsg('导出失败：HTTP ' + r.status, 'err');
+          return null;
+        });
+      }
+      var cd = r.headers.get('Content-Disposition') || '';
+      var m = /filename\s*=\s*"?([^";]+)"?/i.exec(cd);
+      var name = m ? m[1] : ('xyl-users-' + stamp() + '.csv');
+      return r.blob().then(function(b){
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(b);
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setMsg('已导出 ' + name, 'ok');
+      });
+    }).catch(function(err){ setMsg('网络错误：' + err, 'err'); });
+  }
+
+  // ---- 事件绑定 ----
+
+  // 搜索防抖 300ms：输入暂停后才发一次请求
+  q.oninput = function(){
+    if (timer) window.clearTimeout(timer);
+    timer = window.setTimeout(function(){
+      timer = null;
+      state.q = q.value ? q.value.replace(/^\s+|\s+$/g, '') : '';
+      reload(true);
+    }, 300);
+  };
+
+  sortSel.onchange = function(){ state.sort = sortSel.value || 'name'; reload(true); };
+
+  sizeSel.onchange = function(){
+    var v = parseInt(sizeSel.value, 10);
+    state.size = (v === 10 || v === 25 || v === 50 || v === 100) ? v : 25;
+    reload(true);
+  };
+
+  all.onchange = function(){
+    var items = (data && data.items) ? data.items : [];
+    sel = {};
+    for (var i = 0; i < items.length; i++) {
+      if (all.checked) sel[String(items[i].username || '')] = 1;
+    }
+    for (var j = 0; j < rowChecks.length; j++) rowChecks[j].checked = all.checked;
+    updateSel();
+  };
+
+  document.getElementById('refresh').onclick = function(){ reload(false); };
+  document.getElementById('create').onclick = showCreate;
+  document.getElementById('newCancel').onclick = hideCreate;
+  document.getElementById('newSubmit').onclick = submitCreate;
+  document.getElementById('kickSel').onclick = function(){ kick(selectedNames()); };
+  document.getElementById('delSel').onclick = deleteSelected;
+  document.getElementById('export').onclick = exportCsv;
+
+  firstBtn.onclick = function(){ state.page = 1; load(); };
+  prevBtn.onclick = function(){ if (state.page > 1) { state.page = state.page - 1; load(); } };
+  nextBtn.onclick = function(){ state.page = state.page + 1; load(); };
+  lastBtn.onclick = function(){ if (data && data.pages) { state.page = data.pages; load(); } };
+
+  newPass.onkeydown = function(e){ if (e.keyCode === 13) submitCreate(); };
+  newName.onkeydown = function(e){ if (e.keyCode === 13) submitCreate(); };
+
+  if (atoken) load();
+  else setMsg('尚未登录管理台：请先打开 /admin 用管理员密码登录，再回到本页。', 'err');
+})();
+</script>
+</body>
+</html>

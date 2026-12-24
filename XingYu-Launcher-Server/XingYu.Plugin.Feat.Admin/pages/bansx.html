@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>封禁检索 · XYL 管理台</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+
+</head>
+<body>
+<div id="xyl-nav"></div>
+<main>
+<div class="card">
+  <h1>封禁检索</h1>
+  <div class="grid">
+    <div class="stat"><div class="k">总数</div><div class="v" id="s-total">-</div><div class="sub">封禁表全部条目</div></div>
+    <div class="stat"><div class="k">生效中</div><div class="v" id="s-active">-</div><div class="sub">未到期的限时封禁</div></div>
+    <div class="stat"><div class="k">已过期</div><div class="v" id="s-expired">-</div><div class="sub">正常情况下会被自动清理</div></div>
+    <div class="stat"><div class="k">永久</div><div class="v" id="s-permanent">-</div><div class="sub">没有到期时间</div></div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>封禁明细</h2>
+  <div class="toolbar">
+    <input id="f-q" placeholder="搜索用户名或原因…" autocomplete="off">
+    <select id="f-state">
+      <option value="all" selected>全部状态</option>
+      <option value="active">生效中</option>
+      <option value="expired">已过期</option>
+      <option value="permanent">永久</option>
+    </select>
+    <button class="primary" id="btn-refresh">刷新</button>
+    <button id="btn-export">导出 CSV</button>
+  </div>
+  <div id="msg" class="msg"></div>
+  <div class="table-wrap" id="wrap">
+    <table class="zebra">
+      <thead><tr><th>用户名</th><th>原因</th><th>封禁时间</th><th>到期时间</th><th>状态</th><th>账号</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+  <div class="empty hidden" id="empty">没有匹配的封禁记录</div>
+  <div class="small" style="margin-top:10px;color:var(--muted)">本页只读：不会新增、解封或延长任何封禁。搜索与筛选在前端即时生效；导出 CSV 时按当前筛选条件生成。</div>
+</div>
+</main>
+<script src="/panel/asset/wwwroot/panel.js"></script>
+<script>
+(function(){
+  var TKEY='xyl_admin';
+  var token=localStorage.getItem(TKEY);
+  if(!token){location.href='/admin';return;}
+
+  var msg=document.getElementById('msg');
+  var rowsEl=document.getElementById('rows');
+  var wrap=document.getElementById('wrap');
+  var empty=document.getElementById('empty');
+  var elQ=document.getElementById('f-q');
+  var elState=document.getElementById('f-state');
+  var allItems=[];
+
+  function h(){return {'Authorization':'Bearer '+token};}
+  function pad(n){return n<10?('0'+n):(''+n);}
+  function fmtTime(ts){
+    if(!ts)return '-';
+    var d=new Date(ts*1000);
+    return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+' '+
+           pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds());
+  }
+  function fmtRemain(it){
+    if(!it.expiresAt)return '永久';
+    var s=it.remainingSec||0;
+    if(s<=0)return '已过期';
+    var d=Math.floor(s/86400),hh=Math.floor(s%86400/3600),m=Math.floor(s%3600/60),ss=s%60;
+    if(d>0)return d+'d'+pad(hh)+'h'+pad(m)+'m';
+    if(hh>0)return hh+'h'+pad(m)+'m';
+    if(m>0)return m+'m'+pad(ss)+'s';
+    return ss+'s';
+  }
+  function stateText(s){
+    if(s==='permanent')return '永久';
+    if(s==='expired')return '已过期';
+    return '生效中';
+  }
+  function setStat(id,v){
+    var e=document.getElementById(id);
+    if(e)e.textContent=(v===null||v===undefined)?'-':String(v);
+  }
+  function fail401(){
+    token=null;
+    localStorage.removeItem(TKEY);
+    msg.className='msg err';
+    msg.textContent='管理员令牌无效或已过期，正在跳转登录…';
+    location.replace('/admin');
+  }
+  function cell(tr,text,cls){
+    var td=document.createElement('td');
+    if(cls)td.className=cls;
+    td.textContent=(text===null||text===undefined)?'':String(text);
+    tr.appendChild(td);
+    return td;
+  }
+  function badgeCell(tr,text,cls){
+    var td=document.createElement('td');
+    var b=document.createElement('span');
+    b.className='badge '+cls;
+    b.textContent=text;
+    td.appendChild(b);
+    tr.appendChild(td);
+    return td;
+  }
+  function matches(it,q,state){
+    if(state&&state!=='all'&&it.state!==state)return false;
+    if(!q)return true;
+    var ql=q.toLowerCase();
+    var u=(it.username||'').toLowerCase();
+    var r=(it.reason||'').toLowerCase();
+    return u.indexOf(ql)>=0||r.indexOf(ql)>=0;
+  }
+  function render(){
+    var q=elQ.value.trim();
+    var state=elState.value;
+    rowsEl.textContent='';
+    var shown=0;
+    for(var i=0;i<allItems.length;i++){
+      var it=allItems[i];
+      if(!matches(it,q,state))continue;
+      var tr=document.createElement('tr');
+      cell(tr,it.username,'mono');
+      var rs=it.reason||'';
+      var short=rs.length>60?(rs.substring(0,60)+'…'):rs;
+      var rcell=cell(tr,short||'（未填写原因）','small');
+      rcell.title=rs;
+      cell(tr,fmtTime(it.bannedAt),'mono nowrap small');
+      cell(tr,it.expiresAt?fmtTime(it.expiresAt):'永久','mono nowrap small');
+      var sc=it.state==='active'?'ok':(it.state==='permanent'?'info':'warn');
+      badgeCell(tr,stateText(it.state),sc);
+      if(!it.userExists){
+        badgeCell(tr,'账号已不存在','err');
+      }else if(it.userCaseMismatch){
+        badgeCell(tr,'大小写不一致','warn');
+      }else{
+        badgeCell(tr,'存在','ok');
+      }
+      rowsEl.appendChild(tr);
+      shown++;
+    }
+    if(shown>0){
+      wrap.classList.remove('hidden');
+      empty.classList.add('hidden');
+    }else{
+      wrap.classList.add('hidden');
+      empty.classList.remove('hidden');
+    }
+    msg.className='msg';
+    msg.textContent='匹配 '+shown+' 条 / 表内共 '+allItems.length+' 条（永久封禁亦计入生效）。';
+  }
+  function load(){
+    msg.className='msg';
+    msg.textContent='加载中…';
+    fetch('/api/v1/admin/bansx',{headers:h()}).then(function(r){
+      if(r.status===401){fail401();return null;}
+      return r.json();
+    }).then(function(j){
+      if(!j)return;
+      if(!j.ok){msg.className='msg err';msg.textContent='加载失败：'+((j.error&&j.error.message)||'未知错误');return;}
+      var d=j.data||{};
+      setStat('s-total',d.total);
+      setStat('s-active',d.active);
+      setStat('s-expired',d.expired);
+      setStat('s-permanent',d.permanent);
+      allItems=(d.items)||[];
+      render();
+    }).catch(function(err){msg.className='msg err';msg.textContent='网络错误：'+err;});
+  }
+  function doExport(){
+    var p=[];
+    function add(k,v){if(v)p.push(encodeURIComponent(k)+'='+encodeURIComponent(v));}
+    add('q',elQ.value.trim());
+    add('state',elState.value);
+    msg.className='msg';
+    msg.textContent='正在生成 CSV…';
+    var cd='';
+    fetch('/api/v1/admin/bansx/export.csv?'+p.join('&'),{headers:h()}).then(function(r){
+      if(r.status===401){fail401();return null;}
+      if(!r.ok){throw new Error('HTTP '+r.status);}
+      cd=r.headers.get('Content-Disposition')||'';
+      return r.blob();
+    }).then(function(b){
+      if(!b)return;
+      var name='xyl-bans.csv';
+      var m=/filename="([^"]+)"/.exec(cd);
+      if(m&&m[1])name=m[1];
+      var url=URL.createObjectURL(b);
+      var a=document.createElement('a');
+      a.href=url;
+      a.download=name;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function(){
+        if(a.parentNode)a.parentNode.removeChild(a);
+        URL.revokeObjectURL(url);
+      },2000);
+      msg.className='msg';
+      msg.textContent='已导出 '+name;
+    }).catch(function(err){msg.className='msg err';msg.textContent='导出失败：'+err;});
+  }
+
+  elQ.addEventListener('input',render);
+  elState.addEventListener('change',render);
+  document.getElementById('btn-refresh').addEventListener('click',load);
+  document.getElementById('btn-export').addEventListener('click',doExport);
+  load();
+})();
+</script>
+</body>
+</html>

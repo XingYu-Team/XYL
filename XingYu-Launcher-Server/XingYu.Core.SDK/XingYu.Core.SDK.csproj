@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- SDK 封装与默认实现：Store 原子写/坏文件隔离、日志、配置视图、COW 路由表。 -->
+  <PropertyGroup>
+    <RootNamespace>XingYu.Core.Sdk</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\XingYu.SDK\XingYu.SDK.csproj" />
+  </ItemGroup>
+</Project>

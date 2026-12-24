@@ -1,0 +1,12 @@
+{
+  "id": "feat.observe",
+  "name": "观测",
+  "version": "0.2.0",
+  "tier": 3,
+  "depends": [
+    "platform",
+    "panelcore"
+  ],
+  "entry": "XingYu.Plugins.Feat.Observe.ObservePlugin",
+  "sha256": ""
+}

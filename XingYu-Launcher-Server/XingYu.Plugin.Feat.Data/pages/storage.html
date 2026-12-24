@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>存储与磁盘余量</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+<style>
+/* panel.css 里没有 .muted 与 .msg.warn 的规则，本页补上（只作用于本页） */.muted{color:var(--muted)}.msg.warn{color:#9a6700}#dirRows td.p, #fileRows td.p{overflow-wrap:anywhere}#dBar{min-width:1px}#riskBody ul{margin:6px 0 0;padding-left:20px}#riskBody li{margin:2px 0}
+</style>
+</head>
+<body>
+<header><span class="brand">XYL 管理台</span><nav><div id="xyl-nav"></div></nav></header>
+<main>
+<div class="card">
+  <h1>存储与磁盘余量</h1>
+  <p class="muted small">本页<b>只读</b>：只统计文件的大小与数量，<b>不会删除、移动或写入任何一个文件</b>。</p>
+  <div class="toolbar">
+    <button id="btnScan" type="button">重新扫描</button>
+    <span class="grow"></span>
+    <span class="small muted" id="scanAt">-</span>
+  </div>
+  <div id="msg" class="msg"></div>
+</div>
+
+<div class="card">
+  <h2>磁盘</h2>
+  <div class="grid">
+    <div class="stat">
+      <div class="k">总容量</div>
+      <div class="v mono" id="dTotal">-</div>
+      <div class="sub" id="dName">运行目录所在卷</div>
+    </div>
+    <div class="stat">
+      <div class="k">已用</div>
+      <div class="v mono" id="dUsed">-</div>
+      <div class="sub" id="dUsedSub">-</div>
+    </div>
+    <div class="stat">
+      <div class="k">可用</div>
+      <div class="v mono" id="dFree">-</div>
+      <div class="sub" id="dFreeSub">-</div>
+    </div>
+    <div class="stat">
+      <div class="k">状态</div>
+      <div class="v"><span class="badge" id="dLevel">-</span></div>
+      <div class="sub" id="dLevelSub">-</div>
+    </div>
+  </div>
+  <div class="bar mt"><i id="dBar" style="width:0%"></i></div>
+  <p class="small muted mt" id="dHint">-</p>
+</div>
+
+<div class="card">
+  <h2>目录占用</h2>
+  <div class="table-wrap">
+    <table class="zebra">
+      <thead><tr><th>目录</th><th class="right">大小</th><th class="right">文件数</th><th>状态</th></tr></thead>
+      <tbody id="dirRows"></tbody>
+    </table>
+  </div>
+  <p class="small muted mt">单个目录最多统计 5000 个文件 / 2000 个子目录，触顶即停止累加并标记「已截断」——
+    这是为了防止在超大目录上把请求卡死。符号链接与联接点不跟进。</p>
+</div>
+
+<div class="card">
+  <h2>文件占用</h2>
+  <div class="table-wrap">
+    <table class="zebra">
+      <thead><tr><th>文件</th><th class="right">大小</th><th>状态</th></tr></thead>
+      <tbody id="fileRows"></tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card">
+  <h2>风险提示</h2>
+  <div id="riskBody"><span class="muted small">正在读取…</span></div>
+</div>
+</main>
+<script src="/panel/asset/wwwroot/panel.js"></script>
+<script>
+(function(){
+  'use strict';
+
+  var TKEY = 'xyl_admin';
+  var atoken = localStorage.getItem(TKEY);
+
+  var msg = document.getElementById('msg');
+  var scanBtn = document.getElementById('btnScan');
+  var scanAt = document.getElementById('scanAt');
+  var dirRows = document.getElementById('dirRows');
+  var fileRows = document.getElementById('fileRows');
+  var riskBody = document.getElementById('riskBody');
+  var dBar = document.getElementById('dBar');
+
+  var scanning = false;
+
+  function hdr(){ return {'Authorization': 'Bearer ' + atoken}; }
+
+  function setMsg(text, cls){
+    msg.className = 'msg' + (cls ? ' ' + cls : '');
+    msg.textContent = text || '';
+  }
+
+  function setText(id, text){
+    var el = document.getElementById(id);
+    if (el) el.textContent = text;
+  }
+
+  function errText(j){
+    if (!j || !j.error) return '未知错误';
+    return (j.error.code ? '[' + j.error.code + '] ' : '') + (j.error.message || '未知错误');
+  }
+
+  function pad(n){ return n < 10 ? '0' + n : '' + n; }
+
+  function nowText(){
+    var d = new Date();
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' +
+      pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  }
+
+  function one(x){ return String(Math.round(x * 10) / 10); }
+  function two(x){ return String(Math.round(x * 100) / 100); }
+
+  /* 与 Shell.Bytes 同格式：B / KB / MB / GB */
+  function fmtBytes(b){
+    var v = Number(b);
+    if (!isFinite(v) || v < 0) v = 0;
+    if (v < 1024) return v + ' B';
+    if (v < 1048576) return one(v / 1024) + ' KB';
+    if (v < 1073741824) return one(v / 1048576) + ' MB';
+    return two(v / 1073741824) + ' GB';
+  }
+
+  function fail401(){
+    atoken = null;
+    try { localStorage.removeItem(TKEY); } catch (e) { }
+    try { location.replace('/admin'); } catch (e) { }
+  }
+
+  function cell(tr, text, cls){
+    var td = document.createElement('td');
+    if (cls) td.className = cls;
+    td.textContent = (text === null || text === undefined) ? '' : String(text);
+    tr.appendChild(td);
+    return td;
+  }
+
+  function badge(text, cls){
+    var el = document.createElement('span');
+    el.className = 'badge' + (cls ? ' ' + cls : '');
+    el.textContent = text;
+    return el;
+  }
+
+  /* ---------------- 磁盘卡 ---------------- */
+
+  function renderDisk(d){
+    var total = Number(d.totalBytes) || 0;
+    var free = Number(d.freeBytes) || 0;
+    var used = Number(d.usedBytes) || 0;
+    var pct = Number(d.freePercent) || 0;
+    var readable = (d.readable !== false) && total > 0;
+
+    setText('dName', d.name ? ('卷 ' + d.name + '（运行目录所在）') : '运行目录所在卷');
+    setText('dTotal', readable ? fmtBytes(total) : '-');
+    setText('dUsed', readable ? fmtBytes(used) : '-');
+    setText('dFree', readable ? fmtBytes(free) : '-');
+    setText('dUsedSub', readable && total > 0 ? (two(Math.round(used / total * 1000) / 10) + '% 已用') : '-');
+    setText('dFreeSub', readable ? (String(pct) + '% 可用') : '-');
+
+    var lv = document.getElementById('dLevel');
+    var level = String(d.level || 'ok');
+    if (!readable) {
+      if (lv) { lv.className = 'badge err'; lv.textContent = '无法读取'; }
+      setText('dLevelSub', '磁盘未就绪或权限不足');
+      dBar.style.width = '0%';
+      setText('dHint', '读不到容量信息：可能是可移动盘已拔出、卷未就绪或权限不足。');
+      return;
+    }
+
+    if (lv) {
+      if (level === 'err') { lv.className = 'badge err'; lv.textContent = '空间告急'; }
+      else if (level === 'warn') { lv.className = 'badge warn'; lv.textContent = '余量偏低'; }
+      else { lv.className = 'badge ok'; lv.textContent = '充足'; }
+    }
+    setText('dLevelSub', level === 'err' ? '可用 < 1GB' : (level === 'warn' ? '可用 < 5GB' : '可用 ≥ 5GB'));
+
+    /* 进度条表示"已用比例"，比可用比例更直观 */
+    var usedPct = total > 0 ? (used / total * 100) : 0;
+    if (usedPct < 0) usedPct = 0;
+    if (usedPct > 100) usedPct = 100;
+    dBar.style.width = (Math.round(usedPct * 10) / 10) + '%';
+
+    setText('dHint', '进度条表示已用比例。可用空间低于 5GB 时写入就可能开始失败。');
+  }
+
+  /* ---------------- 目录表 ---------------- */
+
+  function dirRow(label, bytes, files, exists, truncated, unreadable){
+    var tr = document.createElement('tr');
+    cell(tr, label, 'mono p');
+    cell(tr, exists ? fmtBytes(bytes) : '-', 'right mono nowrap');
+    cell(tr, exists ? String(files) : '-', 'right mono nowrap');
+
+    var td = document.createElement('td');
+    if (!exists) {
+      td.appendChild(badge('不存在', ''));
+    } else if (truncated) {
+      td.appendChild(badge('已截断', 'warn'));
+    } else if (unreadable > 0) {
+      td.appendChild(badge('部分不可读 ' + unreadable, 'warn'));
+    } else {
+      td.appendChild(badge('已统计', 'ok'));
+    }
+    tr.appendChild(td);
+    return tr;
+  }
+
+  function renderDirs(dirs, baseDir, totalBytes, pending){
+    dirRows.textContent = '';
+
+    var p = pending || {};
+    var baseTrunc = (p.truncated === true);
+    dirRows.appendChild(dirRow(
+      '运行目录总占用',
+      Number(totalBytes) || 0,
+      Number(p.totalFiles) || 0,
+      true,
+      baseTrunc,
+      Number(p.unreadable) || 0
+    ));
+
+    for (var i = 0; i < dirs.length; i++) {
+      var d = dirs[i] || {};
+      dirRows.appendChild(dirRow(
+        String(d.path || ''),
+        Number(d.bytes) || 0,
+        Number(d.files) || 0,
+        d.exists === true,
+        d.truncated === true,
+        Number(d.unreadable) || 0
+      ));
+    }
+
+    var sub = document.createElement('tr');
+    var tdL = document.createElement('td');
+    tdL.className = 'small muted';
+    tdL.setAttribute('colspan', '4');
+    tdL.textContent = '统计基准：' + String(baseDir || '-');
+    sub.appendChild(tdL);
+    dirRows.appendChild(sub);
+  }
+
+  /* ---------------- 文件表 ---------------- */
+
+  function renderFiles(files){
+    fileRows.textContent = '';
+    for (var i = 0; i < files.length; i++) {
+      var f = files[i] || {};
+      var tr = document.createElement('tr');
+      cell(tr, String(f.name || ''), 'mono p');
+      cell(tr, f.exists === true ? fmtBytes(Number(f.bytes) || 0) : '-', 'right mono nowrap');
+      var td = document.createElement('td');
+      if (f.exists === true) td.appendChild(badge('存在', 'ok'));
+      else td.appendChild(badge('不存在', ''));
+      tr.appendChild(td);
+      fileRows.appendChild(tr);
+    }
+  }
+
+  /* ---------------- 风险提示 ---------------- */
+
+  function renderRisk(level, warning, d){
+    riskBody.textContent = '';
+
+    var readable = (d && d.readable !== false) && (Number(d && d.totalBytes) > 0);
+    var lv = String(level || 'ok');
+
+    if (readable && lv === 'ok') {
+      var ok = document.createElement('p');
+      ok.className = 'small muted';
+      ok.textContent = '当前可用空间充足（可用 ' + fmtBytes(Number(d.freeBytes) || 0) +
+        '，共 ' + fmtBytes(Number(d.totalBytes) || 0) + '），暂无落盘风险。';
+      riskBody.appendChild(ok);
+
+      var tip = document.createElement('p');
+      tip.className = 'small muted';
+      tip.textContent = '提醒：备份（backups/）最多 30 份、删号快照（trash/）最多 50 份，' +
+        '长期运行后 ' + 'audit.jsonl 也会持续增长，建议定期看一眼这里的数字。';
+      riskBody.appendChild(tip);
+      return;
+    }
+
+    var head = document.createElement('p');
+    head.className = 'msg ' + (lv === 'err' ? 'err' : 'warn');
+    head.textContent = warning || (readable
+      ? '磁盘余量偏低，请留意。'
+      : '读不到磁盘容量信息，请先确认磁盘状态。');
+    riskBody.appendChild(head);
+
+    var title = document.createElement('p');
+    title.className = 'small';
+    title.textContent = '怎么办：';
+    riskBody.appendChild(title);
+
+    var ul = document.createElement('ul');
+    var items = [
+      '清理旧备份：backups/ 里只留必要的几份（上限 30 份，但不需要留满）。',
+      '清理删号快照：trash/ 里的快照（上限 50 份）确认不再需要就可以删。',
+      '清理版本缓存：cache/ 里的 version_*.json 被删后下次请求会自动重建。',
+      '检查 audit.jsonl：审计日志持续追加，必要时让它轮转到 audit.jsonl.1 之外。',
+      '扩容或搬家：若以上都不够，把整个运行目录迁到更大的盘。'
+    ];
+    for (var i = 0; i < items.length; i++) {
+      var li = document.createElement('li');
+      li.className = 'small';
+      li.textContent = items[i];
+      ul.appendChild(li);
+    }
+    riskBody.appendChild(ul);
+
+    var warn = document.createElement('p');
+    warn.className = 'small muted mt';
+    warn.textContent = '为什么要看这个：磁盘写满时 Accounts.Save() 返回 false，' +
+      '建号 / 改密 / 删号会全部失败，日志里只留一行 ERROR —— 面板其他页面看不出原因。';
+    riskBody.appendChild(warn);
+  }
+
+  /* ---------------- 加载 ---------------- */
+
+  function load(){
+    if (scanning) return;
+    scanning = true;
+    scanBtn.disabled = true;
+    setMsg('正在扫描…');
+
+    fetch('/api/v1/admin/storage', {headers: hdr(), cache: 'no-store'}).then(function(r){
+      if (r.status === 401) { fail401(); return null; }
+      return r.json().then(function(j){ return j; }, function(){ return null; });
+    }, function(){
+      setMsg('网络错误：无法连接服务端', 'err');
+      return null;
+    }).then(function(j){
+      scanning = false;
+      scanBtn.disabled = false;
+      if (!j) { if (!msg.textContent) setMsg('读取失败', 'err'); return; }
+      if (!j.ok) { setMsg('加载失败：' + errText(j), 'err'); return; }
+
+      var d = j.data || {};
+      var disk = d.disk || {};
+      renderDisk(disk);
+      renderDirs(d.dirs || [], d.baseDir, d.totalBytes, d.pending);
+      renderFiles(d.files || []);
+      renderRisk(disk.level, d.warning, disk);
+
+      scanAt.textContent = '扫描于 ' + nowText();
+      if (disk.level === 'err') setMsg('磁盘可用空间告急，请尽快清理。', 'err');
+      else if (disk.level === 'warn') setMsg('磁盘余量偏低，建议清理旧备份与缓存。', 'warn');
+      else setMsg('');
+    });
+  }
+
+  scanBtn.onclick = load;
+
+  if (atoken) {
+    load();
+  } else {
+    setMsg('尚未登录管理台：请先打开 /admin 用管理员密码登录，再回到本页。', 'err');
+    scanAt.textContent = '-';
+  }
+})();
+</script>
+</body>
+</html>

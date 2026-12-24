@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>弱口令体检 · XYL 管理台</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+<style>
+.msg.warn{color:#9a6700}
+</style>
+</head>
+<body>
+<div id="xyl-nav"></div>
+<main>
+<div class="card"><div class="flex"><span class="badge info">管理员专用</span><span class="grow small" style="color:#656d76">候选密码只在服务端内存里逐个复算摘要后比对，不会出现在响应、页面或日志中；本功能不联网、不读取任何外部字典。</span></div></div>
+  <div class="grid">
+    <div class="stat">
+      <div class="k">账号总数</div>
+      <div class="v" id="stTotal">-</div>
+      <div class="sub" id="subTotal">开始扫描后显示</div>
+    </div>
+    <div class="stat">
+      <div class="k">已扫描</div>
+      <div class="v" id="stScanned">0</div>
+      <div class="sub" id="subScanned">尚未开始</div>
+    </div>
+    <div class="stat">
+      <div class="k">命中数</div>
+      <div class="v" id="stHits">0</div>
+      <div class="sub" id="subHits">尚未开始</div>
+    </div>
+    <div class="stat">
+      <div class="k">风险等级</div>
+      <div class="v" id="stRisk">-</div>
+      <div class="sub" id="subRisk">按命中数估算</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>扫描</h2>
+    <div class="toolbar">
+      <button id="start" type="button" class="primary">开始扫描</button>
+      <button id="stop" type="button" disabled>停止</button>
+      <span id="progress" class="small">未开始（每次最多处理 200 个账号，逐页推进，避免占满 CPU）</span>
+      <span class="grow"></span>
+      <span id="riskBadge" class="badge">未扫描</span>
+    </div>
+    <div id="msg" class="msg"></div>
+    <div class="table-wrap">
+      <table class="zebra">
+        <thead><tr>
+          <th>用户名</th>
+          <th>命中类型</th>
+          <th>建议</th>
+          <th class="right">操作</th>
+        </tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <div class="small mt" style="color:#656d76">
+      说明：命中只代表"密码落在常见弱口令候选集里"，不等于账号已被盗；未命中的账号也可能是弱口令
+      （本工具只做低成本近似体检，不做完整字典攻击或暴力枚举）。重置密码后该用户全部令牌立即失效，
+      新密码只由你输入，服务端不回显、不写日志。
+    </div>
+  </div>
+</main>
+<script src="/panel/asset/wwwroot/panel.js"></script>
+<script>
+(function () {
+  'use strict';
+  var LIMIT = 200;
+  var atoken = localStorage.getItem('xyl_admin') || '';
+  var msg = document.getElementById('msg');
+  var rows = document.getElementById('rows');
+  var startBtn = document.getElementById('start');
+  var stopBtn = document.getElementById('stop');
+  var progress = document.getElementById('progress');
+  var stTotal = document.getElementById('stTotal');
+  var stScanned = document.getElementById('stScanned');
+  var stHits = document.getElementById('stHits');
+  var stRisk = document.getElementById('stRisk');
+  var subTotal = document.getElementById('subTotal');
+  var subScanned = document.getElementById('subScanned');
+  var subHits = document.getElementById('subHits');
+  var subRisk = document.getElementById('subRisk');
+  var riskBadge = document.getElementById('riskBadge');
+
+  var scanning = false;
+  var offset = 0;
+  var total = 0;
+  var scanned = 0;
+  var elapsed = 0;
+  var hits = [];          // [{username, kind, detail, reset:false}]
+  var hitSet = {};        // username -> 1，去重用
+
+  function hdr() { return { 'Authorization': 'Bearer ' + atoken }; }
+
+  function setMsg(text, cls) {
+    msg.className = 'msg' + (cls ? ' ' + cls : '');
+    msg.textContent = text || '';
+  }
+
+  function errText(j) {
+    if (!j || !j.error) return '未知错误';
+    return (j.error.code ? '[' + j.error.code + '] ' : '') + (j.error.message || '未知错误');
+  }
+
+  function fail401() {
+    atoken = '';
+    try { localStorage.removeItem('xyl_admin'); } catch (e) { }
+    setMsg('管理员令牌无效或已过期，正在跳转登录…', 'err');
+    location.replace('/admin');
+  }
+
+  // 统一请求：401 就地提示并清掉本地令牌；解析失败返回 null
+  function api(url, payload) {
+    var opt = { headers: hdr() };
+    if (payload) {
+      opt.method = 'POST';
+      opt.headers['Content-Type'] = 'application/json';
+      opt.body = JSON.stringify(payload);
+    }
+    return fetch(url, opt).then(function (r) {
+      if (r.status === 401) { fail401(); return null; }
+      return r.json().then(function (j) { return j; }, function () { return null; });
+    }, function () { return null; });
+  }
+
+  function riskOf(n) {
+    if (n <= 0) return { label: '无', cls: 'ok' };
+    if (n <= 2) return { label: '低', cls: 'info' };
+    if (n <= 9) return { label: '中', cls: 'warn' };
+    return { label: '高', cls: 'err' };
+  }
+
+  function renderStats() {
+    stTotal.textContent = total > 0 ? String(total) : (scanned > 0 ? '0' : '-');
+    subTotal.textContent = total > 0 ? '来自 users.json' : (scanned > 0 ? '账号库为空' : '开始扫描后显示');
+
+    stScanned.textContent = String(scanned);
+    subScanned.textContent = total > 0 ? ('共 ' + total + ' 个，剩余 ' + Math.max(0, total - scanned)) : '尚未开始';
+
+    stHits.textContent = String(hits.length);
+    subHits.textContent = hits.length > 0 ? '建议逐个重置密码' : (scanned > 0 ? '未发现候选命中' : '尚未开始');
+
+    var r = riskOf(hits.length);
+    stRisk.textContent = scanned > 0 ? r.label : '-';
+    subRisk.textContent = hits.length > 0 ? ('命中 ' + hits.length + ' 个账号') : '按命中数估算';
+
+    riskBadge.className = 'badge' + (scanned > 0 ? ' ' + r.cls : '');
+    riskBadge.textContent = scanned > 0 ? ('风险：' + r.label) : '未扫描';
+  }
+
+  function emptyRow(text) {
+    var tr = document.createElement('tr');
+    var td = document.createElement('td');
+    td.colSpan = 4;
+    td.className = 'empty';
+    td.textContent = text;
+    tr.appendChild(td);
+    rows.appendChild(tr);
+  }
+
+  function cell(tr, text, cls) {
+    var td = document.createElement('td');
+    if (cls) td.className = cls;
+    td.textContent = text;
+    tr.appendChild(td);
+    return td;
+  }
+
+  function resetUser(name) {
+    var p1 = prompt('为账号 ' + name + ' 设置新密码（1-64 位）。\n重置后该用户全部令牌立即失效。');
+    if (p1 === null) return;
+    if (!p1.length || p1.length > 64) { setMsg('新密码长度需为 1-64 位，已取消。', 'err'); return; }
+    var p2 = prompt('再次输入新密码以确认：');
+    if (p2 === null) return;
+    if (p2 !== p1) { setMsg('两次输入的新密码不一致，已取消。', 'err'); return; }
+
+    api('/api/v1/admin/pwcheck/reset', { username: name, newPassword: p1, confirm: 'RESET' })
+      .then(function (j) {
+        if (!j) return;
+        if (!j.ok) { setMsg(errText(j), 'err'); return; }
+        setMsg('已重置 ' + j.data.username + ' 的密码，吊销 ' + j.data.revokedTokens
+          + ' 个令牌。请通过安全渠道告知用户新密码。', 'ok');
+        for (var i = 0; i < hits.length; i++) {
+          if (hits[i].username === name) { hits[i].reset = true; }
+        }
+        renderRows();
+        renderStats();
+      });
+  }
+
+  function bindReset(name) {
+    return function () { resetUser(name); };
+  }
+
+  // kind（机器可读）→ 中文展示；说明（detail）只作为悬停提示，本身也不含明文
+  function kindLabel(kind, detail) {
+    var m = {
+      'equal-username': '等于用户名',
+      'username-suffix': '用户名加后缀',
+      'numeric': '纯数字',
+      'common': '常见英文词',
+      'too-short': '长度明显偏短'
+    };
+    return m[kind] || detail || kind || '-';
+  }
+
+  function addRow(hit) {
+    var tr = document.createElement('tr');
+    cell(tr, String(hit.username || '-'), 'mono nowrap');
+    var tdKind = cell(tr, hit.reset ? '已重置，建议复扫' : kindLabel(hit.kind, hit.detail), 'nowrap');
+    if (!hit.reset && hit.detail) tdKind.title = String(hit.detail);
+    cell(tr, hit.reset ? '请通知用户新密码' : '建议重置为强密码', 'small');
+    var act = cell(tr, '', 'right nowrap');
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = '重置密码';
+    b.disabled = !!hit.reset;
+    b.onclick = bindReset(String(hit.username || ''));
+    act.appendChild(b);
+    rows.appendChild(tr);
+  }
+
+  function renderRows() {
+    rows.textContent = '';
+    if (hits.length === 0) {
+      if (scanning) emptyRow('扫描中…');
+      else if (scanned > 0) emptyRow('本次扫描未发现命中候选字典的弱口令（这不代表所有账号都安全）。');
+      else emptyRow('尚未扫描。点击「开始扫描」按 200 个账号一页逐页推进。');
+      return;
+    }
+    for (var i = 0; i < hits.length; i++) addRow(hits[i]);
+  }
+
+  function setBusy(on) {
+    scanning = on;
+    startBtn.disabled = on;
+    stopBtn.disabled = !on;
+  }
+
+  function finish(text) {
+    setBusy(false);
+    setMsg(text, hits.length > 0 ? 'warn' : 'ok');
+  }
+
+  function scanPage() {
+    if (!scanning) return;
+    api('/api/v1/admin/pwcheck?offset=' + offset + '&limit=' + LIMIT).then(function (j) {
+      if (!scanning) return;             // 用户中途点了「停止」
+      if (!j) { setBusy(false); setMsg('请求失败（网络或服务端异常）。', 'err'); return; }
+      if (!j.ok) { setBusy(false); setMsg(errText(j), 'err'); return; }
+
+      var d = j.data || {};
+      total = typeof d.total === 'number' ? d.total : 0;
+      scanned = typeof d.scanned === 'number' ? d.scanned : 0;
+      elapsed += typeof d.elapsedMs === 'number' ? d.elapsedMs : 0;
+
+      var list = d.hits || [];
+      for (var i = 0; i < list.length; i++) {
+        var h = list[i];
+        if (!h || !h.username) continue;
+        if (hitSet[h.username]) continue;
+        hitSet[h.username] = 1;
+        hits.push({ username: h.username, kind: h.kind, detail: h.detail, reset: false });
+      }
+
+      progress.textContent = '已扫描 ' + scanned + ' / ' + total + '（本批 ' + list.length + ' 个命中）';
+      renderRows();
+      renderStats();
+
+      if (d.done || scanned >= total) {
+        finish('扫描完成：共 ' + total + ' 个账号，命中 ' + hits.length + ' 个可疑弱口令，累计耗时 '
+          + elapsed + 'ms。');
+        return;
+      }
+      offset = scanned;
+      scanPage();                        // 继续下一页
+    });
+  }
+
+  startBtn.onclick = function () {
+    if (scanning) return;
+    if (!atoken) { setMsg('请先在 /admin 用管理员密码登录（需要管理员令牌）。', 'err'); return; }
+    hits = [];
+    hitSet = {};
+    offset = 0;
+    total = 0;
+    scanned = 0;
+    elapsed = 0;
+    progress.textContent = '正在读取账号库…';
+    setMsg('', '');
+    setBusy(true);
+    renderRows();
+    renderStats();
+    scanPage();
+  };
+
+  stopBtn.onclick = function () {
+    if (!scanning) return;
+    setBusy(false);
+    setMsg('已停止：已扫描 ' + scanned + ' / ' + total + '，命中 ' + hits.length
+      + ' 个。再次点击「开始扫描」会从头重扫。', 'warn');
+    renderRows();
+  };
+
+  renderRows();
+  renderStats();
+})();
+</script>
+</body>
+</html>

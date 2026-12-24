@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>删号快照</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+<style>
+#selSnapshot{min-width:260px}#inpUser{width:170px}#rows .fn{overflow-wrap:anywhere}#viewerUsers{display:flex;flex-wrap:wrap;gap:6px}#viewerUsers button{font-size:12px}
+</style>
+</head>
+<body>
+<header><span class="brand">XYL 管理台</span><nav><div id="xyl-nav"></div></nav></header>
+<main>
+<div class="card">
+  <h1>删号快照与单用户恢复</h1>
+  <p class="muted small">删除用户是面板里唯一不可恢复的操作。本功能会在删除发生之前，把整份
+    <span class="mono">users.json</span> 复制到服务端程序目录下的 <span class="mono">trash/</span>，
+    文件名形如 <span class="mono">users-20261216-203600.json</span>；最多保留 50 份，超出时删除最旧的。</p>
+  <div class="grid">
+    <div class="stat">
+      <div class="k">快照份数</div>
+      <div class="v" id="s-count">-</div>
+      <div class="sub">trash/ 下的快照（上限 50）</div>
+    </div>
+    <div class="stat">
+      <div class="k">总占用</div>
+      <div class="v" id="s-bytes">-</div>
+      <div class="sub">全部快照文件字节合计</div>
+    </div>
+    <div class="stat">
+      <div class="k">最近快照时间</div>
+      <div class="v" id="s-last">-</div>
+      <div class="sub">服务器本地时区</div>
+    </div>
+    <div class="stat">
+      <div class="k">当前账号数</div>
+      <div class="v" id="s-users">-</div>
+      <div class="sub">内存中的账号库</div>
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>手动快照</h2>
+  <div class="toolbar">
+    <button id="btnSnapshot" type="button" class="primary">立即手动快照</button>
+    <button id="btnRefresh" type="button">刷新</button>
+    <span class="grow"></span>
+    <span class="small muted" id="hookInfo">删号（含批量）前会自动快照，无需手动操作</span>
+  </div>
+  <div id="msg" class="msg"></div>
+  <p class="muted small mt">自动快照挂在前置钩子上：<span class="mono">POST /api/v1/admin/users/delete</span> 与
+    <span class="mono">POST /api/v1/admin/users/batch</span> 都会先留一份。
+    钩子只复制文件、不读请求体、不写响应：快照失败时删除仍会照常进行（并记 WARN「本次删除没有快照」）。</p>
+</div>
+
+<div class="card">
+  <h2>快照列表</h2>
+  <div class="table-wrap" id="wrap">
+    <table class="zebra">
+      <thead><tr><th>文件名</th><th>大小</th><th>时间</th><th>账号数</th><th class="right">操作</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+  <div class="empty hidden" id="empty">暂无快照</div>
+  <div class="small mt muted">「查看用户列表」只读该快照里的用户名（不含密码哈希）；
+    「删除」只删这一份快照文件，不影响当前账号库。</div>
+</div>
+
+<div class="card">
+  <h2>从快照恢复单个用户</h2>
+  <p class="muted small">选择一份快照、填入用户名，提交时需要手打 <span class="mono">RESTORE</span> 二次确认。</p>
+  <div class="kv mt">
+    <div class="k">能恢复什么</div>
+    <div>账号名、密码哈希（含盐）、创建时间 —— 恢复后<b>用原密码即可登录</b>；UUID 由用户名决定，与删除前一致。</div>
+    <div class="k">不能恢复什么</div>
+    <div>该用户的令牌（需重新登录）、皮肤、背包、进度等存档数据 —— 它们不在 users.json 里，删号时已随存档一起消失。</div>
+    <div class="k">同名冲突</div>
+    <div>当前账号库已存在同名用户时<b>拒绝恢复</b>（不覆盖现有账号）。</div>
+  </div>
+  <div class="toolbar mt">
+    <select id="selSnapshot"><option value="">（选择快照）</option></select>
+    <input id="inpUser" type="text" placeholder="用户名" autocomplete="off" spellcheck="false">
+    <button id="btnRestore" type="button" class="danger">恢复该用户</button>
+  </div>
+  <div id="restoreMsg" class="msg"></div>
+</div>
+
+<div class="card hidden" id="viewerCard">
+  <h2>快照内的用户</h2>
+  <div class="toolbar">
+    <span class="small muted" id="viewerTitle">-</span>
+    <span class="grow"></span>
+    <button id="btnCloseViewer" type="button">关闭</button>
+  </div>
+  <div id="viewerUsers" class="mt"></div>
+  <div class="small muted mt">点用户名可填入上方的恢复输入框。</div>
+</div>
+</main>
+<script src="/panel/asset/wwwroot/panel.js"></script>
+<script>
+(function(){
+  'use strict';
+
+  var TKEY = 'xyl_admin';
+  var atoken = localStorage.getItem(TKEY);
+
+  var msg = document.getElementById('msg');
+  var restoreMsg = document.getElementById('restoreMsg');
+  var wrap = document.getElementById('wrap');
+  var rowsEl = document.getElementById('rows');
+  var empty = document.getElementById('empty');
+  var sel = document.getElementById('selSnapshot');
+  var inpUser = document.getElementById('inpUser');
+  var snBtn = document.getElementById('btnSnapshot');
+  var restoreBtn = document.getElementById('btnRestore');
+  var viewerCard = document.getElementById('viewerCard');
+  var viewerUsers = document.getElementById('viewerUsers');
+
+  var snapshots = [];   // 最近一次接口返回：{name, bytes, createdAt, userCount}
+
+  function hdr(){ return {'Authorization': 'Bearer ' + atoken}; }
+
+  function setMsg(el, text, cls){
+    el.className = 'msg' + (cls ? ' ' + cls : '');
+    el.textContent = text || '';
+  }
+
+  function setText(id, text){
+    var el = document.getElementById(id);
+    if (el) el.textContent = text;
+  }
+
+  function errText(j){
+    if (!j || !j.error) return '未知错误';
+    return (j.error.code ? '[' + j.error.code + '] ' : '') + (j.error.message || '未知错误');
+  }
+
+  function pad(n){ return n < 10 ? '0' + n : '' + n; }
+
+  function fmtTime(ts){
+    if (!ts) return '-';
+    var d = new Date(ts * 1000);
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' +
+      pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  }
+
+  function one(x){ return String(Math.round(x * 10) / 10); }
+  function two(x){ return String(Math.round(x * 100) / 100); }
+
+  /* 与 Shell.Bytes 同格式：B / KB / MB / GB */
+  function fmtBytes(b){
+    var v = Number(b);
+    if (!isFinite(v) || v < 0) v = 0;
+    if (v < 1024) return v + ' B';
+    if (v < 1048576) return one(v / 1024) + ' KB';
+    if (v < 1073741824) return one(v / 1048576) + ' MB';
+    return two(v / 1073741824) + ' GB';
+  }
+
+  function fail401(){
+    atoken = null;
+    try { localStorage.removeItem(TKEY); } catch (e) { }
+    try { location.replace('/admin'); } catch (e) { }
+  }
+
+  /* 统一请求：401 清掉本地令牌并跳回 /admin；解析失败返回 null */
+  function api(url, payload){
+    var opt = {headers: hdr(), cache: 'no-store'};
+    if (payload) {
+      opt.method = 'POST';
+      opt.headers['Content-Type'] = 'application/json';
+      opt.body = JSON.stringify(payload);
+    }
+    return fetch(url, opt).then(function(r){
+      if (r.status === 401) { fail401(); return null; }
+      return r.json().then(function(j){ return j; }, function(){ return null; });
+    }, function(){
+      setMsg(msg, '网络错误：无法连接服务端', 'err');
+      return null;
+    });
+  }
+
+  function cell(tr, text, cls){
+    var td = document.createElement('td');
+    if (cls) td.className = cls;
+    td.textContent = (text === null || text === undefined) ? '' : String(text);
+    tr.appendChild(td);
+    return td;
+  }
+
+  function actionBtn(td, label, act, name, danger){
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = danger ? 'danger' : '';
+    btn.textContent = label;
+    btn.setAttribute('data-act', act);
+    btn.setAttribute('data-name', name);
+    td.appendChild(btn);
+    td.appendChild(document.createTextNode(' '));
+  }
+
+  /* 一行快照：查看用户列表 / 删除，全部走事件委托 */
+  function rowOf(s){
+    var tr = document.createElement('tr');
+    cell(tr, s.name, 'mono fn');
+    cell(tr, fmtBytes(s.bytes), 'mono nowrap');
+    cell(tr, fmtTime(s.createdAt), 'nowrap');
+    cell(tr, s.userCount >= 0 ? String(s.userCount) : '-', 'mono nowrap');
+    var td = cell(tr, '', 'right nowrap');
+    actionBtn(td, '查看用户列表', 'users', s.name, false);
+    actionBtn(td, '删除', 'del', s.name, true);
+    return tr;
+  }
+
+  function fillSelect(){
+    var keep = sel.value;
+    while (sel.options.length > 1) sel.removeChild(sel.options[1]);
+    for (var i = 0; i < snapshots.length; i++) {
+      var o = document.createElement('option');
+      o.value = snapshots[i].name;
+      o.textContent = snapshots[i].name + '（' +
+        (snapshots[i].userCount >= 0 ? snapshots[i].userCount + ' 个账号' : '账号数未知') + '）';
+      sel.appendChild(o);
+    }
+    var still = false;
+    for (var j = 0; j < snapshots.length; j++) {
+      if (snapshots[j].name === keep) { still = true; break; }
+    }
+    sel.value = still ? keep : '';
+  }
+
+  function render(){
+    rowsEl.textContent = '';
+    for (var i = 0; i < snapshots.length; i++) rowsEl.appendChild(rowOf(snapshots[i]));
+    if (snapshots.length) {
+      wrap.classList.remove('hidden');
+      empty.classList.add('hidden');
+    } else {
+      wrap.classList.add('hidden');
+      empty.classList.remove('hidden');
+      empty.textContent = '暂无快照：删号前会自动生成，也可用上方「立即手动快照」';
+    }
+    fillSelect();
+  }
+
+  function load(){
+    return api('/api/v1/admin/trash').then(function(j){
+      if (!j) return;
+      if (!j.ok) { setMsg(msg, '加载失败：' + errText(j), 'err'); return; }
+
+      var d = j.data || {};
+      var list = d.items || [];
+      snapshots = [];
+      for (var i = 0; i < list.length; i++) {
+        snapshots.push({
+          name: String(list[i].name || ''),
+          bytes: Number(list[i].bytes) || 0,
+          createdAt: Number(list[i].createdAt) || 0,
+          userCount: (list[i].userCount === null || list[i].userCount === undefined)
+            ? -1 : Number(list[i].userCount)
+        });
+      }
+
+      setText('s-count', String(Number(d.count) || 0));
+      setText('s-bytes', fmtBytes(d.totalBytes));
+      setText('s-last', snapshots.length ? fmtTime(snapshots[0].createdAt) : '尚无快照');
+
+      render();
+      setMsg(msg, '共 ' + snapshots.length + ' 份快照');
+    });
+  }
+
+  /* 当前账号数单独取自用户列表接口（保持本功能接口面最小，不重复实现统计） */
+  function loadUserCount(){
+    api('/api/v1/admin/users/list?size=1&page=1').then(function(j){
+      if (!j || !j.ok) { setText('s-users', '-'); return; }
+      var d = j.data || {};
+      setText('s-users', String(Number(d.total) || 0));
+    });
+  }
+
+  function doSnapshot(){
+    if (!atoken) { setMsg(msg, '尚未登录管理台，无法快照', 'err'); return; }
+    snBtn.disabled = true;
+    setMsg(msg, '正在快照…');
+    api('/api/v1/admin/trash/snapshot', {}).then(function(j){
+      snBtn.disabled = false;
+      if (!j) return;
+      if (!j.ok) { setMsg(msg, '快照失败：' + errText(j), 'err'); return; }
+      var d = j.data || {};
+      var extra = (Number(d.pruned) || 0) > 0 ? ('，已清理 ' + d.pruned + ' 份最旧快照') : '';
+      setMsg(msg, '已创建快照 ' + String(d.name || '') + '（' + fmtBytes(d.bytes) + '）' + extra, 'ok');
+      load();
+    });
+  }
+
+  function viewUsers(name){
+    if (!atoken) { setMsg(msg, '尚未登录管理台，无法读取快照', 'err'); return; }
+    setMsg(msg, '正在读取 ' + name + ' 的用户列表…');
+    api('/api/v1/admin/trash/users', {name: name}).then(function(j){
+      if (!j) return;
+      if (!j.ok) { setMsg(msg, '读取失败：' + errText(j), 'err'); return; }
+
+      var d = j.data || {};
+      var users = d.users || [];
+      setText('viewerTitle', String(d.name || name) + ' 里共有 ' + users.length + ' 个用户（只显示用户名）');
+      viewerUsers.textContent = '';
+      if (!users.length) {
+        var none = document.createElement('span');
+        none.className = 'muted small';
+        none.textContent = '该快照里没有用户';
+        viewerUsers.appendChild(none);
+      }
+      for (var i = 0; i < users.length; i++) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'mono';
+        b.textContent = String(users[i]);
+        b.setAttribute('data-user', String(users[i]));
+        b.setAttribute('data-snap', String(d.name || name));
+        viewerUsers.appendChild(b);
+      }
+      viewerCard.classList.remove('hidden');
+      setMsg(msg, '已读取 ' + String(d.name || name) + ' 的用户列表', 'ok');
+    });
+  }
+
+  function doRestore(){
+    if (!atoken) { setMsg(restoreMsg, '尚未登录管理台，无法恢复', 'err'); return; }
+    var name = sel.value;
+    if (!name) { setMsg(restoreMsg, '请先选择一份快照', 'err'); return; }
+    var username = String(inpUser.value || '').replace(/^\s+|\s+$/g, '');
+    if (!username) { setMsg(restoreMsg, '请先填入要恢复的用户名', 'err'); return; }
+
+    var answer = window.prompt('将从快照 ' + name + ' 恢复用户 ' + username + '。\n' +
+      '能恢复：账号名、密码哈希（含盐）、创建时间（用原密码即可登录）。\n' +
+      '不能恢复：该用户的令牌、皮肤、背包等存档数据。\n' +
+      '当前账号库若已有同名用户则会被拒绝。确认请输入 RESTORE（全大写）：', '');
+    if (answer === null) return;
+    if (answer !== 'RESTORE') { setMsg(restoreMsg, '未执行恢复：输入不是 RESTORE', 'err'); return; }
+
+    restoreBtn.disabled = true;
+    setMsg(restoreMsg, '正在恢复…');
+    api('/api/v1/admin/trash/restore',
+      {name: name, username: username, confirm: 'RESTORE'}).then(function(j){
+      restoreBtn.disabled = false;
+      if (!j) return;
+      if (!j.ok) { setMsg(restoreMsg, '恢复失败：' + errText(j), 'err'); return; }
+      var d = j.data || {};
+      setMsg(restoreMsg, '已从 ' + String(d.name || name) + ' 恢复用户 ' + String(d.username || username) +
+        '。全部用户令牌已失效，请让该用户重新登录；管理员令牌不受影响，当前管理台仍可用。', 'ok');
+      inpUser.value = '';
+      load();
+      loadUserCount();
+    });
+  }
+
+  function delSnapshot(name){
+    if (!atoken) { setMsg(msg, '尚未登录管理台，无法删除', 'err'); return; }
+    if (!window.confirm('确认删除快照 ' + name + ' ？此操作不可撤销（当前账号库不受影响）。')) return;
+    api('/api/v1/admin/trash/delete', {name: name}).then(function(j){
+      if (!j) return;
+      if (!j.ok) { setMsg(msg, '删除失败：' + errText(j), 'err'); return; }
+      setMsg(msg, '已删除快照 ' + name, 'ok');
+      load();
+    });
+  }
+
+  /* ---------------- 事件绑定 ---------------- */
+
+  snBtn.onclick = doSnapshot;
+  document.getElementById('btnRefresh').onclick = function(){ load(); loadUserCount(); };
+  restoreBtn.onclick = doRestore;
+  document.getElementById('btnCloseViewer').onclick = function(){
+    viewerCard.classList.add('hidden');
+    viewerUsers.textContent = '';
+  };
+
+  /* 快照行内按钮走事件委托：重绘后无需重新绑定 */
+  rowsEl.onclick = function(ev){
+    var t = ev.target || ev.srcElement;
+    while (t && t !== rowsEl) {
+      if (t.getAttribute) {
+        var act = t.getAttribute('data-act');
+        if (act) {
+          var name = t.getAttribute('data-name') || '';
+          if (act === 'users') viewUsers(name);
+          else if (act === 'del') delSnapshot(name);
+          return;
+        }
+      }
+      t = t.parentNode;
+    }
+  };
+
+  /* 用户名按钮：填入恢复输入框并顺带选中同一份快照 */
+  viewerUsers.onclick = function(ev){
+    var t = ev.target || ev.srcElement;
+    while (t && t !== viewerUsers) {
+      if (t.getAttribute && t.getAttribute('data-user')) {
+        inpUser.value = t.getAttribute('data-user');
+        var sn = t.getAttribute('data-snap') || '';
+        if (sn) sel.value = sn;
+        setMsg(restoreMsg, '已填入用户名 ' + inpUser.value + '，请点「恢复该用户」', 'ok');
+        return;
+      }
+      t = t.parentNode;
+    }
+  };
+
+  if (atoken) {
+    load();
+    loadUserCount();
+  } else {
+    setMsg(msg, '尚未登录管理台：请先打开 /admin 用管理员密码登录，再回到本页。', 'err');
+    wrap.classList.add('hidden');
+    empty.classList.remove('hidden');
+    empty.textContent = '未登录管理台，无法读取快照清单';
+  }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>部署助手 · XYL 管理台</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+<script src="/panel/asset/wwwroot/panel.js"></script>
+</head>
+<body>
+<header><span class="brand">XYL 管理台</span><div id="xyl-nav"></div></header>
+<main>
+<div class="card">
+  <h1>部署助手（反向代理 / TLS）</h1>
+  <p class="muted small">根据当前生效配置生成 Caddy / nginx 片段与上线前检查清单。页面只读取 bind / 端口 / HTTPS / trustedProxies 等<b>非敏感</b>配置，绝不读取也绝不输出口令、证书口令或令牌。</p>
+  <div class="toolbar">
+    <input id="inDomain" type="text" placeholder="域名，如 mc.example.com" style="width:220px">
+    <input id="inPrefix" type="text" placeholder="子路径前缀，如 /xyl（可空）" style="width:200px">
+    <button id="btnGen" class="primary" type="button">生成</button>
+    <button id="btnReload" type="button">刷新当前配置</button>
+  </div>
+  <div id="msg" class="msg"></div>
+  <div class="kv mt">
+    <div class="k">生效配置</div><div class="mono" id="cfgNow">-</div>
+    <div class="k">上游地址</div><div class="mono" id="upstream">-</div>
+  </div>
+</div>
+<div id="warnCard" class="card hidden">
+  <h2>上线前必须注意</h2>
+  <div id="warnings"></div>
+</div>
+<div class="card">
+  <h2>配置片段</h2>
+  <div id="snippets"><div class="empty">点击「生成」后显示片段</div></div>
+</div>
+<div class="card">
+  <h2>server.json 需要修改的键</h2>
+  <div class="table-wrap">
+    <table class="zebra">
+      <thead><tr><th>键</th><th>建议值</th><th>原因</th></tr></thead>
+      <tbody id="hintList"></tbody>
+    </table>
+  </div>
+</div>
+<div class="card">
+  <h2>上线前检查清单</h2>
+  <ul id="checklist" class="small"></ul>
+</div>
+</main>
+<script>
+(function () {
+  var TK = 'xyl_admin';
+  function token() { try { return localStorage.getItem(TK) || ''; } catch (e) { return ''; } }
+  function $(id) { return document.getElementById(id); }
+  function api(path, method, body) {
+    var opt = { method: method || 'GET', headers: { 'Authorization': 'Bearer ' + token() } };
+    if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+    return fetch(path, opt).then(function (r) {
+      if (r.status === 401) { try { localStorage.removeItem(TK); } catch (e) { } location.replace('/admin'); throw new Error('unauthorized'); }
+      return r.json().then(function (j) { return { status: r.status, json: j }; });
+    });
+  }
+  function setMsg(id, s, ok) { var m = $(id); if (!m) return; m.textContent = s || ''; m.className = 'msg ' + (ok ? 'ok' : 'err'); }
+  function errText(j) { return (j && j.error && j.error.message) ? j.error.message : '请求失败'; }
+  function fmt(t) { if (!t) return '-'; var d = new Date(t * 1000); function p(n) { return n < 10 ? '0' + n : '' + n; } return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()); }
+  function clear(el) { while (el && el.firstChild) el.removeChild(el.firstChild); }
+  function mk(tag, cls, txt) { var e = document.createElement(tag); if (cls) e.className = cls; if (txt !== undefined && txt !== null) e.textContent = String(txt); return e; }
+
+  function gen() {
+    var q = '/api/v1/admin/deploy?domain=' + encodeURIComponent($('inDomain').value || '') + '&prefix=' + encodeURIComponent($('inPrefix').value || '');
+    api(q).then(function (r) {
+      if (r.json && r.json.ok) render(r.json.data); else setMsg('msg', errText(r.json), false);
+    }).catch(function (e) { if (e && e.message !== 'unauthorized') setMsg('msg', '生成失败：' + e, false); });
+  }
+  function render(d) {
+    setMsg('msg', '', true);
+    var c = d.config || {};
+    $('cfgNow').textContent = 'bind=' + c.bind + ' port=' + c.port + ' https=' + (c.httpsEnabled ? ('on(' + c.httpsPort + ')') : 'off')
+      + ' trustedProxies=' + ((c.trustedProxies && c.trustedProxies.length) ? c.trustedProxies.join(',') : '(空)') + ' adminTokenMinutes=' + c.adminTokenMinutes;
+    $('upstream').textContent = d.upstream || '-';
+
+    var wbox = $('warnings'); clear(wbox);
+    var ws = d.warnings || [];
+    $('warnCard').className = ws.length ? 'card' : 'card hidden';
+    for (var i = 0; i < ws.length; i++) {
+      var w = ws[i]; var row = mk('div', 'flex mt');
+      row.appendChild(mk('span', 'badge ' + (w.severity === 'err' ? 'err' : (w.severity === 'warn' ? 'warn' : 'info')), w.severity === 'err' ? '必须修复' : (w.severity === 'warn' ? '注意' : '提示')));
+      row.appendChild(mk('b', '', w.title));
+      wbox.appendChild(row);
+      wbox.appendChild(mk('div', 'small muted', w.detail));
+    }
+
+    var sbox = $('snippets'); clear(sbox);
+    var ss = d.snippets || [];
+    for (var j = 0; j < ss.length; j++) {
+      var s = ss[j];
+      var head = mk('div', 'flex mt');
+      head.appendChild(mk('b', '', s.title));
+      head.appendChild(mk('span', 'badge', s.language));
+      sbox.appendChild(head);
+      sbox.appendChild(mk('pre', 'code', s.content));
+    }
+
+    var hb = $('hintList'); clear(hb);
+    var hs = d.serverJsonHints || [];
+    for (var k = 0; k < hs.length; k++) {
+      var h = hs[k]; var tr = mk('tr');
+      tr.appendChild(mk('td', 'mono', h.key));
+      tr.appendChild(mk('td', 'mono', h.value));
+      tr.appendChild(mk('td', 'small', h.reason));
+      hb.appendChild(tr);
+    }
+
+    var ul = $('checklist'); clear(ul);
+    var cs = d.checklist || [];
+    for (var m = 0; m < cs.length; m++) ul.appendChild(mk('li', '', cs[m]));
+  }
+  $('btnGen').onclick = function () { gen(); };
+  $('btnReload').onclick = function () { gen(); };
+  gen();
+})();
+</script>
+</body>
+</html>

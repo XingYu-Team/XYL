@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>定时任务 · XYL 管理台</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+<script src="/panel/asset/wwwroot/panel.js"></script>
+</head>
+<body>
+<header><span class="brand">XYL 管理台</span><div id="xyl-nav"></div></header>
+<main>
+<div class="card">
+  <h1>定时任务与自动备份</h1>
+  <p class="muted small">内置 3 个本地维护任务：账号库自动备份（backups/auto-users-*.json，保留 30 份）、清理过期版本缓存（cache/version_*.json）、审计文件轮转检查（audit.jsonl 超过 1.5MB 时轮转为 audit.jsonl.1）。调度器每 30 秒轮询一次，配置保存在 tasks.json（原子写）。</p>
+  <div class="toolbar">
+    <button id="btnReload" type="button">刷新</button>
+    <span class="small muted" id="lastAt">-</span>
+  </div>
+  <div id="msg" class="msg"></div>
+  <div class="table-wrap mt">
+    <table class="zebra">
+      <thead><tr><th>任务</th><th>状态</th><th>间隔(分钟)</th><th>保留天数</th><th>上次运行</th><th>下次运行</th><th>成功/失败</th><th>操作</th></tr></thead>
+      <tbody id="taskList"></tbody>
+    </table>
+  </div>
+</div>
+<div class="card">
+  <h2>最近运行记录</h2>
+  <div class="table-wrap">
+    <table class="zebra">
+      <thead><tr><th>时间</th><th>任务</th><th>结果</th><th>消息</th><th>耗时(ms)</th></tr></thead>
+      <tbody id="historyList"></tbody>
+    </table>
+  </div>
+</div>
+</main>
+<script>
+(function () {
+  var TK = 'xyl_admin';
+  function token() { try { return localStorage.getItem(TK) || ''; } catch (e) { return ''; } }
+  function $(id) { return document.getElementById(id); }
+  function api(path, method, body) {
+    var opt = { method: method || 'GET', headers: { 'Authorization': 'Bearer ' + token() } };
+    if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+    return fetch(path, opt).then(function (r) {
+      if (r.status === 401) { try { localStorage.removeItem(TK); } catch (e) { } location.replace('/admin'); throw new Error('unauthorized'); }
+      return r.json().then(function (j) { return { status: r.status, json: j }; });
+    });
+  }
+  function setMsg(id, s, ok) { var m = $(id); if (!m) return; m.textContent = s || ''; m.className = 'msg ' + (ok ? 'ok' : 'err'); }
+  function errText(j) { return (j && j.error && j.error.message) ? j.error.message : '请求失败'; }
+  function fmt(t) { if (!t) return '-'; var d = new Date(t * 1000); function p(n) { return n < 10 ? '0' + n : '' + n; } return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()); }
+  function clear(el) { while (el && el.firstChild) el.removeChild(el.firstChild); }
+  function mk(tag, cls, txt) { var e = document.createElement(tag); if (cls) e.className = cls; if (txt !== undefined && txt !== null) e.textContent = String(txt); return e; }
+
+  var REPO = '/api/v1/admin/tasks';
+  function renderList(d) {
+    var body = $('taskList'); clear(body);
+    var items = d.items || [];
+    for (var i = 0; i < items.length; i++) {
+      var t = items[i];
+      var tr = mk('tr');
+      tr.appendChild(mk('td', '', t.title + '（' + t.id + '）'));
+      var tdState = mk('td');
+      tdState.appendChild(mk('span', 'badge ' + (t.enabled ? 'ok' : ''), t.enabled ? '已启用' : '已停用'));
+      tr.appendChild(tdState);
+      var tdInt = mk('td'); var inpInt = mk('input'); inpInt.type = 'number'; inpInt.min = '5'; inpInt.max = '10080'; inpInt.value = String(t.intervalMinutes); inpInt.style.width = '90px'; tdInt.appendChild(inpInt); tr.appendChild(tdInt);
+      var tdDays = mk('td');
+      var inpDays = null;
+      if (t.id === 'prune-cache') { inpDays = mk('input'); inpDays.type = 'number'; inpDays.min = '1'; inpDays.max = '365'; inpDays.value = String((t.retention && t.retention.days) || 30); inpDays.style.width = '80px'; tdDays.appendChild(inpDays); }
+      else tdDays.appendChild(mk('span', 'muted', '-'));
+      tr.appendChild(tdDays);
+      tr.appendChild(mk('td', 'mono', t.lastRunAt ? fmt(t.lastRunAt) : '从未运行'));
+      tr.appendChild(mk('td', 'mono', t.nextRunAt ? fmt(t.nextRunAt) : '-'));
+      tr.appendChild(mk('td', '', t.successCount + ' / ' + t.failCount));
+      var tdAct = mk('td');
+      var btnSave = mk('button', '', '保存'); btnSave.type = 'button';
+      var btnToggle = mk('button', '', t.enabled ? '停用' : '启用'); btnToggle.type = 'button';
+      var btnRun = mk('button', 'primary', '立即运行'); btnRun.type = 'button';
+      (function (task, iInt, iDays) {
+        btnSave.onclick = function () {
+          var body = { id: task.id, intervalMinutes: parseInt(iInt.value, 10) };
+          if (iDays) body.pruneDays = parseInt(iDays.value, 10);
+          post(REPO + '/config', body, '已保存 ' + task.title);
+        };
+        btnToggle.onclick = function () { post(REPO + '/config', { id: task.id, enabled: !task.enabled }, task.title + (task.enabled ? ' 已停用' : ' 已启用')); };
+        btnRun.onclick = function () {
+          post(REPO + '/run', { id: task.id }, null, function (d) {
+            setMsg('msg', '任务「' + task.title + '」' + (d.ok ? '执行成功' : '执行失败') + '：' + d.message + '（' + d.ms + ' ms）', d.ok);
+            load();
+          });
+        };
+      })(t, inpInt, inpDays);
+      tdAct.appendChild(btnSave); tdAct.appendChild(document.createTextNode(' '));
+      tdAct.appendChild(btnToggle); tdAct.appendChild(document.createTextNode(' '));
+      tdAct.appendChild(btnRun);
+      tr.appendChild(tdAct);
+      body.appendChild(tr);
+    }
+    $('lastAt').textContent = '刷新于 ' + fmt(Math.floor(Date.now() / 1000));
+  }
+  function renderHistory(d) {
+    var body = $('historyList'); clear(body);
+    var items = d.items || [];
+    if (items.length === 0) { var tr0 = mk('tr'); var td0 = mk('td', 'empty', '暂无运行记录'); td0.colSpan = 5; tr0.appendChild(td0); body.appendChild(tr0); return; }
+    for (var i = 0; i < items.length; i++) {
+      var r = items[i]; var tr = mk('tr');
+      tr.appendChild(mk('td', 'mono', fmt(r.at)));
+      tr.appendChild(mk('td', '', r.id));
+      var tdb = mk('td'); tdb.appendChild(mk('span', 'badge ' + (r.ok ? 'ok' : 'err'), r.ok ? '成功' : '失败')); tr.appendChild(tdb);
+      tr.appendChild(mk('td', '', r.message));
+      tr.appendChild(mk('td', 'mono', r.ms));
+      body.appendChild(tr);
+    }
+  }
+  function post(path, body, okText, cb) {
+    api(path, 'POST', body).then(function (r) {
+      if (r.json && r.json.ok) {
+        if (cb) cb(r.json.data); else { setMsg('msg', okText || '操作成功', true); load(); }
+      } else setMsg('msg', errText(r.json), false);
+    }).catch(function (e) { if (e && e.message !== 'unauthorized') setMsg('msg', '操作失败：' + e, false); });
+  }
+  function load() {
+    api(REPO).then(function (r) {
+      if (r.json && r.json.ok) renderList(r.json.data); else setMsg('msg', errText(r.json), false);
+    }).catch(function (e) { if (e && e.message !== 'unauthorized') setMsg('msg', '加载失败：' + e, false); });
+    api(REPO + '/history?limit=50').then(function (r) {
+      if (r.json && r.json.ok) renderHistory(r.json.data);
+    }).catch(function () { });
+  }
+  $('btnReload').onclick = function () { load(); };
+  load();
+})();
+</script>
+</body>
+</html>

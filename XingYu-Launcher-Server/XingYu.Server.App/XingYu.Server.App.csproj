@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 主进程（最小宿主，零业务代码）：产物 xyl_server.exe；装配、内建路由、双监听启动。 -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>xyl_server</AssemblyName>
+    <RootNamespace>XingYu.Server.App</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\XingYu.SDK\XingYu.SDK.csproj" />
+    <ProjectReference Include="..\XingYu.Core.SDK\XingYu.Core.SDK.csproj" />
+    <ProjectReference Include="..\XingYu.Web.Server.Core\XingYu.Web.Server.Core.csproj" />
+    <ProjectReference Include="..\XingYu.Web.Server\XingYu.Web.Server.csproj" />
+    <ProjectReference Include="..\XingYu.Plugin.System\XingYu.Plugin.System.csproj" />
+    <ProjectReference Include="..\XingYu.Command.System\XingYu.Command.System.csproj" />
+    <ProjectReference Include="..\XingYu.Console\XingYu.Console.csproj" />
+    <ProjectReference Include="..\XingYu.Down.mgr\XingYu.Down.mgr.csproj" />
+    <ProjectReference Include="..\XingYu.Task.System\XingYu.Task.System.csproj" />
+  </ItemGroup>
+</Project>

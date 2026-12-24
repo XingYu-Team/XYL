@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{title}}</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+</head>
+<body>
+<div id="xyl-nav">{{> nav}}</div>
+<main>
+  <div id="loginBox" class="card" style="max-width:420px;margin:40px auto">
+    <h1>管理员登录</h1>
+    <form id="af">
+      <label for="ap">管理员密码</label>
+      <input id="ap" type="password" autocomplete="current-password" required>
+      <div class="mt"><button class="primary" type="submit">登录</button></div>
+    </form>
+    <div id="amsg" class="msg"></div>
+  </div>
+
+  <div id="panel" class="hidden">
+    <div class="card">
+      <h1>服务状态</h1>
+      <div id="stats" class="kv"></div>
+      <div class="row mt"><button id="refresh">刷新</button><button id="exit">退出管理</button></div>
+    </div>
+    <div class="card">
+      <h1>用户列表</h1>
+      <table>
+        <thead><tr><th>用户名</th><th>UUID</th><th>创建时间</th><th>状态</th><th>操作</th></tr></thead>
+        <tbody id="users"></tbody>
+      </table>
+      <div id="umsg" class="msg"></div>
+    </div>
+  </div>
+</main>
+<script src="/panel/asset/wwwroot/panel.js"></script>
+<script src="/panel/asset/wwwroot/admin.js"></script>
+</body>
+</html>

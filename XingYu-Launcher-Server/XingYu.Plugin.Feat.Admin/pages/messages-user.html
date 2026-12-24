@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>我的消息 · XYL 管理台</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+
+<style>
+.ms-item{border-top:1px solid #eaeef2}
+.ms-item:first-child{border-top:0}
+.ms-head{display:flex;gap:8px;align-items:center;cursor:pointer;padding:10px 2px}
+.ms-head strong{overflow-wrap:anywhere}
+.ms-body{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;padding:0 2px 12px;color:#24292f}
+</style>
+</head>
+<body>
+<div id="xyl-nav"></div>
+<main>
+<div class="card">
+  <h1>我的消息</h1>
+  <p class="muted small">这里是管理员发给你的定向通知。本页只使用你当前的登录令牌读取，
+  服务端只返回该令牌对应账号的消息，不会显示其他人的信。</p>
+  <div class="grid">
+    <div class="stat">
+      <div class="k">未读</div>
+      <div class="v" id="ms-unread">-</div>
+      <div class="sub">点击条目展开正文即标记已读</div>
+    </div>
+    <div class="stat">
+      <div class="k">全部</div>
+      <div class="v" id="ms-total">-</div>
+      <div class="sub">每个账号最多保留 50 条</div>
+    </div>
+    <div class="stat">
+      <div class="k">当前账号</div>
+      <div class="v" id="ms-me" style="font-size:16px">-</div>
+      <div class="sub">由登录令牌决定，不可修改</div>
+    </div>
+  </div>
+  <div class="toolbar mt">
+    <button id="btnReadAll" type="button">全部标记已读</button>
+    <button id="btnReload" type="button">刷新</button>
+    <span class="grow"></span>
+  </div>
+  <div id="msg" class="msg"></div>
+</div>
+
+<div class="card">
+  <h2>消息列表</h2>
+  <div id="list"></div>
+  <div class="empty hidden" id="empty">还没有收到任何消息</div>
+  <div class="small mt" style="color:var(--muted)">正文为纯文本，保留原有换行；不会渲染任何 HTML 或 Markdown。</div>
+</div>
+</main>
+<script src="/panel/asset/wwwroot/panel.js"></script>
+<script>
+(function(){
+  'use strict';
+
+  var TKEY = 'xyl_token';
+  var token = localStorage.getItem(TKEY);
+  if (!token) { location.href = '/auth/login'; return; }
+
+  var msg = document.getElementById('msg');
+  var list = document.getElementById('list');
+  var empty = document.getElementById('empty');
+  var btnReadAll = document.getElementById('btnReadAll');
+  var btnReload = document.getElementById('btnReload');
+
+  var items = [];    // {id,title,body,createdAt,readAt}
+  var busy = false;
+
+  function hdr(){ return {'Authorization': 'Bearer ' + token}; }
+
+  function gotoLogin(){
+    try { localStorage.removeItem(TKEY); } catch (e) { }
+    location.replace('/auth/login');
+  }
+
+  function setMsg(text, cls){
+    msg.className = 'msg' + (cls ? ' ' + cls : '');
+    msg.textContent = text || '';
+  }
+
+  function setText(id, text){
+    var el = document.getElementById(id);
+    if (el) el.textContent = (text === null || text === undefined) ? '-' : String(text);
+  }
+
+  function errText(j){
+    if (!j || !j.error) return '未知错误';
+    return (j.error.code ? '[' + j.error.code + '] ' : '') + (j.error.message || '未知错误');
+  }
+
+  function pad(n){ return n < 10 ? '0' + n : '' + n; }
+
+  function fmtTime(ts){
+    if (!ts) return '-';
+    var d = new Date(Number(ts) * 1000);
+    if (isNaN(d.getTime())) return '-';
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' +
+      pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  }
+
+  /* 统一请求；401（令牌失效）就清掉本地令牌并回登录页 */
+  function api(url, payload){
+    var opt = {headers: hdr(), cache: 'no-store'};
+    if (payload) {
+      opt.method = 'POST';
+      opt.headers['Content-Type'] = 'application/json';
+      opt.body = JSON.stringify(payload);
+    }
+    return fetch(url, opt).then(function(r){
+      if (r.status === 401) { gotoLogin(); return null; }
+      return r.json().then(function(j){ return j; }, function(){ return null; });
+    }, function(){
+      setMsg('网络错误：无法连接服务端', 'err');
+      return null;
+    });
+  }
+
+  function badge(cls, text){
+    var s = document.createElement('span');
+    s.className = 'badge' + (cls ? ' ' + cls : '');
+    s.textContent = text;
+    return s;
+  }
+
+  function refreshStats(){
+    var unread = 0;
+    for (var i = 0; i < items.length; i++) {
+      if (!(items[i].readAt > 0)) unread++;
+    }
+    setText('ms-unread', unread);
+    setText('ms-total', items.length);
+  }
+
+  function setReadBadge(el, read){
+    el.className = 'badge' + (read ? ' ok' : ' info');
+    el.textContent = read ? '已读' : '未读';
+  }
+
+  /* 单条标记已读（只带 id，服务端自己判断这封信是不是当前令牌的） */
+  function markRead(it, badgeEl){
+    api('/api/v1/messages/read', {id: it.id}).then(function(j){
+      if (!j) return;
+      if (!j.ok) { setMsg('标记已读失败：' + errText(j), 'err'); return; }
+      // 成功即视为已读：marked=0 只可能是"另开一个标签页刚读过"，不需要区分
+      it.readAt = 1;
+      setReadBadge(badgeEl, true);
+      refreshStats();
+    });
+  }
+
+  /* 一条消息：头部（徽章 + 标题 + 时间）可点，正文同页展开 */
+  function rowOf(it){
+    var box = document.createElement('div');
+    box.className = 'ms-item';
+
+    var head = document.createElement('div');
+    head.className = 'ms-head';
+
+    var badgeEl = badge(it.readAt > 0 ? 'ok' : 'info', it.readAt > 0 ? '已读' : '未读');
+    head.appendChild(badgeEl);
+
+    var titleEl = document.createElement('strong');
+    titleEl.textContent = it.title;
+    head.appendChild(titleEl);
+
+    var grow = document.createElement('span');
+    grow.className = 'grow';
+    head.appendChild(grow);
+
+    var timeEl = document.createElement('span');
+    timeEl.className = 'muted small nowrap';
+    timeEl.textContent = fmtTime(it.createdAt);
+    head.appendChild(timeEl);
+
+    var bodyEl = document.createElement('div');
+    bodyEl.className = 'ms-body hidden';
+    bodyEl.textContent = (it.body && it.body.length) ? it.body : '（无正文）';
+
+    head.onclick = function(){
+      if (bodyEl.classList.contains('hidden')) {
+        bodyEl.classList.remove('hidden');
+        if (!(it.readAt > 0)) markRead(it, badgeEl);
+      } else {
+        bodyEl.classList.add('hidden');
+      }
+    };
+
+    box.appendChild(head);
+    box.appendChild(bodyEl);
+    return box;
+  }
+
+  function render(){
+    list.textContent = '';
+    for (var i = 0; i < items.length; i++) list.appendChild(rowOf(items[i]));
+
+    if (items.length) {
+      list.classList.remove('hidden');
+      empty.classList.add('hidden');
+    } else {
+      list.classList.add('hidden');
+      empty.classList.remove('hidden');
+    }
+    refreshStats();
+  }
+
+  function load(){
+    return api('/api/v1/messages').then(function(j){
+      if (!j) return;
+      if (!j.ok) { setMsg('加载失败：' + errText(j), 'err'); return; }
+
+      var d = j.data || {};
+      var arr = d.items ? d.items : [];
+      items = [];
+      for (var i = 0; i < arr.length; i++) {
+        var it = arr[i] || {};
+        items.push({
+          id: String(it.id || ''),
+          title: String(it.title || ''),
+          body: String(it.body || ''),
+          createdAt: Number(it.createdAt) || 0,
+          readAt: Number(it.readAt) || 0
+        });
+      }
+      setText('ms-me', String(d.username || '-'));
+      render();
+    });
+  }
+
+  btnReload.onclick = function(){ setMsg('正在刷新…'); load(); };
+
+  btnReadAll.onclick = function(){
+    if (busy) return;
+    busy = true;
+    btnReadAll.disabled = true;
+    setMsg('正在标记…');
+    api('/api/v1/messages/read', {all: true}).then(function(j){
+      busy = false;
+      btnReadAll.disabled = false;
+      if (!j) return;
+      if (!j.ok) { setMsg('标记失败：' + errText(j), 'err'); return; }
+      var marked = Number(j.data && j.data.marked) || 0;
+      setMsg(marked > 0 ? ('已把 ' + marked + ' 条标记为已读') : '没有未读消息', 'ok');
+      load();
+    });
+  };
+
+  load();
+})();
+</script>
+</body>
+</html>

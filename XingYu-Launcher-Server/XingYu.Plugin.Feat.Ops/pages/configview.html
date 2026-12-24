@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>生效配置 · XYL 管理台</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+<script src="/panel/asset/wwwroot/panel.js"></script>
+</head>
+<body>
+<header><span class="brand">XYL 管理台</span><div id="xyl-nav"></div></header>
+<main>
+<div class="card">
+  <h1>生效配置</h1>
+  <p class="muted small">只读视图：展示本进程<b>当前真正生效</b>的配置项名称、是否设置与值的形态。<b>不展示任何密码、证书口令或令牌</b>；证书只给文件名，账号库只给是否存在与大小。</p>
+  <div class="toolbar">
+    <button id="btnReload" type="button">刷新</button>
+    <span class="small muted" id="lastAt">-</span>
+  </div>
+  <div id="msg" class="msg"></div>
+  <div id="riskBar" class="flex mt"></div>
+</div>
+<div class="grid">
+  <div class="stat"><div class="k">监听地址</div><div class="v mono" id="stBind" style="font-size:16px">-</div><div class="sub" id="stBindSub">bind:port</div></div>
+  <div class="stat"><div class="k">HTTPS</div><div class="v" id="stHttps">-</div><div class="sub" id="stHttpsSub">-</div></div>
+  <div class="stat"><div class="k">运行时长</div><div class="v mono" id="stUptime" style="font-size:16px">-</div><div class="sub" id="stUptimeSub">-</div></div>
+  <div class="stat"><div class="k">活跃管理员令牌</div><div class="v" id="stTokens">-</div><div class="sub">只给条数，不展示令牌</div></div>
+</div>
+<div class="card">
+  <h2>网络</h2>
+  <div class="kv" id="kvNet"></div>
+</div>
+<div class="card">
+  <h2>安全</h2>
+  <div class="kv" id="kvSec"></div>
+</div>
+<div class="card">
+  <h2>存储与文件</h2>
+  <div class="kv" id="kvStore"></div>
+</div>
+<div class="card">
+  <h2>运行时</h2>
+  <div class="kv" id="kvRun"></div>
+  <p class="small muted mt">修改 server.json 后需要重启进程才生效；运行期可改的只有登录限流阈值（安全页）与管理员改密。</p>
+</div>
+</main>
+<script>
+(function () {
+  var TK = 'xyl_admin';
+  function token() { try { return localStorage.getItem(TK) || ''; } catch (e) { return ''; } }
+  function $(id) { return document.getElementById(id); }
+  function api(path, method, body) {
+    var opt = { method: method || 'GET', headers: { 'Authorization': 'Bearer ' + token() } };
+    if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+    return fetch(path, opt).then(function (r) {
+      if (r.status === 401) { try { localStorage.removeItem(TK); } catch (e) { } location.replace('/admin'); throw new Error('unauthorized'); }
+      return r.json().then(function (j) { return { status: r.status, json: j }; });
+    });
+  }
+  function setMsg(id, s, ok) { var m = $(id); if (!m) return; m.textContent = s || ''; m.className = 'msg ' + (ok ? 'ok' : 'err'); }
+  function errText(j) { return (j && j.error && j.error.message) ? j.error.message : '请求失败'; }
+  function fmt(t) { if (!t) return '-'; var d = new Date(t * 1000); function p(n) { return n < 10 ? '0' + n : '' + n; } return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()); }
+  function clear(el) { while (el && el.firstChild) el.removeChild(el.firstChild); }
+  function mk(tag, cls, txt) { var e = document.createElement(tag); if (cls) e.className = cls; if (txt !== undefined && txt !== null) e.textContent = String(txt); return e; }
+
+  function bytes(n) { n = Number(n || 0); if (n < 1024) return n + ' B'; if (n < 1048576) return (n / 1024).toFixed(1) + ' KB'; return (n / 1048576).toFixed(2) + ' MB'; }
+  function dur(sec) { sec = Number(sec || 0); var d = Math.floor(sec / 86400); var h = Math.floor((sec % 86400) / 3600); var m = Math.floor((sec % 3600) / 60); var s = sec % 60; return (d ? d + ' 天 ' : '') + h + ' 小时 ' + m + ' 分 ' + s + ' 秒'; }
+  function kv(id, rows) {
+    var box = $(id); clear(box);
+    for (var i = 0; i < rows.length; i++) {
+      box.appendChild(mk('div', 'k', rows[i][0]));
+      box.appendChild(mk('div', rows[i][2] ? 'mono' : '', rows[i][1] === undefined || rows[i][1] === null ? '-' : rows[i][1]));
+    }
+  }
+  function render(d) {
+    var net = d.network || {}, sec = d.security || {}, st = d.storage || {}, rt = d.runtime || {};
+    $('stBind').textContent = (net.bind || '') + ':' + (net.port || '');
+    $('stBindSub').textContent = '对外 origin：' + (rt.origin || '-');
+    $('stHttps').textContent = net.httpsEnabled ? '已启用' : '未启用';
+    $('stHttpsSub').textContent = '端口 ' + net.httpsPort + '；allowLegacyTls=' + (net.allowLegacyTls ? 'true' : 'false');
+    $('stUptime').textContent = dur(rt.uptimeSec);
+    $('stUptimeSub').textContent = '启动于 ' + fmt(rt.startedAt);
+    $('stTokens').textContent = String(sec.adminActiveTokens || 0);
+
+    kv('kvNet', [
+      ['bind', net.bind, true], ['port', net.port, true],
+      ['httpsEnabled', net.httpsEnabled ? 'true' : 'false', false],
+      ['httpsPort', net.httpsPort, true], ['allowLegacyTls', net.allowLegacyTls ? 'true' : 'false', false]
+    ]);
+    kv('kvSec', [
+      ['adminEnabled', sec.adminEnabled ? 'true' : 'false', false],
+      ['adminPasswordSource', sec.adminPasswordSource || 'none', false],
+      ['adminPasswordIsHashed', sec.adminPasswordIsHashed ? 'true' : 'false', false],
+      ['adminTokenMinutes', sec.adminTokenMinutes, true],
+      ['adminActiveTokens', sec.adminActiveTokens, true],
+      ['trustedProxies', (sec.trustedProxies && sec.trustedProxies.length) ? sec.trustedProxies.join(', ') : '(空：不采信 X-Forwarded-For)', true],
+      ['securityHeaders', sec.securityHeaders ? 'true' : 'false', false],
+      ['certFile', sec.certFile || '(未配置)', true],
+      ['certExists', sec.certExists ? 'true' : 'false', false]
+    ]);
+    kv('kvStore', [
+      ['baseDir', st.baseDir, true],
+      ['usersFileExists', st.usersFileExists ? 'true' : 'false', false],
+      ['usersBytes', bytes(st.usersBytes), true],
+      ['skins', st.skins, true],
+      ['cacheFiles', st.cacheFiles, true],
+      ['cacheBytes', bytes(st.cacheBytes), true],
+      ['backups', st.backups, true]
+    ]);
+    kv('kvRun', [
+      ['startedAt', fmt(rt.startedAt), true],
+      ['uptimeSec', rt.uptimeSec, true],
+      ['origin', rt.origin || '-', true],
+      ['rewriteHost', rt.rewriteHost || '(未配置)', true]
+    ]);
+
+    var bar = $('riskBar'); clear(bar);
+    if (!sec.adminPasswordIsHashed && sec.adminPasswordSource === 'plain') bar.appendChild(mk('span', 'badge warn', '管理员口令为明文配置'));
+    if (!sec.adminEnabled) bar.appendChild(mk('span', 'badge err', '管理台未启用'));
+    if ((sec.trustedProxies || []).length === 0) bar.appendChild(mk('span', 'badge info', 'trustedProxies 为空（直连场景正常）'));
+    if (net.httpsEnabled && !sec.certExists) bar.appendChild(mk('span', 'badge err', 'HTTPS 已启用但证书不存在'));
+    bar.appendChild(mk('span', 'badge', '重启生效：' + ((d.restartRequired || []).join('、') || '-')));
+    $('lastAt').textContent = '刷新于 ' + fmt(Math.floor(Date.now() / 1000));
+  }
+  function load() {
+    api('/api/v1/admin/config').then(function (r) {
+      if (r.json && r.json.ok) render(r.json.data); else setMsg('msg', errText(r.json), false);
+    }).catch(function (e) { if (e && e.message !== 'unauthorized') setMsg('msg', '加载失败：' + e, false); });
+  }
+  $('btnReload').onclick = function () { load(); };
+  load();
+})();
+</script>
+</body>
+</html>

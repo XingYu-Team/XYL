@@ -1,0 +1,17 @@
+<Project>
+
+  <!-- XYL Server 全局构建属性（所有工程继承）。
+       契约：net10.0、ImplicitUsings enable、Nullable disable、LangVersion latest。
+       InvariantGlobalization=true：Win7 无 ICU，必须固定区域性（06 §7 / D7）。 -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <Deterministic>true</Deterministic>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+</Project>

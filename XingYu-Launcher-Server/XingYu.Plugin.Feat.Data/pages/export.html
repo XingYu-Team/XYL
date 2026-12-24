@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>整站数据导出</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+<style>
+#incList .xrow,#excList .xrow{padding:4px 0;border-bottom:1px dashed #eaeef2}#incList .xrow:last-child,#excList .xrow:last-child{border-bottom:none}#incList .mono,#excList .mono{overflow-wrap:anywhere}.warnbox{border-left:4px solid #cf222e;background:#fff5f5;padding:10px 12px;border-radius:6px}
+</style>
+</head>
+<body>
+<header><span class="brand">XYL 管理台</span><nav><div id="xyl-nav"></div></nav></header>
+<main>
+<div class="card">
+  <h1>整站数据导出</h1>
+  <p class="muted small">把换机器时真正需要带走的数据打成一个 zip：账号库、皮肤、站点配置与一份自描述的 manifest。运行期数据（缓存、备份、回收站、日志、报表）一律不打包。</p>
+  <div class="warnbox mt">
+    <p><span class="badge err">安全警告</span> <b>此导出包含 <code>users.json</code>（内有玩家密码哈希，可离线爆破），请妥善保管</b></p>
+    <p class="small">不要上传到公共网盘、代码仓库或聊天群；传输完请立即删除临时副本。zip 里的玩家私信、封禁记录同样按敏感数据处理。</p>
+    <p class="small muted">你的 <code>server.json</code>（管理员密码哈希、证书口令）与证书文件不会被包含在 zip 内：迁机时请手动单独拷贝这些文件，并在新机器上重新设置管理员密码。</p>
+  </div>
+</div>
+
+<div class="card">
+  <h2>概况</h2>
+  <div class="grid">
+    <div class="stat">
+      <div class="k">账号数</div>
+      <div class="v" id="s-users">-</div>
+      <div class="sub">账号库里的玩家数</div>
+    </div>
+    <div class="stat">
+      <div class="k">皮肤数</div>
+      <div class="v" id="s-skins">-</div>
+      <div class="sub">皮肤库记录数</div>
+    </div>
+    <div class="stat">
+      <div class="k">缓存占用</div>
+      <div class="v" id="s-cache">-</div>
+      <div class="sub">cache/ 目录（不打包）</div>
+    </div>
+    <div class="stat">
+      <div class="k">可导出文件数</div>
+      <div class="v" id="s-files">-</div>
+      <div class="sub">白名单文件数（另加 manifest.json）</div>
+    </div>
+  </div>
+  <div class="toolbar mt">
+    <button id="btnDl" type="button" class="primary">下载整站数据（zip）</button>
+    <button id="btnRefresh" type="button">刷新清单</button>
+    <span class="grow"></span>
+    <span class="small muted" id="sizeHint"></span>
+  </div>
+  <div id="msg" class="msg"></div>
+  <p class="muted small">下载走带管理员令牌的 fetch + blob（普通 &lt;a href&gt; 带不了 Bearer 头）。数据量大时打包需要几秒，请勿重复点击。</p>
+</div>
+
+<div class="card">
+  <h2>导出清单预览</h2>
+  <p class="muted small">左栏是会被打进 zip 的文件，右栏是被刻意排除的文件与原因 —— 一目了然，避免把凭据带出去。清单由鉴权接口实时生成，页面源码里不含任何数据。</p>
+  <div class="grid grid-2">
+    <div>
+      <h3>会被打包 <span class="badge ok">白名单</span></h3>
+      <div id="incList" class="small"></div>
+      <div id="incEmpty" class="empty hidden">没有可打包的文件</div>
+    </div>
+    <div>
+      <h3>被排除 <span class="badge err">不含凭据</span></h3>
+      <div id="excList" class="small"></div>
+    </div>
+  </div>
+  <p class="muted small mt">单个文件读取失败会被跳过，并在 zip 内的 <code>manifest.json</code> 的 <code>skipped</code> 里留一条记录，整体导出仍然成功。</p>
+</div>
+
+<div class="card">
+  <h2>不会被打包的内容</h2>
+  <ul class="small">
+    <li><code>server.json</code>、<code>admin.password</code>、<code>*.pfx / *.pem / *.key</code>：含管理员凭据与证书口令</li>
+    <li><code>cache/</code>：版本元数据缓存，体积大且能自动重建</li>
+    <li><code>backups/</code>、<code>trash/</code>：历史备份与回收站，体积大且与迁机无关</li>
+    <li><code>logs</code>、<code>audit.jsonl</code>、<code>report.json</code>：运行期日志与报表</li>
+    <li>程序本体（<code>*.dll / *.exe / *.pdb / web.config</code>）：迁机时直接拷贝程序目录</li>
+  </ul>
+  <p class="muted small">zip 内的 <code>manifest.json</code> 记录了导出时间、服务器版本、文件清单、跳过项与排除原因；它本身不含任何密码、哈希或令牌。</p>
+  <p class="muted small">当前服务器版本 <span class="mono">v{{version}}</span>（同一版本号会写进 manifest.json，便于确认迁机前后一致）。</p>
+</div>
+</main>
+<script src="/panel/asset/wwwroot/panel.js"></script>
+<script>
+(function(){
+  'use strict';
+
+  var TKEY = 'xyl_admin';
+  var atoken = localStorage.getItem(TKEY);
+
+  var msg = document.getElementById('msg');
+  var incList = document.getElementById('incList');
+  var excList = document.getElementById('excList');
+  var incEmpty = document.getElementById('incEmpty');
+  var sizeHint = document.getElementById('sizeHint');
+  var dlBtn = document.getElementById('btnDl');
+  var refreshBtn = document.getElementById('btnRefresh');
+
+  var busy = false; // 打包进行中，防止重复点击
+
+  function hdr(){ return {'Authorization': 'Bearer ' + atoken}; }
+
+  function setMsg(text, cls){
+    msg.className = 'msg' + (cls ? ' ' + cls : '');
+    msg.textContent = text || '';
+  }
+
+  function setText(id, text){
+    var el = document.getElementById(id);
+    if (el) el.textContent = text;
+  }
+
+  function errText(j){
+    if (!j || !j.error) return '未知错误';
+    return (j.error.code ? '[' + j.error.code + '] ' : '') + (j.error.message || '未知错误');
+  }
+
+  function pad(n){ return n < 10 ? '0' + n : '' + n; }
+
+  function one(x){ return String(Math.round(x * 10) / 10); }
+  function two(x){ return String(Math.round(x * 100) / 100); }
+
+  /* 与 Shell.Bytes 同格式：B / KB / MB / GB */
+  function fmtBytes(b){
+    var v = Number(b);
+    if (!isFinite(v) || v < 0) v = 0;
+    if (v < 1024) return v + ' B';
+    if (v < 1048576) return one(v / 1024) + ' KB';
+    if (v < 1073741824) return one(v / 1048576) + ' MB';
+    return two(v / 1073741824) + ' GB';
+  }
+
+  function fmtNum(n){
+    var v = Number(n);
+    return isFinite(v) ? String(v) : '-';
+  }
+
+  function fail401(){
+    atoken = null;
+    try { localStorage.removeItem(TKEY); } catch (e) { }
+    try { location.replace('/admin'); } catch (e) { }
+  }
+
+  /* 统一请求：401 清掉本地令牌并跳回 /admin；解析失败返回 null（调用方按"网络/解析错误"处理） */
+  function api(url){
+    return fetch(url, {headers: hdr(), cache: 'no-store'}).then(function(r){
+      if (r.status === 401) { fail401(); return null; }
+      return r.json().then(function(j){ return j; }, function(){ return null; });
+    }, function(){
+      setMsg('网络错误：无法连接服务端', 'err');
+      return null;
+    });
+  }
+
+  /* 一行清单项：徽标 + 等宽文件名 + 体积/说明 */
+  function row(list, badgeCls, badgeText, name, meta, note){
+    var box = document.createElement('div');
+    box.className = 'xrow';
+
+    var badge = document.createElement('span');
+    badge.className = 'badge ' + badgeCls;
+    badge.textContent = badgeText;
+    box.appendChild(badge);
+
+    var nm = document.createElement('span');
+    nm.className = 'mono';
+    nm.textContent = ' ' + name;
+    box.appendChild(nm);
+
+    if (meta) {
+      var m = document.createElement('span');
+      m.className = 'small muted nowrap';
+      m.textContent = ' ' + meta;
+      box.appendChild(m);
+    }
+
+    if (note) {
+      var p = document.createElement('div');
+      p.className = 'small muted';
+      p.textContent = note;
+      box.appendChild(p);
+    }
+
+    list.appendChild(box);
+  }
+
+  function clearList(el){
+    while (el.firstChild) el.removeChild(el.firstChild);
+  }
+
+  function load(){
+    return api('/api/v1/admin/export').then(function(j){
+      if (!j) return;
+      if (!j.ok) { setMsg('清单加载失败：' + errText(j), 'err'); return; }
+
+      var d = j.data || {};
+      var c = d.counts || {};
+      var cache = d.cache || {};
+
+      setText('s-users', fmtNum(c.users));
+      setText('s-skins', fmtNum(c.skins));
+      setText('s-files', fmtNum(c.files));
+      setText('s-cache', fmtBytes(cache.bytes));
+
+      clearList(incList);
+      clearList(excList);
+
+      var inc = d.included || [];
+      var total = 0;
+      for (var i = 0; i < inc.length; i++) {
+        var it = inc[i] || {};
+        total += Number(it.bytes) || 0;
+        row(incList, 'ok', '打包', String(it.path || ''), fmtBytes(it.bytes), it.note || '');
+      }
+      if (!inc.length) {
+        incEmpty.classList.remove('hidden');
+      } else {
+        incEmpty.classList.add('hidden');
+      }
+
+      var exc = d.excluded || [];
+      for (var k = 0; k < exc.length; k++) {
+        var ex = exc[k] || {};
+        row(excList, 'err', '排除', String(ex.name || ''), '', ex.reason || '');
+      }
+
+      sizeHint.textContent = '预计未压缩合计 ' + fmtBytes(total) + '（上限 ' + fmtBytes(d.limitBytes) + '）';
+
+      if (inc.length) {
+        setMsg('清单已就绪，可以下载。', 'ok');
+      } else if (atoken) {
+        setMsg('当前没有可打包的文件：账号库与皮肤库可能都还是空的。', 'warn');
+      }
+    });
+  }
+
+  function stamp(){
+    var d = new Date();
+    return '' + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) +
+      '-' + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds());
+  }
+
+  /* 下载：fetch + blob + createObjectURL（<a href> 带不了 Bearer，所以不用直链） */
+  function download(){
+    if (busy) return;
+    if (!atoken) { setMsg('尚未登录管理台：请先打开 /admin 用管理员密码登录，再回到本页。', 'err'); return; }
+
+    busy = true;
+    dlBtn.disabled = true;
+    setMsg('正在打包…（数据量大时可能需要几秒，请勿关闭页面）');
+
+    fetch('/api/v1/admin/export/zip', {headers: hdr(), cache: 'no-store'}).then(function(r){
+      var ct = (r.headers.get('Content-Type') || '').toLowerCase();
+
+      if (r.status === 401) {
+        busy = false; dlBtn.disabled = false;
+        fail401();
+        return;
+      }
+      if (!r.ok) {
+        busy = false; dlBtn.disabled = false;
+        if (ct.indexOf('json') >= 0) {
+          return r.json().then(function(j){
+            setMsg('导出失败：' + errText(j), 'err');
+          }, function(){
+            setMsg('导出失败：HTTP ' + r.status, 'err');
+          });
+        }
+        setMsg('导出失败：HTTP ' + r.status, 'err');
+        return;
+      }
+
+      var cd = r.headers.get('Content-Disposition') || '';
+      var hit = /filename="([^"]+)"/i.exec(cd);
+      var name = hit ? hit[1] : ('xyl-export-' + stamp() + '.zip');
+
+      return r.blob().then(function(blob){
+        busy = false;
+        dlBtn.disabled = false;
+        if (!blob || !blob.size) { setMsg('导出失败：返回内容为空', 'err'); return; }
+
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = name;
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+
+        setMsg('已开始下载：' + name + '（' + fmtBytes(blob.size) + '）。请妥善保管，含玩家密码哈希。', 'ok');
+      }, function(){
+        busy = false; dlBtn.disabled = false;
+        setMsg('导出失败：无法读取下载内容', 'err');
+      });
+    }, function(){
+      busy = false; dlBtn.disabled = false;
+      setMsg('网络错误：无法连接服务端', 'err');
+    });
+  }
+
+  /* ---------------- 事件绑定（无定时器：只在用户动作后拉数据） ---------------- */
+
+  dlBtn.onclick = download;
+  refreshBtn.onclick = function(){ load(); };
+
+  if (atoken) {
+    load();
+  } else {
+    setMsg('尚未登录管理台：请先打开 /admin 用管理员密码登录，再回到本页。', 'err');
+    incEmpty.classList.remove('hidden');
+    incEmpty.textContent = '未登录管理台，无法读取导出清单';
+    excList.textContent = '';
+  }
+})();
+</script>
+</body>
+</html>

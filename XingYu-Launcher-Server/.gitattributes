@@ -1,0 +1,7 @@
+# 行尾约定（XYL Server 源码树）
+# build-server.cmd 等 Windows 批处理必须 CRLF：LF-only 的 .cmd 会让 cmd.exe 找不到 :label
+# （T01 实测：call :buildplugin 报 "cannot find the batch label"）。
+* text=auto
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf

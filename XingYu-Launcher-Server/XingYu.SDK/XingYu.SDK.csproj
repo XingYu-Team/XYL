@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 插件契约（纯接口）：IWebPlugin / IPluginContext / ReqCtx / IStore 等，全进程只加载一份。 -->
+  <PropertyGroup>
+    <RootNamespace>XingYu.Sdk</RootNamespace>
+  </PropertyGroup>
+
+</Project>

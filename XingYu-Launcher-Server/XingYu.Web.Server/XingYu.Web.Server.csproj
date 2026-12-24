@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Web 层实现：原始 TCP 双监听 + SslStream + HTTP/1.1 解析 + 管线执行（不使用 ASP.NET Core）。 -->
+  <PropertyGroup>
+    <RootNamespace>XingYu.Web.Server</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\XingYu.Web.Server.Core\XingYu.Web.Server.Core.csproj" />
+    <ProjectReference Include="..\XingYu.SDK\XingYu.SDK.csproj" />
+  </ItemGroup>
+</Project>

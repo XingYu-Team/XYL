@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>访问控制 · XYL 管理台</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+<style>
+.mrow{display:flex;align-items:flex-start;gap:8px;margin:9px 0;cursor:pointer}
+.mrow input[type=radio]{width:auto;min-width:0;flex:0 0 auto;margin:3px 0 0 0}
+.mrow .mtitle{font-weight:600}
+.mrow .mdesc{font-size:12px;color:var(--muted)}
+.ta{width:100%;min-height:200px;font-family:Consolas,"Courier New",monospace;font-size:13px;line-height:1.5}
+.sem th{text-align:left;white-space:nowrap}
+</style>
+</head>
+<body>
+<div id="xyl-nav"></div>
+<main>
+<div class="card">
+  <h1>访问控制（注册开关与白/黑名单）</h1>
+  <div class="small muted">open 模式下任何人都可以注册：不存在的用户名会在登录时自动建号。切到 closed 后已存在的账号不受影响，只有新用户名被拒绝。这四种模式只决定"登录请求是否放行"，不会删除或修改任何已有账号，也不会吊销任何令牌。配置保存在服务端程序目录下的 access.json。</div>
+</div>
+
+<div class="grid">
+  <div class="stat"><div class="k">当前模式</div><div class="v" id="stMode">-</div><div class="sub mono" id="stModeCode">-</div></div>
+  <div class="stat"><div class="k">名单人数</div><div class="v" id="stList">-</div><div class="sub">白名单/黑名单共用一份</div></div>
+  <div class="stat"><div class="k">总账号数</div><div class="v" id="stUsers">-</div><div class="sub">users.json 内的账号</div></div>
+  <div class="stat"><div class="k">今天新增</div><div class="v" id="stToday">-</div><div class="sub">按服务器本地时区</div></div>
+</div>
+
+<div class="card">
+  <h2>模式</h2>
+  <div id="modeChoices"><label class="mrow"><input type="radio" name="mode" value="open" checked><span><span class="mtitle">open · 开放注册</span><br><span class="mdesc">新老用户都能登录；不存在的用户名会在登录时自动建号（这是原有默认行为，任何人都能刷账号）。</span></span></label>
+<label class="mrow"><input type="radio" name="mode" value="closed"><span><span class="mtitle">closed · 关闭注册</span><br><span class="mdesc">只有已存在的账号能登录；新用户名一律拒绝。已存在的账号完全不受影响，照常登录。</span></span></label>
+<label class="mrow"><input type="radio" name="mode" value="whitelist"><span><span class="mtitle">whitelist · 白名单</span><br><span class="mdesc">只有已经存在、并且名字在名单里的账号能登录；名单之外的账号即使已经存在也拒绝。名单里的新名字不会自动建号。</span></span></label>
+<label class="mrow"><input type="radio" name="mode" value="blacklist"><span><span class="mtitle">blacklist · 黑名单</span><br><span class="mdesc">名单里的账号禁止登录；其他账号按 open 规则处理，即新用户名仍会在登录时自动建号。</span></span></label></div>
+  <div class="row mt">
+    <button class="primary" id="btnMode" type="button">保存模式</button>
+    <button id="btnReload" type="button">重新读取</button>
+  </div>
+  <div id="modeMsg" class="msg"></div>
+</div>
+
+<div class="card">
+  <h2>名单（白名单 / 黑名单共用）</h2>
+  <div class="small muted">一行一个用户名。保存时自动去掉空行与首尾空格、忽略大小写去重，最多 200 个。注意：白名单要求账号已经存在，所以把新名字写进白名单并不会让它自动建号。</div>
+  <textarea id="listText" class="mono ta" spellcheck="false" wrap="off"></textarea>
+  <div class="row mt">
+    <button class="primary" id="btnList" type="button">保存名单</button>
+    <span class="small muted" id="listCountHint">当前 __LISTCOUNT__ 个</span>
+  </div>
+  <div id="listMsg" class="msg"></div>
+</div>
+
+<div class="card">
+  <h2>四种模式的确切语义</h2>
+  <div class="table-wrap">
+    <table class="zebra sem">
+      <thead><tr><th>mode</th><th>谁能登录</th><th>不存在的用户名</th></tr></thead>
+      <tbody>
+        <tr><td class="mono">open</td><td>所有人（默认）</td><td>自动建号，然后放行</td></tr>
+        <tr><td class="mono">closed</td><td>只有已存在的账号</td><td>拒绝（不再建号）</td></tr>
+        <tr><td class="mono">whitelist</td><td>只有已存在、且名字在名单里的账号</td><td>拒绝（名单里的新名字也不会建号）</td></tr>
+        <tr><td class="mono">blacklist</td><td>名单之外的账号（名单里的禁止登录）</td><td>自动建号，然后放行</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="small mt muted">被拒绝时：/api/v1/auth/login 返回 403 + REGISTRATION_CLOSED 或 ACCOUNT_BLOCKED；/api/yggdrasil/authserver/authenticate 返回 403 + 原生 ForbiddenOperationException 错误体。</div>
+</div>
+</main>
+<script src="/panel/asset/wwwroot/panel.js"></script>
+<script>
+(function(){
+  'use strict';
+  var TKEY='xyl_admin';
+  var token=localStorage.getItem(TKEY);
+  if(!token){location.href='/admin';return;}
+
+  var listText=document.getElementById('listText');
+  var modeMsg=document.getElementById('modeMsg');
+  var listMsg=document.getElementById('listMsg');
+  var listCountHint=document.getElementById('listCountHint');
+  var btnMode=document.getElementById('btnMode');
+  var btnList=document.getElementById('btnList');
+  var btnReload=document.getElementById('btnReload');
+
+  function hdr(){return {'Authorization':'Bearer '+token};}
+  function hdrJson(){
+    var h=hdr();
+    h['Content-Type']='application/json';
+    return h;
+  }
+  function setMsg(el,text,cls){
+    if(!el)return;
+    el.className='msg'+(cls?' '+cls:'');
+    el.textContent=text||'';
+  }
+  function setText(id,v){
+    var e=document.getElementById(id);
+    if(e)e.textContent=(v===null||v===undefined)?'-':String(v);
+  }
+  function errText(j){return (j&&j.error&&j.error.message)||'未知错误';}
+  function modeZh(m){
+    if(m==='closed')return '关闭注册';
+    if(m==='whitelist')return '白名单';
+    if(m==='blacklist')return '黑名单';
+    return '开放注册';
+  }
+  function fail401(){
+    token=null;
+    try{localStorage.removeItem(TKEY);}catch(e){}
+    setMsg(modeMsg,'管理员令牌无效或已过期，正在跳转登录…','err');
+    location.replace('/admin');
+  }
+  function radios(){
+    return document.getElementsByName('mode');
+  }
+  function currentMode(){
+    var els=radios();
+    for(var i=0;i<els.length;i++){if(els[i].checked)return els[i].value;}
+    return '';
+  }
+
+  function render(d){
+    d=d||{};
+    setText('stMode',modeZh(d.mode));
+    setText('stModeCode',d.mode||'-');
+    var n=(d.list&&d.list.length)?d.list.length:0;
+    setText('stList',n);
+    setText('stUsers',d.userCount);
+    setText('stToday',d.createdToday);
+    setText('listCountHint','当前 '+n+' 个');
+
+    var els=radios();
+    for(var i=0;i<els.length;i++){
+      els[i].checked=(els[i].value===d.mode);
+    }
+    // 不要打断正在编辑名单的人
+    if(document.activeElement!==listText && d.list){
+      listText.value=d.list.join('\n');
+    }
+  }
+
+  function load(quiet){
+    if(!quiet)setMsg(modeMsg,'加载中…','');
+    fetch('/api/v1/admin/access',{headers:hdr()}).then(function(r){
+      if(r.status===401){fail401();return null;}
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      return r.json();
+    }).then(function(j){
+      if(!j)return;
+      if(!j.ok){setMsg(modeMsg,'加载失败：'+errText(j),'err');return;}
+      render(j.data||{});
+      if(!quiet)setMsg(modeMsg,'','');
+    }).catch(function(err){
+      setMsg(modeMsg,'网络错误：'+err,'err');
+    });
+  }
+
+  function post(payload,msgEl,okText){
+    setMsg(msgEl,'保存中…','');
+    fetch('/api/v1/admin/access',{
+      method:'POST',
+      headers:hdrJson(),
+      body:JSON.stringify(payload)
+    }).then(function(r){
+      if(r.status===401){fail401();return null;}
+      return r.json();
+    }).then(function(j){
+      if(!j)return;
+      if(!j.ok){setMsg(msgEl,'保存失败：'+errText(j),'err');return;}
+      render(j.data||{});
+      setMsg(msgEl,okText,'ok');
+    }).catch(function(err){
+      setMsg(msgEl,'网络错误：'+err,'err');
+    });
+  }
+
+  function saveMode(){
+    var m=currentMode();
+    if(!m){setMsg(modeMsg,'请先选择一个模式','err');return;}
+    post({mode:m},modeMsg,'模式已保存为 '+modeZh(m)+'（立刻生效）');
+  }
+
+  // 名单前端先校验一遍，给出"第几行"这种能直接改的提示；服务端还会再校验一次
+  function saveList(){
+    var lines=listText.value.split(/\r?\n/);
+    var out=[],seen={},bad=[];
+    for(var i=0;i<lines.length;i++){
+      var t=lines[i].replace(/^\s+|\s+$/g,'');
+      if(!t)continue;
+      if(!/^[A-Za-z0-9_]{3,16}$/.test(t)){bad.push(String(i+1));continue;}
+      var k=t.toLowerCase();
+      if(seen[k])continue;
+      seen[k]=1;
+      out.push(t);
+    }
+    if(bad.length){
+      setMsg(listMsg,'第 '+bad.join('、')+' 行不是合法用户名（需 3-16 位，仅允许字母、数字和下划线）','err');
+      return;
+    }
+    if(out.length>200){setMsg(listMsg,'名单最多 200 个用户名，当前 '+out.length+' 个','err');return;}
+    post({list:out},listMsg,'名单已保存（共 '+out.length+' 个）');
+  }
+
+  btnMode.addEventListener('click',saveMode);
+  btnList.addEventListener('click',saveList);
+  btnReload.addEventListener('click',function(){load(false);});
+
+  load(false);
+})();
+</script>
+</body>
+</html>

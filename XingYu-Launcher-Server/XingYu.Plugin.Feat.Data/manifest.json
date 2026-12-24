@@ -1,0 +1,9 @@
+{
+  "id": "feat.data",
+  "name": "数据与备份",
+  "version": "0.2.0",
+  "tier": 3,
+  "depends": ["platform", "panelcore"],
+  "entry": "XingYu.Plugins.Feat.Data.DataPlugin",
+  "sha256": ""
+}

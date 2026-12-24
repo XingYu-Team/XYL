@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>数据体检</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+<style>
+#checks .check{border-top:1px solid #eaeef2;padding:12px 0}#checks .check:first-child{border-top:0;padding-top:0}#checks .items{margin:6px 0 0 20px;padding:0;list-style:disc}#checks .items li{margin:2px 0;overflow-wrap:anywhere}#checks .ctitle{margin-left:8px}
+</style>
+</head>
+<body>
+<header><span class="brand">XYL 管理台</span><nav><div id="xyl-nav"></div></nav></header>
+<main>
+<div class="card">
+  <h1>数据体检</h1>
+  <p class="muted small">只检查、不改数据：核对账号库与令牌、皮肤、封禁、私信、快照/备份之间是否自洽。每一项给出「正常 / 警告 / 异常」与涉及的条目。</p>
+  <div class="grid">
+    <div class="stat"><div class="k">账号数</div><div class="v" id="s-accounts">-</div><div class="sub">账号库已加载的用户</div></div>
+    <div class="stat"><div class="k">皮肤数</div><div class="v" id="s-skins">-</div><div class="sub">skins.json 里的条目</div></div>
+    <div class="stat"><div class="k">活跃令牌</div><div class="v" id="s-tokens">-</div><div class="sub">内存令牌表（重启清空）</div></div>
+    <div class="stat"><div class="k">问题总数</div><div class="v" id="s-issues">-</div><div class="sub">异常 + 警告</div></div>
+  </div>
+  <div class="toolbar mt">
+    <button id="btnRecheck" type="button">重新体检</button>
+    <button id="btnFixSkins" type="button" class="danger">一键修复孤儿皮肤</button>
+    <span class="grow"></span>
+    <span class="small muted" id="stamp">未体检</span>
+  </div>
+  <div id="msg" class="msg"></div>
+</div>
+
+<div class="card">
+  <h2>检查项</h2>
+  <div id="checks"></div>
+  <div class="empty hidden" id="empty">还没有体检结果</div>
+  <p class="muted small mt">每项最多列出 10 条涉及条目，更多的只报总数。私信一项没有调用私信功能的内存态，而是只读解析 messages.json。</p>
+</div>
+
+<div class="card">
+  <h2>能修什么 / 不能修什么</h2>
+  <p class="small"><span class="badge ok">可以修</span> 孤儿皮肤：删除用户名已不在账号库的 skin 条目与 PNG（可逆：玩家重新上传即可恢复）。</p>
+  <p class="small"><span class="badge warn">只报告</span> 孤儿令牌、封禁指向不存在账号、私信指向不存在账号、快照/备份损坏、账号库结构与缓存空文件。</p>
+  <p class="muted small">封禁项刻意不提供修复接口：bans.json 由封禁功能的内存态独占，外部改写文件会在它下一次落盘时被整体覆盖，造成内存与磁盘不一致。请用封禁页操作，或停服后编辑文件再启动。</p>
+  <p class="muted small">与「<a href="/admin/schedule">定时任务</a>」页的分工：那边的 prune-skins 是<b>定时自动直接删</b>孤儿皮肤，不需要人看着；本页<b>只报告</b>，任何修复都必须由管理员显式点击并二次确认，且每次都只做这一次。</p>
+  <div class="kv mt">
+    <span class="k">账号库</span><span class="mono">{{usersPath}}</span>
+    <span class="k">运行目录</span><span class="mono">{{baseDir}}</span>
+    <span class="k">私信文件</span><span class="mono">{{messagesPath}}</span>
+    <span class="k">快照 / 备份</span><span class="mono">{{trashPath}} 与 {{backupsPath}}</span>
+  </div>
+</div>
+</main>
+<script src="/panel/asset/wwwroot/panel.js"></script>
+<script>
+(function(){
+  'use strict';
+
+  var TKEY = 'xyl_admin';
+  var atoken = localStorage.getItem(TKEY);
+
+  var msgEl = document.getElementById('msg');
+  var checksEl = document.getElementById('checks');
+  var emptyEl = document.getElementById('empty');
+  var recheckBtn = document.getElementById('btnRecheck');
+  var fixBtn = document.getElementById('btnFixSkins');
+  var stampEl = document.getElementById('stamp');
+
+  var SEV = { ok: ['ok', '正常'], warn: ['warn', '警告'], err: ['err', '异常'] };
+
+  function hdr(){ return { 'Authorization': 'Bearer ' + atoken }; }
+
+  function setMsg(text, cls){
+    msgEl.className = 'msg' + (cls ? ' ' + cls : '');
+    msgEl.textContent = text || '';
+  }
+
+  function setText(id, text){
+    var el = document.getElementById(id);
+    if (el) el.textContent = text;
+  }
+
+  function errText(j){
+    if (!j || !j.error) return '未知错误';
+    return (j.error.code ? '[' + j.error.code + '] ' : '') + (j.error.message || '未知错误');
+  }
+
+  function fail401(){
+    atoken = null;
+    try { localStorage.removeItem(TKEY); } catch (e) { }
+    try { location.replace('/admin'); } catch (e) { }
+  }
+
+  function pad(n){ return n < 10 ? '0' + n : '' + n; }
+
+  /* 与 Shell.Time 同格式：yyyy-MM-dd HH:mm:ss（浏览器本地时区） */
+  function fmtTime(ts){
+    if (!ts) return '-';
+    var d = new Date(ts * 1000);
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' +
+      pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  }
+
+  function ce(tag, cls){
+    var el = document.createElement(tag);
+    if (cls) el.className = cls;
+    return el;
+  }
+
+  /* 一个检查项：徽标 + 标题 + 涉及条数 + 说明 + 条目列表（最多 10 条 + "还有 N 条"） */
+  function renderCheck(c){
+    var box = ce('div', 'check');
+
+    var head = ce('div', 'flex');
+    var sev = SEV[c.severity] || ['info', String(c.severity || '')];
+    var badge = ce('span', 'badge ' + sev[0]);
+    badge.textContent = sev[1];
+    head.appendChild(badge);
+
+    var title = ce('strong', 'ctitle');
+    title.textContent = String(c.title || c.id || '');
+    head.appendChild(title);
+
+    head.appendChild(ce('span', 'grow'));
+
+    var n = Number(c.count) || 0;
+    var cnt = ce('span', 'small muted');
+    /* 有些问题按条数统计不出来（如解析失败），此时按严重度提示，不写成"无问题" */
+    cnt.textContent = c.severity === 'ok' ? '无问题'
+      : (n > 0 ? ('涉及 ' + n + ' 条') : '详见说明');
+    head.appendChild(cnt);
+    box.appendChild(head);
+
+    var det = ce('p', 'small muted');
+    det.textContent = String(c.detail || '');
+    box.appendChild(det);
+
+    var items = c.items || [];
+    if (items.length) {
+      var ul = ce('ul', 'items');
+      for (var i = 0; i < items.length; i++) {
+        var li = ce('li', 'mono small');
+        li.textContent = String(items[i]);
+        ul.appendChild(li);
+      }
+      box.appendChild(ul);
+    }
+    return box;
+  }
+
+  function apply(d){
+    var st = d.stats || {};
+    var errs = Number(d.errors) || 0;
+    var warns = Number(d.warnings) || 0;
+    var total = Number(d.total) || 0;
+
+    setText('s-accounts', String(Number(st.accounts) || 0));
+    setText('s-skins', String(Number(st.skins) || 0));
+    setText('s-tokens', String(Number(st.tokens) || 0));
+    setText('s-issues', String(total));
+
+    var issuesEl = document.getElementById('s-issues');
+    if (issuesEl) issuesEl.style.color = errs ? '#b42318' : (warns ? '#b54708' : '#067647');
+
+    var list = d.checks || [];
+    checksEl.textContent = '';
+    for (var i = 0; i < list.length; i++) checksEl.appendChild(renderCheck(list[i]));
+
+    if (list.length) {
+      emptyEl.className = 'empty hidden';
+    } else {
+      emptyEl.className = 'empty';
+      emptyEl.textContent = '没有检查结果';
+    }
+
+    var ms = Number(d.elapsedMs) || 0;
+    stampEl.textContent = '体检于 ' + fmtTime(Math.floor(Date.now() / 1000)) + '（耗时 ' + ms + 'ms）';
+    setMsg(total ? ('发现 ' + total + ' 个问题：异常 ' + errs + '，警告 ' + warns)
+                 : '未发现问题', total ? 'warn' : 'ok');
+  }
+
+  function load(){
+    if (!atoken) { setMsg('尚未登录管理台：请先打开 /admin 用管理员密码登录，再回到本页。', 'err'); return; }
+    recheckBtn.disabled = true;
+    setMsg('体检中…');
+    fetch('/api/v1/admin/doctor', { headers: hdr(), cache: 'no-store' }).then(function(r){
+      if (r.status === 401) { fail401(); recheckBtn.disabled = false; return null; }
+      return r.json().then(function(j){ return j; }, function(){ return null; });
+    }, function(){
+      setMsg('网络错误：无法连接服务端', 'err');
+      recheckBtn.disabled = false;
+      return null;
+    }).then(function(j){
+      recheckBtn.disabled = false;
+      if (!j) return;
+      if (!j.ok) { setMsg('体检失败：' + errText(j), 'err'); return; }
+      apply(j.data || {});
+    });
+  }
+
+  /* 唯一的写操作：删孤儿皮肤。POST + confirm:"FIX" + 浏览器 confirm 二次确认。 */
+  function fixSkins(){
+    if (!atoken) { setMsg('尚未登录管理台，无法修复', 'err'); return; }
+    var yes = window.confirm('将删除"用户名已不在账号库"的皮肤条目及其 PNG 文件。\n' +
+      '不会删除账号、令牌、封禁、私信，也不动正常用户的皮肤。\n' +
+      '玩家重新上传皮肤即可恢复。确认执行？');
+    if (!yes) { setMsg('已取消，未改动任何数据'); return; }
+
+    fixBtn.disabled = true;
+    fetch('/api/v1/admin/doctor/fix-orphan-skins', {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + atoken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confirm: 'FIX' })
+    }).then(function(r){
+      if (r.status === 401) { fail401(); return null; }
+      return r.json().then(function(j){ return j; }, function(){ return null; });
+    }, function(){
+      setMsg('网络错误：无法连接服务端', 'err');
+      return null;
+    }).then(function(j){
+      fixBtn.disabled = false;
+      if (!j) return;
+      if (!j.ok) { setMsg('修复失败：' + errText(j), 'err'); return; }
+      var d = j.data || {};
+      var deleted = Number(d.deleted) || 0;
+      var failed = Number(d.failed) || 0;
+      setMsg('已删除 ' + deleted + ' 个孤儿皮肤' + (failed ? ('，' + failed + ' 个删除失败') : ''),
+        failed ? 'err' : 'ok');
+      load();
+    });
+  }
+
+  recheckBtn.onclick = load;
+  fixBtn.onclick = fixSkins;
+
+  if (atoken) {
+    load();
+  } else {
+    setMsg('尚未登录管理台：请先打开 /admin 用管理员密码登录，再回到本页。', 'err');
+    stampEl.textContent = '未登录';
+    emptyEl.className = 'empty';
+    emptyEl.textContent = '未登录管理台，无法体检';
+  }
+})();
+</script>
+</body>
+</html>

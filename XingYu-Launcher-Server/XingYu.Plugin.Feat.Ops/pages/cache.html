@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>版本缓存 · XYL 管理台</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+<script src="/panel/asset/wwwroot/panel.js"></script>
+</head>
+<body>
+<header><span class="brand">XYL 管理台</span><div id="xyl-nav"></div></header>
+<main>
+<div class="card">
+  <h1>版本元数据缓存</h1>
+  <p class="muted small">缓存目录：cache/version_manifest.json（版本清单）+ cache/version_&lt;id&gt;.json（单版本永久缓存）。清单永不在此页删除；清空全部仅删除单版本文件，且必须显式输入 DELETE 确认。</p>
+  <div class="grid">
+    <div class="stat"><div class="k">版本清单</div><div class="v" id="stManifest">-</div><div class="sub" id="stManifestSub">-</div></div>
+    <div class="stat"><div class="k">缓存文件数</div><div class="v" id="stCount">-</div><div class="sub" id="stCountSub">-</div></div>
+    <div class="stat"><div class="k">缓存占用</div><div class="v" id="stBytes">-</div><div class="sub">单版本文件合计</div></div>
+    <div class="stat"><div class="k">清单内版本数</div><div class="v" id="stVersions">-</div><div class="sub">上游清单条目数</div></div>
+  </div>
+  <div class="toolbar mt">
+    <button id="btnReload" type="button">刷新</button>
+    <span class="small muted" id="lastAt">-</span>
+  </div>
+  <div id="msg" class="msg"></div>
+</div>
+<div class="card">
+  <h2>主动预热</h2>
+  <p class="muted small">每行一个版本 id（或用逗号分隔），一次最多 10 个；逐条经元数据下载内核拉取上游 JSON 并写入缓存，单条失败不影响其他条。</p>
+  <textarea id="warmIds" placeholder="1.20.1&#10;1.21"></textarea>
+  <div class="toolbar mt"><button id="btnWarm" class="primary" type="button">开始预热</button></div>
+  <div id="warmMsg" class="msg"></div>
+  <div id="warmList" class="mt"></div>
+</div>
+<div class="card">
+  <h2>已缓存版本</h2>
+  <div class="table-wrap">
+    <table class="zebra">
+      <thead><tr><th>版本 id</th><th>大小</th><th>缓存时间</th><th>操作</th></tr></thead>
+      <tbody id="itemList"></tbody>
+    </table>
+  </div>
+</div>
+<div class="card">
+  <h2>清空全部单版本缓存</h2>
+  <p class="muted small">危险操作：删除 cache/ 下全部 version_&lt;id&gt;.json。版本清单 version_manifest.json 不受影响。请输入 <b class="mono">DELETE</b> 后点击按钮。</p>
+  <div class="toolbar">
+    <input id="confirmText" type="text" placeholder="输入 DELETE" style="width:180px">
+    <button id="btnDeleteAll" class="danger" type="button">清空全部单版本缓存</button>
+  </div>
+  <div id="delMsg" class="msg"></div>
+</div>
+</main>
+<script>
+(function () {
+  var TK = 'xyl_admin';
+  function token() { try { return localStorage.getItem(TK) || ''; } catch (e) { return ''; } }
+  function $(id) { return document.getElementById(id); }
+  function api(path, method, body) {
+    var opt = { method: method || 'GET', headers: { 'Authorization': 'Bearer ' + token() } };
+    if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+    return fetch(path, opt).then(function (r) {
+      if (r.status === 401) { try { localStorage.removeItem(TK); } catch (e) { } location.replace('/admin'); throw new Error('unauthorized'); }
+      return r.json().then(function (j) { return { status: r.status, json: j }; });
+    });
+  }
+  function setMsg(id, s, ok) { var m = $(id); if (!m) return; m.textContent = s || ''; m.className = 'msg ' + (ok ? 'ok' : 'err'); }
+  function errText(j) { return (j && j.error && j.error.message) ? j.error.message : '请求失败'; }
+  function fmt(t) { if (!t) return '-'; var d = new Date(t * 1000); function p(n) { return n < 10 ? '0' + n : '' + n; } return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()); }
+  function clear(el) { while (el && el.firstChild) el.removeChild(el.firstChild); }
+  function mk(tag, cls, txt) { var e = document.createElement(tag); if (cls) e.className = cls; if (txt !== undefined && txt !== null) e.textContent = String(txt); return e; }
+
+  function bytes(n) { n = Number(n || 0); if (n < 1024) return n + ' B'; if (n < 1048576) return (n / 1024).toFixed(1) + ' KB'; return (n / 1048576).toFixed(2) + ' MB'; }
+  function render(d) {
+    var mf = d.manifest || {}; var usage = d.usage || {};
+    $('stManifest').textContent = mf.cached ? '已落盘' : '未落盘';
+    $('stManifestSub').textContent = mf.cached ? ('大小 ' + bytes(mf.bytes) + '，更新于 ' + fmt(Math.floor(Date.now() / 1000) - Number(mf.ageSec || 0))) : '首次请求 /api/v1/meta/versions 时生成';
+    $('stCount').textContent = String(usage.count || 0);
+    $('stCountSub').textContent = 'version_<id>.json';
+    $('stBytes').textContent = bytes(usage.bytes);
+    $('stVersions').textContent = String(mf.versions || 0);
+    var body = $('itemList'); clear(body);
+    var items = d.items || [];
+    if (items.length === 0) { var tr0 = mk('tr'); var td0 = mk('td', 'empty', '暂无单版本缓存'); td0.colSpan = 4; tr0.appendChild(td0); body.appendChild(tr0); }
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i]; var tr = mk('tr');
+      tr.appendChild(mk('td', 'mono', it.id));
+      tr.appendChild(mk('td', '', bytes(it.bytes)));
+      tr.appendChild(mk('td', 'mono', fmt(it.mtime)));
+      var td = mk('td'); var btn = mk('button', 'danger', '删除'); btn.type = 'button';
+      (function (id) { btn.onclick = function () { del({ id: id }, '已删除 ' + id); }; })(it.id);
+      td.appendChild(btn); tr.appendChild(td); body.appendChild(tr);
+    }
+    $('lastAt').textContent = '刷新于 ' + fmt(Math.floor(Date.now() / 1000));
+  }
+  function load() {
+    api('/api/v1/admin/cache').then(function (r) {
+      if (r.json && r.json.ok) render(r.json.data); else setMsg('msg', errText(r.json), false);
+    }).catch(function (e) { if (e && e.message !== 'unauthorized') setMsg('msg', '加载失败：' + e, false); });
+  }
+  function del(body, okText) {
+    api('/api/v1/admin/cache/delete', 'POST', body).then(function (r) {
+      if (r.json && r.json.ok) { setMsg('delMsg', okText, true); load(); }
+      else setMsg('delMsg', errText(r.json), false);
+    }).catch(function (e) { if (e && e.message !== 'unauthorized') setMsg('delMsg', '操作失败：' + e, false); });
+  }
+  $('btnReload').onclick = function () { load(); };
+  $('btnWarm').onclick = function () {
+    var raw = $('warmIds').value || '';
+    var parts = raw.split(/[\s,，;；]+/);
+    var ids = [];
+    for (var i = 0; i < parts.length; i++) { var v = parts[i].replace(/^\s+|\s+$/g, ''); if (v) ids.push(v); }
+    if (ids.length === 0) { setMsg('warmMsg', '请先填写至少一个版本 id', false); return; }
+    api('/api/v1/admin/cache/warm', 'POST', { ids: ids }).then(function (r) {
+      var list = $('warmList'); clear(list);
+      if (!(r.json && r.json.ok)) { setMsg('warmMsg', errText(r.json), false); return; }
+      var d = r.json.data;
+      setMsg('warmMsg', '完成：成功 ' + d.success + ' 个，失败 ' + d.failed + ' 个', d.failed === 0);
+      var res = d.results || [];
+      for (var j = 0; j < res.length; j++) {
+        var row = mk('div', 'flex mt'); row.appendChild(mk('span', 'mono', res[j].id));
+        row.appendChild(mk('span', 'badge ' + (res[j].status >= 200 && res[j].status < 300 ? 'ok' : 'err'), 'HTTP ' + res[j].status));
+        row.appendChild(mk('span', 'small muted', res[j].message));
+        list.appendChild(row);
+      }
+      load();
+    }).catch(function (e) { if (e && e.message !== 'unauthorized') setMsg('warmMsg', '预热失败：' + e, false); });
+  };
+  $('btnDeleteAll').onclick = function () {
+    if ($('confirmText').value !== 'DELETE') { setMsg('delMsg', '必须先输入大写 DELETE 才能清空全部', false); return; }
+    del({ all: true, confirm: 'DELETE' }, '已清空全部单版本缓存');
+  };
+  load();
+})();
+</script>
+</body>
+</html>

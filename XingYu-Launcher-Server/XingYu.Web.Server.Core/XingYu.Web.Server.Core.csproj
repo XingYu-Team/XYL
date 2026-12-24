@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Web 层接口封装：管线阶段抽象、ALI、安全响应头、限流接口、trustedProxies。 -->
+  <PropertyGroup>
+    <RootNamespace>XingYu.Web.Server.Core</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\XingYu.SDK\XingYu.SDK.csproj" />
+    <ProjectReference Include="..\XingYu.Core.SDK\XingYu.Core.SDK.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>请求画像 · XYL 管理台</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+<style>
+.muted{color:var(--muted)}
+.fam-bar{min-width:140px}
+.fam-bar .bar{min-width:140px}
+.ua-text{display:inline-block;max-width:520px;overflow:hidden;text-overflow:ellipsis;
+white-space:nowrap;vertical-align:bottom}
+</style>
+</head>
+<body>
+<div id="xyl-nav"></div>
+<main>
+<div class="card">
+  <h1>请求画像</h1>
+  <div class="muted small">本页数据<b>只存在于服务端进程内存</b>：不写任何文件、不落盘、进程重启即清空。来源 IP 属于个人数据，仅用于本机运维排查（识别扫描/爆破来源、核对启动器兼容性），请勿外传或长期留存。</div>
+  <div class="grid mt">
+    <div class="stat"><div class="k">独立来源 IP</div><div class="v" id="s-ips">-</div><div class="sub">上限 500，超出按最旧淘汰</div></div>
+    <div class="stat"><div class="k">UA 种类</div><div class="v" id="s-uas">-</div><div class="sub">上限 300，每条截断到 200 字符</div></div>
+    <div class="stat"><div class="k">可疑来源</div><div class="v" id="s-susp">-</div><div class="sub">同一 IP 10 分钟内失败 ≥ 10 次</div></div>
+    <div class="stat"><div class="k">近 10 分钟失败数</div><div class="v" id="s-failed">-</div><div class="sub">4xx / 5xx 合计（含登录失败）</div></div>
+  </div>
+  <div class="toolbar mt">
+    <button class="primary" id="btn-refresh" type="button">刷新</button>
+    <span class="small muted" id="updated">-</span>
+    <span class="grow"></span>
+    <span class="small muted">只读页面：没有任何写操作</span>
+  </div>
+  <div id="msg" class="msg"></div>
+</div>
+
+<div class="card">
+  <h2>来源 IP</h2>
+  <div class="muted small">按请求数降序，最多展示 100 条。/assets/ 静态资源与 /api/v1/health 健康检查不计入，减少噪音。</div>
+  <div class="table-wrap mt" id="wrap-ips">
+    <table class="zebra">
+      <thead><tr>
+        <th>IP</th><th class="right">请求数</th><th class="right">失败数</th>
+        <th class="nowrap">首次</th><th class="nowrap">最近</th><th>操作</th>
+      </tr></thead>
+      <tbody id="rows-ips"></tbody>
+    </table>
+  </div>
+  <div class="empty hidden" id="empty-ips">还没有采集到任何来源 IP</div>
+</div>
+
+<div class="card">
+  <h2>启动器家族</h2>
+  <div class="muted small">把 User-Agent 归类成粗粒度家族，用来判断玩家用的什么启动器（兼容问题排查）。按请求次数计数。</div>
+  <div class="table-wrap mt" id="wrap-fam">
+    <table class="zebra">
+      <thead><tr>
+        <th>家族</th><th class="right">计数</th><th class="right">占比</th><th>占比条</th>
+      </tr></thead>
+      <tbody id="rows-fam"></tbody>
+    </table>
+  </div>
+  <div class="empty hidden" id="empty-fam">还没有采集到任何请求</div>
+</div>
+
+<div class="card">
+  <h2>可疑来源</h2>
+  <div class="muted small">同一 IP 在最近 10 分钟内失败（状态码 ≥ 400）达到 10 次即列为可疑，最多保留 50 条；本页不做任何封禁动作。</div>
+  <div class="table-wrap mt" id="wrap-susp">
+    <table class="zebra">
+      <thead><tr>
+        <th>IP</th><th class="right">失败次数</th><th class="nowrap">最近时间</th>
+      </tr></thead>
+      <tbody id="rows-susp"></tbody>
+    </table>
+  </div>
+  <div class="empty hidden" id="empty-susp">当前没有可疑来源</div>
+</div>
+
+<div class="card">
+  <h2>UA 列表</h2>
+  <div class="muted small">按出现次数降序，最多展示 100 条；每条已截断到 200 字符，悬停可看完整内容。</div>
+  <div class="table-wrap mt" id="wrap-uas">
+    <table class="zebra">
+      <thead><tr>
+        <th>User-Agent</th><th class="right">次数</th><th class="nowrap">最近时间</th>
+      </tr></thead>
+      <tbody id="rows-uas"></tbody>
+    </table>
+  </div>
+  <div class="empty hidden" id="empty-uas">还没有采集到任何 User-Agent</div>
+</div>
+</main>
+<script src="/panel/asset/wwwroot/panel.js"></script>
+<script>
+(function(){
+  'use strict';
+
+  var TKEY = 'xyl_admin';                 // 管理台令牌存储键（与 /admin 页面一致）
+  var API = '/api/v1/admin/reqpulse';
+
+  var msg = document.getElementById('msg');
+  var updated = document.getElementById('updated');
+  var rowsIps = document.getElementById('rows-ips');
+  var rowsFam = document.getElementById('rows-fam');
+  var rowsSusp = document.getElementById('rows-susp');
+  var rowsUas = document.getElementById('rows-uas');
+  var wrapIps = document.getElementById('wrap-ips');
+  var wrapFam = document.getElementById('wrap-fam');
+  var wrapSusp = document.getElementById('wrap-susp');
+  var wrapUas = document.getElementById('wrap-uas');
+  var emptyIps = document.getElementById('empty-ips');
+  var emptyFam = document.getElementById('empty-fam');
+  var emptySusp = document.getElementById('empty-susp');
+  var emptyUas = document.getElementById('empty-uas');
+
+  function token(){
+    var t = null;
+    try { t = localStorage.getItem(TKEY); } catch (e) { t = null; }
+    return t || null;
+  }
+
+  function authHdr(){
+    var t = token();
+    return t ? {'Authorization': 'Bearer ' + t} : {};
+  }
+
+  function pad(n){ return n < 10 ? '0' + n : '' + n; }
+
+  function fmtClock(ts){
+    var v = Number(ts);
+    if (!isFinite(v) || v <= 0) return '-';
+    var d = new Date(v * 1000);
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+      ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  }
+
+  function setStat(id, v){
+    var el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = (v === null || v === undefined) ? '-' : String(v);
+  }
+
+  function setMsg(text, cls){
+    if (!msg) return;
+    msg.className = cls ? 'msg ' + cls : 'msg';
+    msg.textContent = text || '';
+  }
+
+  function show(el, visible){
+    if (!el) return;
+    if (visible) { el.classList.remove('hidden'); } else { el.classList.add('hidden'); }
+  }
+
+  function clear(node){ if (node) node.textContent = ''; }
+
+  function cell(tr, text, cls){
+    var td = document.createElement('td');
+    if (cls) td.className = cls;
+    td.textContent = (text === null || text === undefined) ? '' : String(text);
+    tr.appendChild(td);
+    return td;
+  }
+
+  function emptyTable(rows, wrap, empty, hasData){
+    show(wrap, hasData);
+    show(empty, !hasData);
+    if (rows) clear(rows);
+  }
+
+  function errText(j){
+    if (!j || !j.error) return '未知错误';
+    return (j.error.code ? '[' + j.error.code + '] ' : '') + (j.error.message || '未知错误');
+  }
+
+  function fail401(){
+    try { localStorage.removeItem(TKEY); } catch (e) { }
+    setMsg('管理员令牌无效或已过期，正在跳转登录…', 'err');
+    location.replace('/admin');
+  }
+
+  /* ---------------- 渲染 ---------------- */
+
+  function renderIps(list){
+    var has = !!(list && list.length);
+    emptyTable(rowsIps, wrapIps, emptyIps, has);
+    if (!has) return;
+    for (var i = 0; i < list.length; i++) {
+      var it = list[i] || {};
+      var tr = document.createElement('tr');
+      cell(tr, it.ip, 'mono nowrap');
+      cell(tr, it.count, 'right mono');
+      cell(tr, it.failed, 'right mono');
+      cell(tr, fmtClock(it.firstAt), 'nowrap small');
+      cell(tr, fmtClock(it.lastAt), 'nowrap small');
+      var tdOp = document.createElement('td');
+      var badge = document.createElement('span');
+      badge.className = 'badge info';
+      badge.textContent = '只读';
+      badge.title = '本页只做观察，没有任何写操作（不封禁、不踢人）';
+      tdOp.appendChild(badge);
+      tr.appendChild(tdOp);
+      rowsIps.appendChild(tr);
+    }
+  }
+
+  function renderFamilies(list){
+    var has = !!(list && list.length);
+    emptyTable(rowsFam, wrapFam, emptyFam, has);
+    if (!has) return;
+
+    var total = 0, i;
+    for (i = 0; i < list.length; i++) total += Number(list[i].count) || 0;
+
+    for (i = 0; i < list.length; i++) {
+      var it = list[i] || {};
+      var count = Number(it.count) || 0;
+      var pct = total > 0 ? (Math.round(count * 1000 / total) / 10) : 0;
+
+      var tr = document.createElement('tr');
+      cell(tr, it.family, 'nowrap');
+      cell(tr, count, 'right mono');
+      cell(tr, pct + '%', 'right mono');
+
+      var td = document.createElement('td');
+      td.className = 'fam-bar';
+      var bar = document.createElement('div');
+      bar.className = 'bar';
+      var fill = document.createElement('i');
+      fill.style.width = (total > 0 ? (count * 100 / total) : 0) + '%';
+      bar.appendChild(fill);
+      td.appendChild(bar);
+      tr.appendChild(td);
+
+      rowsFam.appendChild(tr);
+    }
+  }
+
+  function renderSuspicious(list){
+    var has = !!(list && list.length);
+    emptyTable(rowsSusp, wrapSusp, emptySusp, has);
+    if (!has) return;
+    for (var i = 0; i < list.length; i++) {
+      var it = list[i] || {};
+      var tr = document.createElement('tr');
+      cell(tr, it.ip, 'mono nowrap');
+
+      var n = Number(it.failed) || 0;
+      var tdF = document.createElement('td');
+      tdF.className = 'right mono';
+      var badge = document.createElement('span');
+      badge.className = n >= 30 ? 'badge err' : 'badge warn';
+      badge.textContent = String(n);
+      tdF.appendChild(badge);
+      tr.appendChild(tdF);
+
+      cell(tr, fmtClock(it.lastAt), 'nowrap small');
+      rowsSusp.appendChild(tr);
+    }
+  }
+
+  function renderUas(list){
+    var has = !!(list && list.length);
+    emptyTable(rowsUas, wrapUas, emptyUas, has);
+    if (!has) return;
+    for (var i = 0; i < list.length; i++) {
+      var it = list[i] || {};
+      var raw = (it.ua === null || it.ua === undefined) ? '' : String(it.ua);
+      var tr = document.createElement('tr');
+
+      var td = document.createElement('td');
+      var span = document.createElement('span');
+      span.className = 'ua-text mono small';
+      span.textContent = raw === '' ? '（无 User-Agent）' : raw;
+      span.title = raw === '' ? '该请求没有携带 User-Agent 头' : raw;
+      td.appendChild(span);
+      tr.appendChild(td);
+
+      cell(tr, it.count, 'right mono');
+      cell(tr, fmtClock(it.lastAt), 'nowrap small');
+      rowsUas.appendChild(tr);
+    }
+  }
+
+  function render(d){
+    d = d || {};
+    var c = d.counts || {};
+    setStat('s-ips', c.ips);
+    setStat('s-uas', c.uas);
+    setStat('s-susp', c.suspicious);
+    setStat('s-failed', c.failed10m);
+
+    renderIps(d.ips || []);
+    renderFamilies(d.families || []);
+    renderSuspicious(d.suspicious || []);
+    renderUas(d.uas || []);
+
+    if (updated) updated.textContent = '数据时间 ' + fmtClock(d.now);
+  }
+
+  /* ---------------- 加载（无自动轮询、无自动重试） ---------------- */
+
+  function load(){
+    if (!token()) {
+      setMsg('尚未登录管理台：请先打开 /admin 用管理员密码登录，再回到本页。', 'err');
+      return;
+    }
+    setMsg('加载中…');
+    fetch(API, {headers: authHdr(), cache: 'no-store', credentials: 'same-origin'}).then(function(r){
+      if (r.status === 401) { fail401(); return null; }
+      return r.json();
+    }).then(function(j){
+      if (!j) return;
+      if (!j.ok) { setMsg('加载失败：' + errText(j), 'err'); return; }
+      render(j.data);
+      setMsg('');
+    }).catch(function(e){
+      setMsg('网络错误：' + (e && e.message ? e.message : '无法连接服务端'), 'err');
+    });
+  }
+
+  document.getElementById('btn-refresh').addEventListener('click', load);
+  load();
+})();
+</script>
+</body>
+</html>

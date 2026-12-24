@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>访问报表 · XYL 管理台</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+<style>.chart-svg{width:100%;height:auto;display:block}.chart-axis{font-size:10px;fill:#7a8794}.legend{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:middle}.legend-bar{background:#3d7fd1}.legend-line{background:#d9534f}</style>
+</head>
+<body>
+<div id="xyl-nav"></div>
+<main>
+<div class="card">
+  <h1>访问报表</h1>
+  <div class="small muted" id="range-sub">按小时聚合，保留最近 168 小时（7 天）的计数，重启后不丢。</div>
+  <div class="grid">
+    <div class="stat"><div class="k">总请求</div><div class="v" id="s-req">-</div><div class="sub">所选区间合计</div></div>
+    <div class="stat"><div class="k">登录失败</div><div class="v" id="s-loginfail">-</div><div class="sub">POST /api/v1/auth/login 且 4xx</div></div>
+    <div class="stat"><div class="k">5xx 错误</div><div class="v" id="s-5xx">-</div><div class="sub">服务端错误次数</div></div>
+    <div class="stat"><div class="k">404 未命中</div><div class="v" id="s-404">-</div><div class="sub">扫描或写错路径</div></div>
+    <div class="stat"><div class="k">平均耗时</div><div class="v" id="s-avg">-</div><div class="sub">毫秒 / 请求</div></div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>按小时趋势</h2>
+  <div class="toolbar">
+    <select id="f-hours">
+      <option value="24" selected>最近 24 小时</option>
+      <option value="72">最近 72 小时</option>
+      <option value="168">最近 168 小时（7 天）</option>
+    </select>
+    <button class="primary" id="btn-refresh">刷新</button>
+    <button id="btn-export">导出 CSV</button>
+    <span class="grow"></span>
+    <span class="small muted"><span class="legend legend-bar"></span>总请求 <span class="legend legend-line"></span>登录失败</span>
+  </div>
+  <div id="msg" class="msg"></div>
+  <div id="chart"></div>
+  <div class="empty hidden" id="empty-chart">所选区间内没有任何请求记录</div>
+</div>
+
+<div class="card">
+  <h2>小时明细</h2>
+  <div class="table-wrap" id="wrap">
+    <table class="zebra">
+      <thead><tr>
+        <th>小时</th><th class="right">总请求</th><th class="right">2xx</th><th class="right">4xx</th>
+        <th class="right">5xx</th><th class="right">登录尝试</th><th class="right">登录失败</th><th class="right">平均耗时</th>
+      </tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+  <div class="empty hidden" id="empty-table">暂无数据</div>
+  <div class="small" style="margin-top:10px;color:var(--muted)">倒序展示（新 → 旧）；当前小时是未走完的桶，数字会继续增长。</div>
+</div>
+
+<div class="card">
+  <h2>最热路径（近 24 小时）</h2>
+  <div class="table-wrap" id="topwrap">
+    <table class="zebra">
+      <thead><tr><th>路径</th><th class="right">命中次数</th></tr></thead>
+      <tbody id="toprows"></tbody>
+    </table>
+  </div>
+  <div class="empty hidden" id="empty-top">暂无路径统计</div>
+</div>
+</main>
+<script src="/panel/asset/wwwroot/panel.js"></script>
+<script>
+(function(){
+  var TKEY='xyl_admin';
+  var token=localStorage.getItem(TKEY);
+  if(!token){location.replace('/admin');return;}
+
+  var NS='http://www.w3.org/2000/svg';
+  var msg=document.getElementById('msg');
+  var chart=document.getElementById('chart');
+  var rows=document.getElementById('rows');
+  var wrap=document.getElementById('wrap');
+  var toprows=document.getElementById('toprows');
+  var topwrap=document.getElementById('topwrap');
+  var emptyChart=document.getElementById('empty-chart');
+  var emptyTable=document.getElementById('empty-table');
+  var emptyTop=document.getElementById('empty-top');
+  var elHours=document.getElementById('f-hours');
+  var rangeSub=document.getElementById('range-sub');
+  var hours=24;
+
+  function h(){return {'Authorization':'Bearer '+token};}
+  function pad(n){return n<10?('0'+n):(''+n);}
+  function fmtMs(ms){
+    if(!ms||ms<1000)return (Math.round((ms||0)*10)/10)+'ms';
+    return (Math.round(ms/100)/10)+'s';
+  }
+  function hourLabel(ts){
+    var d=new Date(ts*1000);
+    return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+' '+pad(d.getHours())+':00';
+  }
+  function errText(j){return (j&&j.error&&j.error.message)||'未知错误';}
+  function setStat(id,v){var e=document.getElementById(id);if(e)e.textContent=(v===null||v===undefined)?'-':String(v);}
+  function show(el,visible){
+    if(!el)return;
+    if(visible){el.classList.remove('hidden');}else{el.classList.add('hidden');}
+  }
+  function cell(tr,text,cls){
+    var td=document.createElement('td');
+    if(cls)td.className=cls;
+    td.textContent=(text===null||text===undefined)?'':String(text);
+    tr.appendChild(td);
+    return td;
+  }
+  function fail401(){
+    token=null;
+    localStorage.removeItem(TKEY);
+    msg.className='msg err';
+    msg.textContent='管理员令牌无效或已过期，正在跳转登录…';
+    location.replace('/admin');
+  }
+
+  // ---------- 手写内联 SVG 柱状图（蓝柱 = 总请求，红折线 = 登录失败） ----------
+  function svgEl(name){
+    return document.createElementNS(NS,name);
+  }
+  function num(v){return (Math.round(v*10)/10)+'';}
+  function svgText(x,y,str,anchor){
+    var t=svgEl('text');
+    t.setAttribute('x',num(x));
+    t.setAttribute('y',num(y));
+    t.setAttribute('class','chart-axis');
+    if(anchor)t.setAttribute('text-anchor',anchor);
+    t.textContent=str;
+    return t;
+  }
+
+  function drawChart(series){
+    chart.textContent='';
+    if(!series||!series.length)return;
+
+    var W=760,H=240,PL=52,PR=16,PT=16,PB=36;
+    var iw=W-PL-PR, ih=H-PT-PB;
+    var n=series.length;
+    var maxReq=1,maxFail=1,i,s;
+    for(i=0;i<n;i++){
+      s=series[i];
+      if(s.requests>maxReq)maxReq=s.requests;
+      if(s.loginFailures>maxFail)maxFail=s.loginFailures;
+    }
+
+    var svg=svgEl('svg');
+    svg.setAttribute('viewBox','0 0 '+W+' '+H);
+    svg.setAttribute('class','chart-svg');
+    svg.setAttribute('role','img');
+    svg.setAttribute('aria-label','按小时请求数与登录失败数');
+
+    // Y 轴网格 + 刻度（对应左轴的总请求数）
+    for(i=0;i<=4;i++){
+      var gy=PT+ih-(ih*i/4);
+      var ln=svgEl('line');
+      ln.setAttribute('x1',PL);ln.setAttribute('x2',PL+iw);
+      ln.setAttribute('y1',num(gy));ln.setAttribute('y2',num(gy));
+      ln.setAttribute('stroke',i===0?'#c6ced6':'#e6eaee');
+      ln.setAttribute('stroke-width','1');
+      svg.appendChild(ln);
+      svg.appendChild(svgText(PL-8,gy+4,String(Math.round(maxReq*i/4)),'end'));
+    }
+
+    // 柱：每个小时一根
+    var slot=iw/n;
+    var bw=Math.max(1,Math.min(slot*0.68,26));
+    for(i=0;i<n;i++){
+      s=series[i];
+      if(!(s.requests>0))continue;
+      var bh=ih*(s.requests/maxReq);
+      var bx=PL+slot*i+((slot-bw)/2);
+      var rect=svgEl('rect');
+      rect.setAttribute('x',num(bx));
+      rect.setAttribute('y',num(PT+ih-bh));
+      rect.setAttribute('width',num(bw));
+      rect.setAttribute('height',num(Math.max(1,bh)));
+      rect.setAttribute('rx','2');
+      rect.setAttribute('fill','#3d7fd1');
+      var tip=svgEl('title');
+      tip.textContent=hourLabel(s.hourStart)+' 总请求 '+s.requests+'，登录失败 '+s.loginFailures;
+      rect.appendChild(tip);
+      svg.appendChild(rect);
+    }
+
+    // 折线：登录失败数（独立右轴，按自身最大值缩放，避免小值被压平）
+    var pts=[];
+    for(i=0;i<n;i++){
+      var cx=PL+slot*i+(slot/2);
+      var cy=PT+ih-(ih*(series[i].loginFailures/maxFail));
+      pts.push(num(cx)+','+num(cy));
+    }
+    if(n>1){
+      var poly=svgEl('polyline');
+      poly.setAttribute('points',pts.join(' '));
+      poly.setAttribute('fill','none');
+      poly.setAttribute('stroke','#d9534f');
+      poly.setAttribute('stroke-width','2');
+      poly.setAttribute('stroke-linejoin','round');
+      svg.appendChild(poly);
+    }
+    for(i=0;i<n;i++){
+      if(!(series[i].loginFailures>0))continue;
+      var dot=svgEl('circle');
+      dot.setAttribute('cx',num(PL+slot*i+(slot/2)));
+      dot.setAttribute('cy',num(PT+ih-(ih*(series[i].loginFailures/maxFail))));
+      dot.setAttribute('r','2.5');
+      dot.setAttribute('fill','#d9534f');
+      svg.appendChild(dot);
+    }
+
+    // X 轴时间标签：最多 8 个，避免挤成一团
+    var step=Math.ceil(n/8);
+    for(i=0;i<n;i+=step){
+      var d=new Date(series[i].hourStart*1000);
+      var lbl=(n>24)
+        ? ((d.getMonth()+1)+'/'+d.getDate()+' '+pad(d.getHours()))
+        : (pad(d.getHours())+':00');
+      svg.appendChild(svgText(PL+slot*i+(slot/2),PT+ih+18,lbl,'middle'));
+    }
+
+    chart.appendChild(svg);
+    // 说明右轴线含义
+    var note=document.createElement('div');
+    note.className='small muted';
+    note.textContent='折线按登录失败数自身的最大值缩放（峰值 ' + maxFail + ' 次/小时）；左轴刻度对应总请求数。';
+    chart.appendChild(note);
+  }
+
+  // ---------- 表格 ----------
+  function renderTable(series){
+    rows.textContent='';
+    var count=0;
+    for(var i=series.length-1;i>=0;i--){
+      var s=series[i];
+      var tr=document.createElement('tr');
+      cell(tr,hourLabel(s.hourStart),'mono nowrap');
+      cell(tr,s.requests,'right mono');
+      cell(tr,s.c2xx,'right mono');
+      cell(tr,s.c4xx,'right mono');
+      cell(tr,s.c5xx,'right mono');
+      cell(tr,s.loginAttempts,'right mono');
+      cell(tr,s.loginFailures,'right mono');
+      cell(tr,fmtMs(s.avgMs),'right mono');
+      rows.appendChild(tr);
+      count++;
+    }
+    show(wrap,count>0);
+    show(emptyTable,count===0);
+  }
+
+  function renderTop(list){
+    toprows.textContent='';
+    for(var i=0;i<list.length;i++){
+      var tr=document.createElement('tr');
+      var pc=cell(tr,list[i].path,'mono small');
+      pc.title=list[i].path;
+      cell(tr,list[i].hits,'right mono');
+      toprows.appendChild(tr);
+    }
+    show(topwrap,list.length>0);
+    show(emptyTop,list.length===0);
+  }
+
+  function render(d){
+    var s=(d&&d.summary)||{};
+    setStat('s-req',s.requests);
+    setStat('s-loginfail',s.loginFailures);
+    setStat('s-5xx',s.c5xx);
+    setStat('s-404',s.notFound);
+    setStat('s-avg',fmtMs(s.avgMs));
+    if(rangeSub){
+      rangeSub.textContent='按小时聚合，统计区间：最近 '+(d&&d.hours?d.hours:hours)+
+        ' 小时；保留最近 168 小时（7 天）的计数，重启后不丢。';
+    }
+    var series=(d&&d.series)||[];
+    drawChart(series);
+    show(emptyChart,!((s.requests||0)>0));
+    renderTable(series);
+    renderTop((d&&d.topPaths)||[]);
+  }
+
+  function load(){
+    msg.className='msg';
+    msg.textContent='加载中…';
+    hours=parseInt(elHours.value,10)||24;
+    fetch('/api/v1/admin/report?hours='+hours,{headers:h()}).then(function(r){
+      if(r.status===401){fail401();return null;}
+      return r.json();
+    }).then(function(j){
+      if(!j)return;
+      if(!j.ok){msg.className='msg err';msg.textContent='加载失败：'+errText(j);return;}
+      render(j.data);
+      msg.className='msg';
+      msg.textContent='共 '+((j.data&&j.data.hours)||hours)+' 个小时桶';
+    }).catch(function(err){msg.className='msg err';msg.textContent='网络错误：'+err;});
+  }
+
+  function doExport(){
+    msg.className='msg';
+    msg.textContent='正在生成 CSV…';
+    var cd='';
+    var hh=parseInt(elHours.value,10)||24;
+    fetch('/api/v1/admin/report/export.csv?hours='+hh,{headers:h()}).then(function(r){
+      if(r.status===401){fail401();return null;}
+      if(!r.ok){throw new Error('HTTP '+r.status);}
+      cd=r.headers.get('Content-Disposition')||'';
+      return r.blob();
+    }).then(function(b){
+      if(!b)return;
+      var name='xyl-report.csv';
+      var m=/filename="([^"]+)"/.exec(cd);
+      if(m&&m[1])name=m[1];
+      var url=URL.createObjectURL(b);
+      var a=document.createElement('a');
+      a.href=url;
+      a.download=name;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function(){
+        if(a.parentNode)a.parentNode.removeChild(a);
+        URL.revokeObjectURL(url);
+      },2000);
+      msg.className='msg';
+      msg.textContent='已导出 '+name;
+    }).catch(function(err){msg.className='msg err';msg.textContent='导出失败：'+err;});
+  }
+
+  document.getElementById('btn-refresh').addEventListener('click',load);
+  document.getElementById('btn-export').addEventListener('click',doExport);
+  elHours.addEventListener('change',load);
+
+  load();
+})();
+</script>
+</body>
+</html>

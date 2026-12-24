@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>会话管理 · XYL 管理台</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+
+</head>
+<body>
+<div id="xyl-nav"></div>
+<main>
+<div class="card"><div class="flex small"><span class="badge info">只显示令牌前缀</span><span class="grow" style="color:#656d76">令牌是登录凭据：本页只显示前缀（前 8 位），不显示也不回传完整令牌；吊销立即生效，客户端需重新登录。</span></div></div>
+  <div class="grid">
+    <div class="stat">
+      <div class="k">活跃用户令牌</div>
+      <div class="v" id="stTokens">-</div>
+      <div class="sub" id="stTokensSub">加载中…</div>
+    </div>
+    <div class="stat">
+      <div class="k">去重用户数</div>
+      <div class="v" id="stUsers">-</div>
+      <div class="sub" id="stUsersSub">有活跃令牌的账号</div>
+    </div>
+    <div class="stat">
+      <div class="k">管理员令牌</div>
+      <div class="v" id="stAdmin">-</div>
+      <div class="sub" id="stAdminSub">与用户令牌分表统计</div>
+    </div>
+    <div class="stat">
+      <div class="k">平均存活时长</div>
+      <div class="v" id="stAvg">-</div>
+      <div class="sub" id="stAvgSub">按当前活跃令牌计算</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="toolbar">
+      <span class="pill on" id="pillDetail">明细</span>
+      <span class="pill" id="pillUser">按用户</span>
+      <input id="q" type="search" placeholder="搜索用户名…" autocomplete="off" style="min-width:180px">
+      <label class="small" style="margin:0;display:flex;align-items:center;gap:6px;color:#656d76">
+        <input id="auto" type="checkbox" checked style="width:auto;min-width:0">自动刷新（5 秒）
+      </label>
+      <button id="refresh" type="button">刷新</button>
+      <span class="grow"></span>
+      <button id="revokeAll" type="button" class="danger">全部下线</button>
+    </div>
+    <div id="msg" class="msg"></div>
+
+    <div id="detailView">
+      <div class="table-wrap">
+        <table class="zebra">
+          <thead><tr><th>令牌前缀</th><th>用户名</th><th>UUID</th><th>签发时间</th><th>存活时长</th><th class="right">操作</th></tr></thead>
+          <tbody id="detailBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="userView" class="hidden">
+      <div class="table-wrap">
+        <table class="zebra">
+          <thead><tr><th>用户名</th><th>令牌数</th><th>最早签发时间</th><th class="right">操作</th></tr></thead>
+          <tbody id="userBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</main>
+<script src="/panel/asset/wwwroot/panel.js"></script>
+<script>
+(function(){
+  'use strict';
+  var atoken = localStorage.getItem('xyl_admin');
+  var msg = document.getElementById('msg');
+  var q = document.getElementById('q');
+  var auto = document.getElementById('auto');
+  var detailView = document.getElementById('detailView');
+  var userView = document.getElementById('userView');
+  var detailBody = document.getElementById('detailBody');
+  var userBody = document.getElementById('userBody');
+  var pillDetail = document.getElementById('pillDetail');
+  var pillUser = document.getElementById('pillUser');
+  var data = null;      // 最近一次接口返回的 data
+  var view = 'detail';  // detail | user
+  var timer = null;
+
+  function hdr(){ return {'Authorization': 'Bearer ' + atoken}; }
+
+  function setMsg(text, cls){
+    msg.className = 'msg' + (cls ? ' ' + cls : '');
+    msg.textContent = text || '';
+  }
+
+  function pad(n){ return n < 10 ? '0' + n : '' + n; }
+
+  // 与服务端 Shell.Duration 保持一致的秒数格式
+  function dur(sec){
+    var v = Math.floor(Number(sec) || 0);
+    if (v < 0) v = 0;
+    var d = Math.floor(v / 86400), h = Math.floor(v % 86400 / 3600);
+    var m = Math.floor(v % 3600 / 60), s = v % 60;
+    if (d > 0) return d + 'd' + pad(h) + 'h' + pad(m) + 'm' + pad(s) + 's';
+    if (h > 0) return h + 'h' + pad(m) + 'm' + pad(s) + 's';
+    if (m > 0) return m + 'm' + pad(s) + 's';
+    return s + 's';
+  }
+
+  function time(ts){ return ts ? new Date(ts * 1000).toLocaleString() : '-'; }
+
+  function cell(tr, text, cls){
+    var td = document.createElement('td');
+    if (cls) td.className = cls;
+    td.textContent = text;
+    tr.appendChild(td);
+    return td;
+  }
+
+  function emptyRow(tb, cols, text){
+    var tr = document.createElement('tr');
+    var td = document.createElement('td');
+    td.colSpan = cols;
+    td.className = 'empty';
+    td.textContent = text;
+    tr.appendChild(td);
+    tb.appendChild(tr);
+  }
+
+  function errText(j){
+    if (!j || !j.error) return '未知错误';
+    return (j.error.code ? '[' + j.error.code + '] ' : '') + (j.error.message || '未知错误');
+  }
+
+  function stopTimer(){ if (timer) { window.clearInterval(timer); timer = null; } }
+  function startTimer(){ stopTimer(); timer = null; }
+
+  function fail401(){
+    atoken = null;
+    try { localStorage.removeItem('xyl_admin'); } catch (e) { }
+    auto.checked = false;
+    stopTimer();
+    setMsg('管理员令牌无效或已过期，正在跳转登录…', 'err');
+    location.replace('/admin');
+  }
+
+  // 统一请求：401 就地提示并清掉本地令牌；成功返回信封对象，解析失败返回 null
+  function api(url, payload){
+    var opt = {headers: hdr()};
+    if (payload) {
+      opt.method = 'POST';
+      opt.headers['Content-Type'] = 'application/json';
+      opt.body = JSON.stringify(payload);
+    }
+    return fetch(url, opt).then(function(r){
+      if (r.status === 401) { fail401(); return null; }
+      return r.json().then(function(j){ return j; }, function(){ return null; });
+    });
+  }
+
+  function setStat(id, value, sub){
+    var el = document.getElementById(id);
+    if (el) el.textContent = value;
+    if (sub !== undefined) {
+      var s = document.getElementById(id + 'Sub');
+      if (s) s.textContent = sub;
+    }
+  }
+
+  function renderStats(){
+    if (!data) return;
+    setStat('stTokens', String(data.total), '服务已运行 ' + dur(data.uptimeSec));
+    setStat('stUsers', String(data.users), '有活跃令牌的账号数');
+    setStat('stAdmin', String(data.adminSessions), '与用户令牌分表统计');
+    setStat('stAvg', dur(data.avgAgeSec), data.total ? ('共 ' + data.total + ' 个令牌的平均值') : '暂无活跃令牌');
+  }
+
+  function applyView(){
+    detailView.className = view === 'detail' ? '' : 'hidden';
+    userView.className = view === 'user' ? '' : 'hidden';
+    pillDetail.className = view === 'detail' ? 'pill on' : 'pill';
+    pillUser.className = view === 'user' ? 'pill on' : 'pill';
+  }
+
+  function bindRevoke(prefix, name){
+    return function(){ revokeOne(prefix, name); };
+  }
+
+  function bindRevokeUser(name){
+    return function(){ revokeUser(name); };
+  }
+
+  function renderTokens(keyword){
+    detailBody.textContent = '';
+    var list = (data && data.items) ? data.items : [];
+    var shown = 0;
+    for (var i = 0; i < list.length; i++) {
+      var it = list[i];
+      var name = String(it.username || '');
+      if (keyword && name.toLowerCase().indexOf(keyword) < 0) continue;
+      var prefix = String(it.tokenPrefix || '');
+      shown++;
+      var tr = document.createElement('tr');
+      cell(tr, prefix ? prefix + '…' : '（已隐藏）', 'mono nowrap');
+      cell(tr, name || '-');
+      cell(tr, String(it.uuid || '-'), 'mono small');
+      cell(tr, time(it.issuedAt), 'nowrap');
+      cell(tr, dur(it.ageSec), 'nowrap');
+      var actions = cell(tr, '', 'right nowrap');
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'danger';
+      btn.textContent = '强制下线';
+      if (prefix.length >= 4) {
+        btn.onclick = bindRevoke(prefix, name);
+      } else {
+        btn.disabled = true;   // 前缀不足 4 位无法定位，禁止操作
+      }
+      actions.appendChild(btn);
+      detailBody.appendChild(tr);
+    }
+    if (!shown) emptyRow(detailBody, 6, list.length ? '没有匹配的用户名' : '暂无活跃用户令牌');
+  }
+
+  function renderUsers(keyword){
+    userBody.textContent = '';
+    var list = (data && data.byUser) ? data.byUser : [];
+    var shown = 0;
+    for (var i = 0; i < list.length; i++) {
+      var g = list[i];
+      var name = String(g.username || '');
+      if (keyword && name.toLowerCase().indexOf(keyword) < 0) continue;
+      shown++;
+      var tr = document.createElement('tr');
+      cell(tr, name || '-');
+      cell(tr, String(g.tokens));
+      cell(tr, time(g.earliestIssuedAt), 'nowrap');
+      var actions = cell(tr, '', 'right nowrap');
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'danger';
+      btn.textContent = '全部下线';
+      btn.onclick = bindRevokeUser(name);
+      actions.appendChild(btn);
+      userBody.appendChild(tr);
+    }
+    if (!shown) emptyRow(userBody, 4, list.length ? '没有匹配的用户名' : '当前没有用户令牌');
+  }
+
+  // 两个视图共用同一份数据，切换视图与搜索都只重绘、不重新请求
+  function render(){
+    var keyword = q.value ? q.value.trim().toLowerCase() : '';
+    renderTokens(keyword);
+    renderUsers(keyword);
+    applyView();
+  }
+
+  function load(){
+    if (!atoken) {
+      setMsg('尚未登录管理台：请先打开 /admin 用管理员密码登录，再回到本页。', 'err');
+      stopTimer();
+      return null;
+    }
+    return api('/api/v1/admin/sessions').then(function(j){
+      if (!j) return;
+      if (!j.ok) { setMsg('加载失败：' + errText(j), 'err'); return; }
+      data = j.data;
+      renderStats();
+      render();
+      setMsg('');
+    }).catch(function(err){
+      setMsg('网络错误：' + err, 'err');
+    });
+  }
+
+  function revokeOne(prefix, name){
+    if (!prefix || prefix.length < 4) return;
+    api('/api/v1/admin/sessions/revoke', {tokenPrefix: prefix}).then(function(j){
+      if (!j) return;
+      if (!j.ok) { setMsg('下线失败：' + errText(j), 'err'); return; }
+      setMsg('已强制下线「' + name + '」的令牌 ' + prefix + '…', 'ok');
+      return load();
+    }).catch(function(err){ setMsg('网络错误：' + err, 'err'); });
+  }
+
+  function revokeUser(name){
+    if (!name) return;
+    api('/api/v1/admin/sessions/revoke-all', {username: name}).then(function(j){
+      if (!j) return;
+      if (!j.ok) { setMsg('下线失败：' + errText(j), 'err'); return; }
+      setMsg('已让「' + name + '」的全部会话下线（' + j.data.revoked + ' 个令牌）', 'ok');
+      return load();
+    }).catch(function(err){ setMsg('网络错误：' + err, 'err'); });
+  }
+
+  function revokeAll(){
+    if (!window.confirm('确定让全部用户的会话立即失效？\n所有用户令牌都会被吊销（管理员登录不受影响），用户需要重新登录。')) return;
+    api('/api/v1/admin/sessions/revoke-all', {confirm: 'ALL'}).then(function(j){
+      if (!j) return;
+      if (!j.ok) { setMsg('全部下线失败：' + errText(j), 'err'); return; }
+      setMsg('已让全部用户令牌下线（共 ' + j.data.revoked + ' 个）', 'ok');
+      return load();
+    }).catch(function(err){ setMsg('网络错误：' + err, 'err'); });
+  }
+
+  pillDetail.onclick = function(){ view = 'detail'; render(); };
+  pillUser.onclick = function(){ view = 'user'; render(); };
+  q.oninput = function(){ render(); };
+  auto.onchange = function(){
+    if (auto.checked) { startTimer(); load(); }
+    else { stopTimer(); }
+  };
+  document.getElementById('refresh').onclick = function(){ load(); };
+  document.getElementById('revokeAll').onclick = revokeAll;
+  window.addEventListener('beforeunload', stopTimer);
+
+  if (atoken) {
+    load();
+    startTimer();
+  } else {
+    setMsg('尚未登录管理台：请先打开 /admin 用管理员密码登录，再回到本页。', 'err');
+  }
+})();
+</script>
+</body>
+</html>

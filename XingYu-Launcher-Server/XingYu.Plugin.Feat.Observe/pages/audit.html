@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>审计留痕 · XYL 管理台</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+<style>.pathcell{max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.stat .v.small{font-size:14px}</style>
+</head>
+<body>
+<div id="xyl-nav"></div>
+<main>
+<div class="card">
+  <h1>审计留痕</h1>
+  <div class="grid">
+    <div class="stat"><div class="k">缓冲内记录数</div><div class="v" id="s-records">-</div><div class="sub">上限 1000 条（超出丢最旧）</div></div>
+    <div class="stat"><div class="k">被拒次数</div><div class="v" id="s-denied">-</div><div class="sub">状态码 401 / 403</div></div>
+    <div class="stat"><div class="k">鉴权失败次数</div><div class="v" id="s-authfail">-</div><div class="sub">状态码 401</div></div>
+    <div class="stat"><div class="k">最早一条</div><div class="v small" id="s-oldest">-</div><div class="sub">缓冲区中最旧的记录</div></div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>记录明细</h2>
+  <div class="toolbar">
+    <input id="f-action" placeholder="动作包含…" autocomplete="off">
+    <input id="f-ip" placeholder="来源 IP" autocomplete="off">
+    <select id="f-result">
+      <option value="">全部结果</option>
+      <option value="fail">仅失败</option>
+      <option value="ok">ok</option>
+      <option value="denied">denied</option>
+      <option value="error">error</option>
+    </select>
+    <select id="f-limit">
+      <option value="50">50 条</option>
+      <option value="100" selected>100 条</option>
+      <option value="200">200 条</option>
+      <option value="500">500 条</option>
+    </select>
+    <button class="primary" id="btn-refresh">刷新</button>
+    <button id="btn-fail">仅看失败</button>
+    <button id="btn-export">导出 CSV</button>
+  </div>
+  <div id="msg" class="msg"></div>
+  <div class="table-wrap" id="wrap">
+    <table class="zebra">
+      <thead><tr><th>时间</th><th>动作</th><th>方法</th><th>路径</th><th>结果</th><th>状态码</th><th>耗时</th><th>IP</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+  <div class="empty hidden" id="empty">暂无匹配记录</div>
+  <div class="small" style="margin-top:10px;color:var(--muted)">只记录有副作用或涉及认证的请求；页面、静态资源与健康检查不计入。内存最多保留 1000 条，并尽力追加落盘到 audit.jsonl。</div>
+</div>
+</main>
+<script src="/panel/asset/wwwroot/panel.js"></script>
+<script>
+(function(){
+  var TKEY='xyl_admin';
+  var token=localStorage.getItem(TKEY);
+  var msg=document.getElementById('msg');
+  var rows=document.getElementById('rows');
+  var wrap=document.getElementById('wrap');
+  var empty=document.getElementById('empty');
+  var elAction=document.getElementById('f-action');
+  var elIp=document.getElementById('f-ip');
+  var elResult=document.getElementById('f-result');
+  var elLimit=document.getElementById('f-limit');
+
+  if(!token){location.replace('/admin');return;}
+
+  function h(){return {'Authorization':'Bearer '+token};}
+  function pad(n){return n<10?('0'+n):(''+n);}
+  function fmtTime(ts){
+    if(!ts)return '-';
+    var d=new Date(ts*1000);
+    return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+' '+
+           pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds());
+  }
+  function fmtMs(ms){
+    if(!ms||ms<1000)return (ms||0)+'ms';
+    return (Math.round(ms/100)/10)+'s';
+  }
+  function errText(j){return (j&&j.error&&j.error.message)||'未知错误';}
+  function setStat(id,v){var e=document.getElementById(id);if(e)e.textContent=(v===null||v===undefined)?'-':String(v);}
+
+  function fail401(){
+    token=null;
+    localStorage.removeItem(TKEY);
+    msg.className='msg err';
+    msg.textContent='管理员令牌无效或已过期，正在跳转登录…';
+    location.replace('/admin');
+  }
+
+  function qs(withLimit){
+    var p=[];
+    function add(k,v){if(v)p.push(encodeURIComponent(k)+'='+encodeURIComponent(v));}
+    add('action',elAction.value);
+    add('ip',elIp.value);
+    add('result',elResult.value);
+    if(withLimit)add('limit',elLimit.value);
+    return p.join('&');
+  }
+
+  function cell(tr,text,cls){
+    var td=document.createElement('td');
+    if(cls)td.className=cls;
+    td.textContent=(text===null||text===undefined)?'':String(text);
+    tr.appendChild(td);
+    return td;
+  }
+
+  function render(d){
+    var st=(d&&d.stats)||{};
+    setStat('s-records',(st.records!==undefined)?st.records:((d&&d.total)||0));
+    setStat('s-denied',st.denied);
+    setStat('s-authfail',st.authFailed);
+    setStat('s-oldest',fmtTime(st.oldestAt));
+
+    var items=(d&&d.items)||[];
+    rows.textContent='';
+    for(var i=0;i<items.length;i++){
+      var e=items[i];
+      var tr=document.createElement('tr');
+      cell(tr,fmtTime(e.at),'mono nowrap');
+      cell(tr,e.action,'');
+      cell(tr,e.method,'mono');
+      var pc=cell(tr,e.path,'mono small pathcell');
+      pc.title=(e.path||'');
+      var rc=document.createElement('td');
+      var b=document.createElement('span');
+      b.className='badge '+(e.result==='ok'?'ok':(e.result==='denied'?'warn':'err'));
+      b.textContent=(e.result||'-');
+      rc.appendChild(b);
+      tr.appendChild(rc);
+      cell(tr,e.status,'mono');
+      cell(tr,fmtMs(e.ms),'mono');
+      cell(tr,e.ip,'mono small');
+      rows.appendChild(tr);
+    }
+    if(items.length){
+      wrap.classList.remove('hidden');
+      empty.classList.add('hidden');
+    }else{
+      wrap.classList.add('hidden');
+      empty.classList.remove('hidden');
+    }
+  }
+
+  function load(){
+    msg.className='msg';
+    msg.textContent='加载中…';
+    fetch('/api/v1/admin/audit?'+qs(true),{headers:h()}).then(function(r){
+      if(r.status===401){fail401();return null;}
+      return r.json();
+    }).then(function(j){
+      if(!j)return;
+      if(!j.ok){msg.className='msg err';msg.textContent='加载失败：'+errText(j);return;}
+      render(j.data);
+      msg.className='msg';
+      msg.textContent='共 '+((j.data&&j.data.total)||0)+' 条匹配（新 → 旧）';
+    }).catch(function(err){msg.className='msg err';msg.textContent='网络错误：'+err;});
+  }
+
+  function doExport(){
+    msg.className='msg';
+    msg.textContent='正在生成 CSV…';
+    var cd='';
+    fetch('/api/v1/admin/audit/export.csv?'+qs(false),{headers:h()}).then(function(r){
+      if(r.status===401){fail401();return null;}
+      if(!r.ok){throw new Error('HTTP '+r.status);}
+      cd=r.headers.get('Content-Disposition')||'';
+      return r.blob();
+    }).then(function(b){
+      if(!b)return;
+      var name='xyl-audit.csv';
+      var m=/filename="([^"]+)"/.exec(cd);
+      if(m&&m[1])name=m[1];
+      var url=URL.createObjectURL(b);
+      var a=document.createElement('a');
+      a.href=url;
+      a.download=name;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function(){
+        if(a.parentNode)a.parentNode.removeChild(a);
+        URL.revokeObjectURL(url);
+      },2000);
+      msg.className='msg';
+      msg.textContent='已导出 '+name;
+    }).catch(function(err){msg.className='msg err';msg.textContent='导出失败：'+err;});
+  }
+
+  document.getElementById('btn-refresh').addEventListener('click',load);
+  document.getElementById('btn-fail').addEventListener('click',function(){
+    elResult.value='fail';
+    load();
+  });
+  document.getElementById('btn-export').addEventListener('click',doExport);
+  elResult.addEventListener('change',load);
+  elLimit.addEventListener('change',load);
+  elAction.addEventListener('keydown',function(ev){
+    if(ev.key==='Enter'||ev.keyCode===13){load();}
+  });
+  elIp.addEventListener('keydown',function(ev){
+    if(ev.key==='Enter'||ev.keyCode===13){load();}
+  });
+
+  load();
+})();
+</script>
+</body>
+</html>

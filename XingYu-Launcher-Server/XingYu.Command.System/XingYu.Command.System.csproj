@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 指令系统：给所有程序集（含插件）注册与分发命令的框架。 -->
+  <PropertyGroup>
+    <RootNamespace>XingYu.Commands</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\XingYu.Web.Server\XingYu.Web.Server.csproj" />
+    <ProjectReference Include="..\XingYu.SDK\XingYu.SDK.csproj" />
+    <ProjectReference Include="..\XingYu.Core.SDK\XingYu.Core.SDK.csproj" />
+  </ItemGroup>
+</Project>

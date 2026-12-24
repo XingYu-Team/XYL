@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Yggdrasil 自检 · XYL 管理台</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+<style>#rows td{vertical-align:top}#rows .code{max-width:620px;white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:1.45;margin:0}#rows .badge{padding:1px 6px}</style>
+</head>
+<body>
+<div id="xyl-nav"></div>
+<main>
+<div class="card">
+  <h1>Yggdrasil 自检</h1>
+  <p class="muted small">本页让服务端<b>对自己</b>跑一遍 Yggdrasil 协议断言，用于区分"服务端问题"与"客户端配置问题"。只在服务器本机回环上发起请求。</p>
+  <div class="toolbar">
+    <button id="btnRun" type="button" class="primary">开始自检</button>
+    <span class="grow"></span>
+    <span class="muted small">自连基址 <span class="mono" id="kv-base">{{base}}</span></span>
+  </div>
+  <div id="msg" class="msg">尚未运行。点击"开始自检"。</div>
+</div>
+
+<div class="card">
+  <h2>汇总</h2>
+  <div class="grid">
+    <div class="stat">
+      <div class="k">通过 / 总数</div>
+      <div class="v" id="s-passed">-</div>
+      <div class="sub" id="s-total">未运行</div>
+    </div>
+    <div class="stat">
+      <div class="k">失败</div>
+      <div class="v" id="s-failed">-</div>
+      <div class="sub">失败不中断后续断言</div>
+    </div>
+    <div class="stat">
+      <div class="k">总耗时</div>
+      <div class="v" id="s-elapsed">-</div>
+      <div class="sub">13 条顺序执行，单条上限 8 秒</div>
+    </div>
+    <div class="stat">
+      <div class="k">临时账号</div>
+      <div class="v mono" id="s-account">-</div>
+      <div class="sub" id="s-clean">未运行</div>
+    </div>
+  </div>
+  <p class="muted small mt">断言覆盖：ALI 服务发现头、元数据（含无尾斜杠路径）、authenticate / validate / refresh / invalidate、profile、profiles/minecraft、join 与 hasJoined，以及"角色不存在要 204 不是 404""错误体不套 {ok,data} 信封"这类客户端最容易踩的语义。</p>
+</div>
+
+<div class="card">
+  <h2>逐条结果</h2>
+  <div id="state" class="empty">尚未运行。点击上方"开始自检"。</div>
+  <div class="table-wrap hidden" id="wrap">
+    <table class="zebra">
+      <thead><tr><th>#</th><th>断言</th><th>结果</th><th class="right">状态码</th><th class="right">耗时</th><th>详情</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+  <div class="small mt muted">整轮自检会临时创建一个 ygt 前缀账号，结束后立即删除（cleanedUp 如实反映是否删成功）。若整轮全是"连接被拒"，检查 server.json 的 bind 是否既不是 127.0.0.1 也不是 0.0.0.0（那样本机回环连不上自己）；若出现大量 403 / 429，先排查访问控制（注册开关）与登录失败限流是否把 127.0.0.1 一起挡了。</div>
+</div>
+</main>
+<script src="/panel/asset/wwwroot/panel.js"></script>
+<script>
+(function(){
+  var TKEY = 'xyl_admin';
+  var atoken = localStorage.getItem(TKEY);
+
+  var btn = document.getElementById('btnRun');
+  var msg = document.getElementById('msg');
+  var rows = document.getElementById('rows');
+  var wrap = document.getElementById('wrap');
+  var stateEl = document.getElementById('state');
+  var running = false;
+
+  function setMsg(text, cls){
+    msg.className = 'msg' + (cls ? ' ' + cls : '');
+    msg.textContent = text || '';
+  }
+
+  function setText(id, text){
+    var el = document.getElementById(id);
+    if (el) el.textContent = (text === null || text === undefined) ? '-' : String(text);
+  }
+
+  function errText(j){
+    if (!j || !j.error) return '未知错误';
+    return (j.error.code ? '[' + j.error.code + '] ' : '') + (j.error.message || '未知错误');
+  }
+
+  function fmtMs(v){
+    var n = Number(v);
+    if (!isFinite(n) || n < 0) n = 0;
+    return n < 1000 ? n + 'ms' : (Math.round(n / 100) / 10) + 's';
+  }
+
+  function cell(tr, text, cls){
+    var td = document.createElement('td');
+    if (cls) td.className = cls;
+    td.textContent = (text === null || text === undefined) ? '' : String(text);
+    tr.appendChild(td);
+    return td;
+  }
+
+  /* 一行断言结果：编号 / 断言名 / 通过失败徽章 / 状态码 / 耗时 / 详情片段 */
+  function rowOf(r){
+    var tr = document.createElement('tr');
+    cell(tr, (r.no === undefined || r.no === null) ? '-' : r.no, 'mono nowrap');
+
+    cell(tr, r.name || '', '');
+
+    var tdOk = cell(tr, '', 'nowrap');
+    var badge = document.createElement('span');
+    badge.className = 'badge ' + (r.ok ? 'ok' : 'err');
+    badge.textContent = r.ok ? '通过' : '失败';
+    tdOk.appendChild(badge);
+
+    cell(tr, r.status ? String(r.status) : '-', 'mono nowrap right');
+    cell(tr, fmtMs(r.ms), 'mono nowrap right');
+
+    var tdDetail = cell(tr, '', '');
+    var code = document.createElement('div');
+    code.className = 'code';
+    code.textContent = r.detail || '';
+    tdDetail.appendChild(code);
+    return tr;
+  }
+
+  function render(d){
+    rows.textContent = '';
+    var list = d.results || [];
+    for (var i = 0; i < list.length; i++) rows.appendChild(rowOf(list[i]));
+
+    if (list.length) {
+      wrap.classList.remove('hidden');
+      stateEl.classList.add('hidden');
+    } else {
+      wrap.classList.add('hidden');
+      stateEl.classList.remove('hidden');
+    }
+
+    var passed = Number(d.passed) || 0;
+    var total = Number(d.total) || 0;
+    var failed = Number(d.failed) || 0;
+
+    setText('s-passed', passed + ' / ' + total);
+    setText('s-total', total ? '共 ' + total + ' 条断言' : '未运行');
+    setText('s-failed', failed);
+    setText('s-elapsed', fmtMs(d.elapsedMs));
+    setText('s-account', d.account || '-');
+    setText('s-clean', d.cleanedUp === true ? '已删除临时账号' : '未能删除，请到用户管理手动清理');
+    if (d.base) setText('kv-base', d.base);
+  }
+
+  function run(){
+    if (running) return;
+    running = true;
+    btn.disabled = true;
+    setMsg('自检进行中：逐条断言顺序执行，单条上限 8 秒…');
+
+    fetch('/api/v1/admin/ygtest/run', {
+      method: 'POST',
+      headers: {'Authorization': 'Bearer ' + atoken, 'Content-Type': 'application/json'},
+      body: '{}',
+      cache: 'no-store'
+    }).then(function(res){
+      if (res.status === 401) {
+        atoken = null;
+        try { localStorage.removeItem(TKEY); } catch (e) { }
+        setMsg('管理员令牌无效或已过期，请先到 /admin 用管理员密码重新登录。', 'err');
+        return null;
+      }
+      return res.json().then(function(j){ return j; }, function(){ return null; });
+    }, function(){
+      setMsg('网络错误：无法连接服务端', 'err');
+      return null;
+    }).then(function(j){
+      running = false;
+      btn.disabled = false;
+      if (!j) return;
+      if (!j.ok) { setMsg('自检失败：' + errText(j), 'err'); return; }
+
+      var d = j.data || {};
+      render(d);
+      var failed = Number(d.failed) || 0;
+      var total = Number(d.total) || 0;
+      if (failed === 0) setMsg('全部 ' + total + ' 条断言通过（' + fmtMs(d.elapsedMs) + '）。');
+      else setMsg(failed + ' 条断言失败，明细见下表。', 'err');
+    });
+  }
+
+  btn.addEventListener('click', run);
+})();
+</script>
+</body>
+</html>

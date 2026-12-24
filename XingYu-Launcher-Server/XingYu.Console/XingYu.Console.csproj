@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 后端控制台：用户调用指令系统的交互入口（XingYu> 提示符）。 -->
+  <PropertyGroup>
+    <RootNamespace>XingYu.Console</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\XingYu.Command.System\XingYu.Command.System.csproj" />
+    <ProjectReference Include="..\XingYu.SDK\XingYu.SDK.csproj" />
+  </ItemGroup>
+</Project>

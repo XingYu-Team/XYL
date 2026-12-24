@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 插件系统：ALC 管理、manifest 校验、拓扑排序、装载/注销/热重载、路由属主、plugins-state.json。 -->
+  <PropertyGroup>
+    <RootNamespace>XingYu.PluginSystem</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\XingYu.SDK\XingYu.SDK.csproj" />
+    <ProjectReference Include="..\XingYu.Core.SDK\XingYu.Core.SDK.csproj" />
+  </ItemGroup>
+</Project>

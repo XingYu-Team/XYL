@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>关于 · XYL 管理台</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+<style>
+.muted{color:var(--muted)}
+#buildBox>span{padding:2px 0;word-break:break-all}
+#sumText{margin:0}
+</style>
+</head>
+<body>
+<div id="xyl-nav"></div>
+<main>
+<div class="toolbar">
+  <button id="btnRefresh" type="button">刷新构建信息</button>
+  <button id="btnCopy" type="button">复制为纯文本</button>
+  <span class="small muted" id="copyMsg"></span>
+</div>
+<div id="errBox" class="msg"></div>
+
+<div class="card">
+  <h1>XYL</h1>
+  <p class="muted">Minecraft 外置登录服务端（Yggdrasil / authlib-injector）+ 内置管理面板</p>
+  <div class="row">
+    <span class="badge ok" id="badgeVersion">版本 {{version}}</span>
+    <span class="badge info" id="featBadge">面板功能 - 个</span>
+    <span class="badge" id="badgeUptime">已运行 -</span>
+    <span class="badge" id="badgeStarted">启动于 -</span>
+  </div>
+</div>
+
+<div class="card">
+  <h2>构建与服务信息</h2>
+  <div class="kv" id="buildBox">
+    <span class="k">状态</span><span class="muted">正在读取…（需要管理台登录）</span>
+  </div>
+  <p class="small muted mt">数据全部取自本进程；时间按浏览器本地时区显示。</p>
+</div>
+
+<div class="card">
+  <h2>面板功能区</h2>
+  <p class="small muted">当前进程已装配的功能模块，总数 = <span id="featTotal">-</span>。
+    新增功能只需新增一个 Feature 文件，无需改动任何既有文件。</p>
+  <div class="table-wrap">
+    <table class="zebra">
+      <thead>
+        <tr><th class="nowrap">ID</th><th>名称</th></tr>
+      </thead>
+      <tbody id="featureRows">
+
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card">
+  <h2>接口能力</h2>
+  <div class="kv">
+    <span class="k">Yggdrasil 前缀</span>
+    <span><a class="mono" href="/api/yggdrasil/">/api/yggdrasil/</a></span>
+    <span class="k">ALI 头</span>
+    <span><span class="mono">X-Authlib-Injector-API-Location: /api/yggdrasil/</span>
+      <span class="small muted">启动器据此自动发现 Yggdrasil 前缀，无需手写完整 API 路径。</span></span>
+    <span class="k">健康检查</span>
+    <span><a class="mono" href="/api/v1/health">/api/v1/health</a></span>
+    <span class="k">公开状态页</span>
+    <span><a class="mono" href="/status">/status</a></span>
+    <span class="k">公告页</span>
+    <span><a class="mono" href="/notice">/notice</a></span>
+  </div>
+  <p class="small muted mt">以上均为相对路径，换域名或端口后无需修改。</p>
+</div>
+
+<div class="card">
+  <h2>文档索引</h2>
+  <div class="table-wrap">
+    <table class="zebra">
+      <thead>
+        <tr><th class="nowrap">路径</th><th>用途</th></tr>
+      </thead>
+      <tbody id="docRows">
+
+      </tbody>
+    </table>
+  </div>
+  <p class="small muted mt">只列仓库内相对路径，本页不读取文档内容。</p>
+</div>
+
+<div class="card">
+  <h2>复制为纯文本</h2>
+  <p class="small muted">点上方按钮复制当前构建摘要（纯文本，不含任何管理员凭据）。</p>
+  <pre class="code hidden" id="sumText"></pre>
+</div>
+
+<p class="small muted">本页不联网检查更新：所有信息都来自当前进程与本地程序集文件，不访问任何外部服务。</p>
+</main>
+<script src="/panel/asset/wwwroot/panel.js"></script>
+<script>
+(function () {
+    'use strict';
+
+    var TOKEN_KEY = 'xyl_admin';
+    var token = null;
+    var lastData = null;
+
+    function el(id) {
+        return document.getElementById(id);
+    }
+
+    function pad2(n) {
+        return n < 10 ? '0' + n : '' + n;
+    }
+
+    function fmtFull(unix) {
+        if (!unix) return '-';
+        var d = new Date(unix * 1000);
+        return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) +
+            ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+    }
+
+    function fmtDur(seconds) {
+        var s = Math.floor(Number(seconds) || 0);
+        if (s < 0) s = 0;
+        var d = Math.floor(s / 86400);
+        var h = Math.floor(s % 86400 / 3600);
+        var m = Math.floor(s % 3600 / 60);
+        var sec = s % 60;
+        if (d > 0) return d + 'd' + pad2(h) + 'h' + pad2(m) + 'm' + pad2(sec) + 's';
+        if (h > 0) return h + 'h' + pad2(m) + 'm' + pad2(sec) + 's';
+        if (m > 0) return m + 'm' + pad2(sec) + 's';
+        return sec + 's';
+    }
+
+    function readToken() {
+        try {
+            token = localStorage.getItem(TOKEN_KEY);
+        } catch (e) {
+            token = null;
+        }
+        return token;
+    }
+
+    function headers() {
+        return token ? { 'Authorization': 'Bearer ' + token } : {};
+    }
+
+    function showError(msg) {
+        var box = el('errBox');
+        if (!box) return;
+        box.className = 'msg err';
+        box.textContent = msg;
+    }
+
+    function clearError() {
+        var box = el('errBox');
+        if (!box) return;
+        box.className = 'msg';
+        box.textContent = '';
+    }
+
+    function setCopyMsg(text, ok) {
+        var box = el('copyMsg');
+        if (!box) return;
+        box.className = ok ? 'small msg ok' : 'small msg err';
+        box.textContent = text;
+    }
+
+    function kvRow(box, key, value) {
+        var k = document.createElement('span');
+        k.className = 'k';
+        k.textContent = key;
+        var v = document.createElement('span');
+        v.className = 'mono small';
+        if (value === null || value === undefined || value === '') {
+            v.textContent = '-';
+        } else {
+            v.textContent = String(value);
+        }
+        box.appendChild(k);
+        box.appendChild(v);
+    }
+
+    function renderBuild(d) {
+        var box = el('buildBox');
+        if (!box) return;
+        box.textContent = '';
+        kvRow(box, '服务端版本', d.serverVersion);
+        kvRow(box, '程序集版本', d.assemblyVersion);
+        kvRow(box, '构建时间', fmtFull(d.buildTime));
+        kvRow(box, '.NET 运行时', d.framework);
+        kvRow(box, '操作系统', d.os);
+        kvRow(box, '进程架构', d.arch);
+        kvRow(box, '进程 PID', d.processId);
+        kvRow(box, '进程启动时间', fmtFull(d.startedAt));
+        kvRow(box, '运行时长', fmtDur(d.uptimeSec));
+    }
+
+    /* 摘要纯文本：只拼已拿到的字段，不含凭据、不含服务器本地路径 */
+    function summary(d) {
+        var lines = [];
+        lines.push((d.name || 'XYL') + ' ' + (d.serverVersion || '-') + ' —— ' + (d.tagline || ''));
+        lines.push('程序集版本: ' + (d.assemblyVersion || '-'));
+        lines.push('构建时间: ' + fmtFull(d.buildTime));
+        lines.push('.NET 运行时: ' + (d.framework || '-'));
+        lines.push('操作系统: ' + (d.os || '-'));
+        lines.push('进程架构: ' + (d.arch || '-'));
+        lines.push('进程 PID: ' + (d.processId === undefined || d.processId === null ? '-' : d.processId));
+        lines.push('进程启动时间: ' + fmtFull(d.startedAt));
+        lines.push('运行时长: ' + fmtDur(d.uptimeSec));
+
+        var f = d.features || {};
+        var items = f.items || [];
+        var ids = [];
+        for (var i = 0; i < items.length; i++) {
+            ids.push(items[i].id + '=' + items[i].title);
+        }
+        lines.push('面板功能(' + (f.count === undefined || f.count === null ? items.length : f.count) + '): ' +
+            (ids.length ? ids.join(', ') : '-'));
+
+        var e = d.endpoints || {};
+        lines.push('Yggdrasil: ' + (e.yggdrasil || '-'));
+        lines.push('健康检查: ' + (e.health || '-'));
+        lines.push('公开状态页: ' + (e.status || '-'));
+        lines.push('公告页: ' + (e.notice || '-'));
+        lines.push('本信息由服务端本地采集，不联网检查更新。');
+        return lines.join('\n');
+    }
+
+    function load() {
+        if (!readToken()) {
+            showError('尚未登录管理台：请先打开 /admin 完成管理员登录，再点"刷新构建信息"。');
+            return;
+        }
+        clearError();
+        fetch('/api/v1/admin/about', { headers: headers(), cache: 'no-store' })
+            .then(function (r) {
+                if (r.status === 401) {
+                    token = null;
+                    try {
+                        localStorage.removeItem(TOKEN_KEY);
+                    } catch (e) {
+                        /* 忽略：localStorage 不可用时只影响自动重登 */
+                    }
+                    location.replace('/admin');
+                    return null;
+                }
+                return r.json();
+            })
+            .then(function (j) {
+                if (!j) return;
+                if (!j.ok || !j.data) {
+                    var m = (j.error && j.error.message) ? j.error.message : '响应缺少 data';
+                    showError('构建信息读取失败：' + m);
+                    return;
+                }
+                lastData = j.data;
+                renderBuild(lastData);
+                renderTables(lastData);
+            })
+            .catch(function (err) {
+                showError('构建信息请求失败（网络中断或服务端异常）：' + err);
+            });
+    }
+
+    function legacyCopy(text) {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', 'readonly');
+        ta.style.position = 'fixed';
+        ta.style.top = '-1000px';
+        document.body.appendChild(ta);
+        var ok = false;
+        try {
+            ta.select();
+            ok = document.execCommand('copy');
+        } catch (e) {
+            ok = false;
+        }
+        document.body.removeChild(ta);
+        return ok;
+    }
+
+    /* 复制失败时把摘要展开，让用户手动选中复制 */
+    function revealSummary(text) {
+        var pre = el('sumText');
+        if (!pre) return;
+        pre.textContent = text;
+        pre.className = 'code';
+    }
+
+    function copySummary() {
+        if (!lastData) {
+            setCopyMsg('还没取到构建信息：请先登录管理台并点"刷新构建信息"。', false);
+            return;
+        }
+        var text = summary(lastData);
+        var pre = el('sumText');
+        if (pre) pre.textContent = text;
+
+        var nav = window.navigator;
+        var clip = nav ? nav.clipboard : null;
+        if (clip && clip.writeText) {
+            clip.writeText(text).then(function () {
+                setCopyMsg('已复制到剪贴板。', true);
+            })['catch'](function () {
+                if (legacyCopy(text)) {
+                    setCopyMsg('已复制到剪贴板。', true);
+                } else {
+                    revealSummary(text);
+                    setCopyMsg('浏览器拒绝了剪贴板写入：摘要已展开，请手动选中复制。', false);
+                }
+            });
+            return;
+        }
+        if (legacyCopy(text)) {
+            setCopyMsg('已复制到剪贴板。', true);
+        } else {
+            revealSummary(text);
+            setCopyMsg('当前浏览器不支持自动复制：摘要已展开，请手动选中复制。', false);
+        }
+    }
+
+    function boot() {
+        var refreshBtn = el('btnRefresh');
+        var copyBtn = el('btnCopy');
+        if (refreshBtn) refreshBtn.onclick = function () { load(); };
+        if (copyBtn) copyBtn.onclick = copySummary;
+        load();
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', boot);
+    } else {
+        boot();
+    }
+})();
+</script>
+</body>
+</html>

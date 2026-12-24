@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{title}}</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+</head>
+<body>
+<div id="xyl-nav">{{> nav}}</div>
+<main>
+  <div class="card" style="max-width:420px;margin:40px auto">
+    <h1>登录 XYL</h1>
+    <form id="f" autocomplete="on">
+      <label for="u">用户名</label>
+      <input id="u" name="username" autocomplete="username" maxlength="16" required>
+      <label for="p">密码</label>
+      <input id="p" name="password" type="password" autocomplete="current-password" maxlength="64" required>
+      <div class="mt"><button class="primary" type="submit">登录</button></div>
+    </form>
+    <div id="msg" class="msg"></div>
+  </div>
+</main>
+<script src="/panel/asset/wwwroot/panel.js"></script>
+<script src="/panel/asset/wwwroot/login.js"></script>
+</body>
+</html>

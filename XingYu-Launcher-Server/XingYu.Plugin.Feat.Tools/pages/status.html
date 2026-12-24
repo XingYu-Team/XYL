@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>服务状态 · XYL</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+</head>
+<body>
+<div id="xyl-nav"></div>
+<main>
+<div class="card">
+<h1>服务状态</h1>
+  <div class="flex"><span class="dot on" id="dot"></span><strong id="statusText">服务运行中</strong><span class="muted small">已持续运行 <span class="mono" id="statusUptime">-</span></span></div>
+  <p class="muted small mt">本页公开访问、无需登录，每 10 秒自动刷新，只展示服务运行概况。</p>
+</div>
+
+<div class="grid">
+  <div class="stat">
+    <div class="k">运行时长</div>
+    <div class="v" id="uptime">-</div>
+  </div>
+  <div class="stat">
+    <div class="k">注册账号数</div>
+    <div class="v" id="users">-</div>
+  </div>
+  <div class="stat">
+    <div class="k">在线人数</div>
+    <div class="v" id="online">-</div>
+    <div class="sub">有活跃登录令牌的账号（去重）</div>
+  </div>
+  <div class="stat">
+    <div class="k">缓存版本数</div>
+    <div class="v" id="versions">-</div>
+    <div class="sub">已代理并落盘的版本元数据</div>
+  </div>
+  <div class="stat">
+    <div class="k">最近 60 秒请求数</div>
+    <div class="v" id="requests60">-</div>
+    <div class="sub" id="requestsTotalSub">累计 - 次</div>
+  </div>
+</div>
+
+<div class="card">
+<h2>服务信息</h2>
+<div class="kv">
+  <span class="k">服务名</span><span>XYL</span>
+  <span class="k">实现版本</span><span class="mono">xyl-server {{version}}</span>
+  <span class="k">当前时间</span><span class="mono" id="nowTime">-</span>
+  <span class="k">时区</span><span class="mono">-</span>
+  <span class="k">启动时间</span><span class="mono" id="startedAt">-</span>
+</div>
+</div>
+
+<div class="card">
+<h2>API 端点</h2>
+<p class="muted small">全部为相对路径，换域名或端口后无需修改。HTML 页面响应会附带 <span class="mono">X-Authlib-Injector-API-Location: /api/yggdrasil/</span>，启动器据此自动发现 Yggdrasil 前缀。</p>
+<div class="kv">
+  <span class="k">Yggdrasil 元数据</span><span class="mono">/api/yggdrasil/</span>
+  <span class="k">认证（登录/刷新令牌）</span><span class="mono">/api/yggdrasil/authserver/authenticate</span>
+  <span class="k">会话（join / hasJoined / profile）</span><span class="mono">/api/yggdrasil/sessionserver/session/minecraft/</span>
+  <span class="k">角色批量查询</span><span class="mono">/api/yggdrasil/api/profiles/minecraft</span>
+  <span class="k">健康检查</span><span class="mono">/api/v1/health</span>
+</div>
+</div>
+
+<div class="card">
+<h2>外置登录接入说明</h2>
+<p>在启动器或客户端的 JVM 参数里加下面这一行，地址填你访问本服务的基址：</p>
+<div class="code" id="injectCmd">-javaagent:authlib-injector.jar=&lt;本服务地址&gt;</div>
+<p class="muted small mt">把本页地址去掉 <span class="mono">/status</span> 后填进去即可；启动器会自动通过 ALI 头发现 <span class="mono">/api/yggdrasil/</span> 前缀，无需手写完整 API 路径。</p>
+<p class="muted small">当前访问地址：<span class="mono" id="originText">（需要启用 JavaScript）</span></p>
+</div>
+
+<div class="card">
+<h2>客户端连接信息</h2>
+<div class="kv">
+  <span class="k">服务器地址</span><span class="mono">（占位）请填写你自己的游戏服地址</span>
+  <span class="k">说明</span><span>本服务端只提供登录认证与版本元数据，不包含游戏服</span>
+  <span class="k">登录方式</span><span>外置登录（authlib-injector）</span>
+  <span class="k">服务能力</span><span>账号认证、角色查询、会话校验、版本元数据代理</span>
+</div>
+</div>
+</main>
+<script src="/panel/asset/wwwroot/panel.js"></script>
+<script>
+(function(){
+  var dot=document.getElementById('dot');
+  var statusText=document.getElementById('statusText');
+  var statusUptime=document.getElementById('statusUptime');
+  var uptimeEl=document.getElementById('uptime');
+  var usersEl=document.getElementById('users');
+  var onlineEl=document.getElementById('online');
+  var versionsEl=document.getElementById('versions');
+  var req60El=document.getElementById('requests60');
+  var reqTotalEl=document.getElementById('requestsTotalSub');
+  var nowEl=document.getElementById('nowTime');
+  var startedEl=document.getElementById('startedAt');
+  var cmdEl=document.getElementById('injectCmd');
+  var originEl=document.getElementById('originText');
+
+  function setText(el,text){ if(el){ el.textContent=text; } }
+
+  function pad2(n){ return n<10 ? '0'+n : ''+n; }
+
+  function fmtTime(sec){
+    if(!sec){ return '-'; }
+    var d=new Date(sec*1000);
+    return d.getFullYear()+'-'+pad2(d.getMonth()+1)+'-'+pad2(d.getDate())+' '+
+      pad2(d.getHours())+':'+pad2(d.getMinutes())+':'+pad2(d.getSeconds());
+  }
+
+  /* 与 Shell.Duration 同一格式：1d02h03m04s / 2h03m04s / 3m04s / 4s */
+  function fmtDuration(sec){
+    var t=Number(sec);
+    if(!isFinite(t)||t<0){ t=0; }
+    t=Math.floor(t);
+    var d=Math.floor(t/86400);
+    var h=Math.floor(t%86400/3600);
+    var m=Math.floor(t%3600/60);
+    var s=t%60;
+    if(d>0){ return d+'d'+pad2(h)+'h'+pad2(m)+'m'+pad2(s)+'s'; }
+    if(h>0){ return h+'h'+pad2(m)+'m'+pad2(s)+'s'; }
+    if(m>0){ return m+'m'+pad2(s)+'s'; }
+    return s+'s';
+  }
+
+  function apply(d){
+    dot.className='dot on';
+    setText(statusText,'服务运行中');
+    setText(statusUptime,fmtDuration(d.uptimeSec));
+    setText(uptimeEl,fmtDuration(d.uptimeSec));
+    setText(usersEl,String(d.users));
+    setText(onlineEl,String(d.online));
+    setText(versionsEl,String(d.versionsCached));
+    setText(req60El,String(d.requests60));
+    setText(reqTotalEl,'累计 '+d.requestsTotal+' 次');
+    setText(nowEl,fmtTime(d.now));
+    setText(startedEl,fmtTime(d.startedAt));
+  }
+
+  /* 刷新失败只把圆点变灰并提示，不动其他已显示的数字，页面绝不整页重载 */
+  function fail(){
+    dot.className='dot';
+    setText(statusText,'暂时无法获取状态');
+  }
+
+  function refresh(){
+    if(typeof fetch!=='function'){ return; }
+    fetch('/api/v1/status',{cache:'no-store'}).then(function(r){
+      return r.json();
+    }).then(function(j){
+      if(!j||j.ok!==true||!j.data||typeof j.data.uptimeSec!=='number'){ fail(); return; }
+      apply(j.data);
+    }).catch(function(){ fail(); });
+  }
+
+  /* 用当前访问地址拼接入参数：location.origin 天然不含 /status 路径 */
+  if(cmdEl){ setText(cmdEl,'-javaagent:authlib-injector.jar='+location.origin); }
+  if(originEl){ setText(originEl,location.origin); }
+
+  refresh();
+  setInterval(refresh,10000);
+})();
+</script>
+</body>
+</html>

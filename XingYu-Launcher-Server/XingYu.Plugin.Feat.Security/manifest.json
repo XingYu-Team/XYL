@@ -1,0 +1,9 @@
+{
+  "id": "feat.security",
+  "name": "安全",
+  "version": "0.2.0",
+  "tier": 3,
+  "depends": ["platform", "panelcore"],
+  "entry": "XingYu.Plugins.Feat.Security.SecurityPlugin",
+  "sha256": ""
+}

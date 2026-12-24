@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>封禁管理 · XYL 管理台</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+
+</head>
+<body>
+<div id="xyl-nav"></div>
+<main>
+<div class="card"><div class="flex small"><span class="badge info">保留账号 · 禁止登录</span><span class="grow muted">封禁只拦登录，不删账号：UUID 与存档身份保持不变，解封后立刻恢复正常。生效中的封禁会在登录前置钩子里拦下两条认证接口，并同时吊销该账号现有令牌（踢下线）。</span></div></div>
+  <div class="grid">
+    <div class="stat">
+      <div class="k">生效中封禁</div>
+      <div class="v" id="stActive">-</div>
+      <div class="sub">不含已过期</div>
+    </div>
+    <div class="stat">
+      <div class="k">永久封禁</div>
+      <div class="v" id="stPerm">-</div>
+      <div class="sub">到期时间为"永久"</div>
+    </div>
+    <div class="stat">
+      <div class="k">已过期（未清理）</div>
+      <div class="v" id="stExpired">-</div>
+      <div class="sub">下次读取时自动清理</div>
+    </div>
+    <div class="stat">
+      <div class="k">总账号数</div>
+      <div class="v" id="stUsers">-</div>
+      <div class="sub">users.json 内的账号</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>新增封禁</h2>
+    <div class="small muted">账号必须已经存在（封禁不会创建账号）。原因只做纯文本保存，最多 200 字；时长可选 0（永久）。</div>
+    <div class="grid-2 mt">
+      <div>
+        <label for="username">用户名</label>
+        <input id="username" type="text" maxlength="16" autocomplete="off" placeholder="3-16 位字母、数字或下划线">
+      </div>
+      <div>
+        <label for="pickUser">从已有账号选择</label>
+        <select id="pickUser"><option value="">（加载中…）</option></select>
+      </div>
+    </div>
+    <div class="grid-2 mt">
+      <div>
+        <label for="reason">原因（纯文本，≤200 字）</label>
+        <input id="reason" type="text" maxlength="200" autocomplete="off" placeholder="例如：使用作弊客户端">
+      </div>
+      <div>
+        <label for="duration">时长</label>
+        <select id="duration">
+          <option value="60">1 小时</option>
+          <option value="1440">1 天</option>
+          <option value="10080" selected>7 天</option>
+          <option value="43200">30 天</option>
+          <option value="0">永久</option>
+        </select>
+      </div>
+    </div>
+    <div class="row mt">
+      <button class="primary" id="btnBan" type="button">封禁并踢下线</button>
+      <span class="small muted">封禁同时会吊销该账号的全部令牌，返回的吊销数会显示在这里。</span>
+    </div>
+    <div id="addMsg" class="msg"></div>
+  </div>
+
+  <div class="card">
+    <h2>封禁列表</h2>
+    <div class="toolbar">
+      <button id="btnRefresh" type="button">刷新</button>
+      <span class="grow"></span>
+      <span class="small muted">剩余时长每 30 秒自动刷新（按封禁时间新 → 旧）</span>
+    </div>
+    <div class="table-wrap">
+      <table class="zebra">
+        <thead><tr><th>用户名</th><th>原因</th><th>封禁时间</th><th>到期时间</th><th>剩余时长</th><th class="right">操作</th></tr></thead>
+        <tbody id="banBody"><tr><td class="empty" colspan="6">加载中…</td></tr></tbody>
+      </table>
+    </div>
+    <div id="msg" class="msg"></div>
+  </div>
+</main>
+<script src="/panel/asset/wwwroot/panel.js"></script>
+<script>
+(function(){
+  'use strict';
+  var TKEY = 'xyl_admin';
+  var token = localStorage.getItem(TKEY);
+  var msg = document.getElementById('msg');
+  var addMsg = document.getElementById('addMsg');
+  var inpName = document.getElementById('username');
+  var inpReason = document.getElementById('reason');
+  var selDuration = document.getElementById('duration');
+  var selPick = document.getElementById('pickUser');
+  var banBody = document.getElementById('banBody');
+  var btnBan = document.getElementById('btnBan');
+  var btnRefresh = document.getElementById('btnRefresh');
+  var data = null;      // 最近一次接口返回的 data
+  var timer = null;
+  var usersKey = '';    // 下拉列表的内容指纹，避免每次刷新都重建（打断正在选的人）
+
+  function hdr(){ return {'Authorization': 'Bearer ' + token}; }
+
+  function setMsg(el, text, cls){
+    if (!el) return;
+    el.className = 'msg' + (cls ? ' ' + cls : '');
+    el.textContent = text || '';
+  }
+
+  function errText(j){
+    if (!j || !j.error) return '未知错误';
+    return (j.error.code ? '[' + j.error.code + '] ' : '') + (j.error.message || '未知错误');
+  }
+
+  function pad(n){ return n < 10 ? '0' + n : '' + n; }
+
+  // 与服务端 Shell.Duration 保持一致的秒数格式
+  function dur(sec){
+    var v = Math.floor(Number(sec) || 0);
+    if (v < 0) v = 0;
+    var d = Math.floor(v / 86400), h = Math.floor(v % 86400 / 3600);
+    var m = Math.floor(v % 3600 / 60), s = v % 60;
+    if (d > 0) return d + 'd' + pad(h) + 'h' + pad(m) + 'm' + pad(s) + 's';
+    if (h > 0) return h + 'h' + pad(m) + 'm' + pad(s) + 's';
+    if (m > 0) return m + 'm' + pad(s) + 's';
+    return s + 's';
+  }
+
+  function stamp(ts){
+    var v = Number(ts) || 0;
+    if (v <= 0) return '-';
+    return new Date(v * 1000).toLocaleString();
+  }
+
+  // 到期时间：0 表示永久
+  function time(ts){
+    var v = Number(ts) || 0;
+    if (v <= 0) return '永久';
+    return new Date(v * 1000).toLocaleString();
+  }
+
+  function cell(tr, text, cls){
+    var td = document.createElement('td');
+    if (cls) td.className = cls;
+    td.textContent = text;
+    tr.appendChild(td);
+    return td;
+  }
+
+  function emptyRow(tb, cols, text){
+    var tr = document.createElement('tr');
+    var td = document.createElement('td');
+    td.colSpan = cols;
+    td.className = 'empty';
+    td.textContent = text;
+    tr.appendChild(td);
+    tb.appendChild(tr);
+  }
+
+  function stopTimer(){ if (timer) { window.clearInterval(timer); timer = null; } }
+
+  function fail401(){
+    token = null;
+    try { localStorage.removeItem(TKEY); } catch (e) { }
+    stopTimer();
+    setMsg(msg, '管理员令牌无效或已过期，正在跳转登录…', 'err');
+    location.replace('/admin');
+  }
+
+  // 统一请求：401 就地提示并清掉本地令牌；成功返回信封对象，解析失败返回 null
+  function api(url, payload){
+    var opt = {headers: hdr()};
+    if (payload) {
+      opt.method = 'POST';
+      opt.headers['Content-Type'] = 'application/json';
+      opt.body = JSON.stringify(payload);
+    }
+    return fetch(url, opt).then(function(r){
+      if (r.status === 401) { fail401(); return null; }
+      return r.json().then(function(j){ return j; }, function(){ return null; });
+    });
+  }
+
+  function setStat(id, value){
+    var el = document.getElementById(id);
+    if (el) el.textContent = value;
+  }
+
+  function renderStats(){
+    if (!data) return;
+    setStat('stActive', String(data.active === undefined ? '-' : data.active));
+    setStat('stPerm', String(data.permanent === undefined ? '-' : data.permanent));
+    setStat('stExpired', String(data.expired === undefined ? '-' : data.expired));
+    setStat('stUsers', String(data.userCount === undefined ? '-' : data.userCount));
+  }
+
+  // 下拉只放账号名；重建前比对指纹，避免每次 30 秒刷新都清掉用户正在选的项
+  function renderPick(){
+    var list = (data && data.users) ? data.users : [];
+    var key = list.join('\u0001');
+    if (key === usersKey) return;
+    usersKey = key;
+    var keep = selPick.value;
+    selPick.textContent = '';
+    var first = document.createElement('option');
+    first.value = '';
+    first.textContent = list.length ? '（选择一个已有账号）' : '（没有可选的账号，请手工输入）';
+    selPick.appendChild(first);
+    for (var i = 0; i < list.length; i++) {
+      var op = document.createElement('option');
+      op.value = String(list[i]);
+      op.textContent = String(list[i]);
+      selPick.appendChild(op);
+    }
+    if (keep) selPick.value = keep;
+  }
+
+  function bindLift(name){
+    return function(){ lift(name); };
+  }
+
+  function bindExtend(name){
+    return function(){ extend(name); };
+  }
+
+  function renderList(){
+    banBody.textContent = '';
+    var list = (data && data.items) ? data.items : [];
+    if (!list.length) {
+      emptyRow(banBody, 6, '当前没有生效中的封禁');
+      return;
+    }
+    for (var i = 0; i < list.length; i++) {
+      var it = list[i];
+      var name = String(it.username || '');
+      var perm = !(Number(it.expiresAt) > 0);
+      var tr = document.createElement('tr');
+      cell(tr, name || '-');
+      var r = String(it.reason || '');
+      cell(tr, r ? r : '（未填写）', 'small');
+      cell(tr, stamp(it.bannedAt), 'nowrap');
+      cell(tr, perm ? '永久' : time(it.expiresAt), 'nowrap');
+      cell(tr, perm ? '永久' : dur(it.remainingSec), 'nowrap mono');
+      var actions = cell(tr, '', 'right nowrap');
+      var bLift = document.createElement('button');
+      bLift.type = 'button';
+      bLift.textContent = '解封';
+      bLift.onclick = bindLift(name);
+      actions.appendChild(bLift);
+      actions.appendChild(document.createTextNode(' '));
+      var bExt = document.createElement('button');
+      bExt.type = 'button';
+      bExt.className = 'primary';
+      bExt.textContent = '延长 7 天';
+      bExt.onclick = bindExtend(name);
+      if (perm) bExt.disabled = true;   // 永久封禁延长没有意义
+      actions.appendChild(bExt);
+      banBody.appendChild(tr);
+    }
+  }
+
+  function render(){
+    renderStats();
+    renderPick();
+    renderList();
+  }
+
+  function load(quiet){
+    if (!token) {
+      setMsg(msg, '尚未登录管理台：请先打开 /admin 用管理员密码登录，再回到本页。', 'err');
+      stopTimer();
+      return null;
+    }
+    if (!quiet) setMsg(msg, '加载中…', '');
+    return api('/api/v1/admin/bans').then(function(j){
+      if (!j) return;
+      if (!j.ok) { setMsg(msg, '加载失败：' + errText(j), 'err'); return; }
+      data = j.data || {};
+      render();
+      if (!quiet) setMsg(msg, '', '');
+    }).catch(function(err){
+      setMsg(msg, '网络错误：' + err, 'err');
+    });
+  }
+
+  function doBan(){
+    var name = inpName.value.replace(/^\s+|\s+$/g, '');
+    if (!name) { setMsg(addMsg, '请填写用户名', 'err'); return; }
+    if (!/^[A-Za-z0-9_]{3,16}$/.test(name)) {
+      setMsg(addMsg, '用户名需为 3-16 位，仅允许字母、数字和下划线', 'err');
+      return;
+    }
+    var reason = inpReason.value.replace(/^\s+|\s+$/g, '');
+    if (reason.length > 200) { setMsg(addMsg, '原因最多 200 字', 'err'); return; }
+    var minutes = parseInt(selDuration.value, 10);
+    if (isNaN(minutes)) minutes = 0;
+    setMsg(addMsg, '提交中…', '');
+    api('/api/v1/admin/bans/add', {username: name, reason: reason, durationMinutes: minutes}).then(function(j){
+      if (!j) return;
+      if (!j.ok) { setMsg(addMsg, '封禁失败：' + errText(j), 'err'); return; }
+      var d = j.data || {};
+      setMsg(addMsg, '已封禁「' + (d.username || name) + '」（到期：' + time(d.expiresAt) +
+             '），同时踢下线 ' + (d.revokedTokens || 0) + ' 个令牌', 'ok');
+      return load(true);
+    }).catch(function(err){ setMsg(addMsg, '网络错误：' + err, 'err'); });
+  }
+
+  function lift(name){
+    if (!name) return;
+    if (!window.confirm('确定解除「' + name + '」的封禁？解封后该账号可以立刻重新登录（不会自动踢掉已登录会话）。')) return;
+    api('/api/v1/admin/bans/lift', {username: name}).then(function(j){
+      if (!j) return;
+      if (!j.ok) { setMsg(msg, '解封失败：' + errText(j), 'err'); return; }
+      setMsg(msg, '已解除「' + name + '」的封禁', 'ok');
+      return load(true);
+    }).catch(function(err){ setMsg(msg, '网络错误：' + err, 'err'); });
+  }
+
+  function extend(name){
+    if (!name) return;
+    if (!window.confirm('确定把「' + name + '」的封禁延长 7 天？（永久封禁不受影响）')) return;
+    api('/api/v1/admin/bans/extend', {username: name, extraMinutes: 10080}).then(function(j){
+      if (!j) return;
+      if (!j.ok) { setMsg(msg, '延长失败：' + errText(j), 'err'); return; }
+      var d = j.data || {};
+      setMsg(msg, '已延长「' + name + '」的封禁，新到期时间：' + time(d.expiresAt), 'ok');
+      return load(true);
+    }).catch(function(err){ setMsg(msg, '网络错误：' + err, 'err'); });
+  }
+
+  selPick.onchange = function(){
+    if (selPick.value) inpName.value = selPick.value;
+  };
+  btnBan.onclick = doBan;
+  btnRefresh.onclick = function(){ load(false); };
+  window.addEventListener('beforeunload', stopTimer);
+
+  if (token) {
+    load(false);
+    timer = null;
+  } else {
+    setMsg(msg, '尚未登录管理台：请先打开 /admin 用管理员密码登录，再回到本页。', 'err');
+  }
+})();
+</script>
+</body>
+</html>

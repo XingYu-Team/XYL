@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>我的皮肤 · XYL 管理台</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+
+<style>
+img.skin-preview{width:128px;height:128px;image-rendering:pixelated;border:1px solid #d0d7de;border-radius:4px;background:#f6f8fa;display:block;margin-top:10px}
+</style>
+</head>
+<body>
+<div id="xyl-nav"></div>
+<main>
+<div class="card">
+  <h1>我的皮肤</h1>
+  <p class="muted small">皮肤存在服务端，换一张不需要再私聊服主。要求：PNG 格式、64x64 或 64x32 像素、不超过 256KB。
+  当前账号由登录令牌决定——本页不需要、也不会提交任何用户名。</p>
+  <div id="notice" class="msg hidden"></div>
+  <div class="grid">
+    <div class="stat">
+      <div class="k">当前皮肤</div>
+      <div class="v" id="s-state">-</div>
+      <div class="sub" id="s-sub">-</div>
+    </div>
+    <div class="stat">
+      <div class="k">模型</div>
+      <div class="v" id="s-model">-</div>
+      <div class="sub">classic（经典）/ slim（纤细）</div>
+    </div>
+    <div class="stat">
+      <div class="k">更新时间</div>
+      <div class="v" id="s-time" style="font-size:16px">-</div>
+      <div class="sub">服务器本地时间</div>
+    </div>
+    <div class="stat">
+      <div class="k">今日已上传</div>
+      <div class="v" id="s-quota">-</div>
+      <div class="sub" id="s-quota-sub">每日上限由服主设定</div>
+    </div>
+  </div>
+  <img id="s-preview" class="skin-preview hidden" alt="当前皮肤预览">
+</div>
+
+<div class="card">
+  <h2>上传新皮肤</h2>
+  <p class="muted small">选择一张 PNG 后点上传：会立刻替换当前皮肤，旧皮肤无法恢复。上传次数用完需要等明天。</p>
+  <div class="toolbar">
+    <input id="f-file" type="file" accept="image/png">
+    <select id="f-model">
+      <option value="classic">classic（经典，4 格手臂）</option>
+      <option value="slim">slim（纤细，3 格手臂）</option>
+    </select>
+    <button id="btnUpload" type="button" class="primary">上传</button>
+    <span class="grow"></span>
+    <span class="small muted" id="f-note">-</span>
+  </div>
+  <div id="msg" class="msg"></div>
+</div>
+
+<div class="card">
+  <h2>删除我的皮肤</h2>
+  <p class="muted small">删除后你在游戏里会恢复默认外观，且无法恢复文件；删掉之后可以重新上传（受每日次数限制）。</p>
+  <div class="toolbar">
+    <button id="btnDelete" type="button" class="danger">删除我的皮肤</button>
+    <button id="btnReload" type="button">刷新</button>
+  </div>
+  <div id="delMsg" class="msg"></div>
+</div>
+</main>
+<script src="/panel/asset/wwwroot/panel.js"></script>
+<script>
+(function(){
+  'use strict';
+
+  var TKEY = 'xyl_token';
+  var token = localStorage.getItem(TKEY);
+  if (!token) { location.href = '/auth/login'; return; }
+
+  var MAX_SKIN = 262144;   // 256KB，与服务端 SkinStore 的上限一致
+
+  var notice = document.getElementById('notice');
+  var msg = document.getElementById('msg');
+  var delMsg = document.getElementById('delMsg');
+  var preview = document.getElementById('s-preview');
+  var fFile = document.getElementById('f-file');
+  var fModel = document.getElementById('f-model');
+  var fNote = document.getElementById('f-note');
+  var btnUpload = document.getElementById('btnUpload');
+  var btnDelete = document.getElementById('btnDelete');
+  var btnReload = document.getElementById('btnReload');
+
+  var state = {
+    enabled: false,
+    username: '',
+    model: '',
+    updatedAt: 0,
+    url: '',
+    uploadedToday: 0,
+    maxPerDay: 0
+  };
+  var busy = false;
+
+  function hdr(){ return {'Authorization': 'Bearer ' + token}; }
+
+  function gotoLogin(){
+    try { localStorage.removeItem(TKEY); } catch (e) { }
+    location.replace('/auth/login');
+  }
+
+  function setMsg(el, text, cls){
+    el.className = 'msg' + (cls ? ' ' + cls : '');
+    el.textContent = text || '';
+  }
+
+  function setText(id, text){
+    var el = document.getElementById(id);
+    if (el) el.textContent = (text === null || text === undefined) ? '-' : String(text);
+  }
+
+  function errText(j){
+    if (!j || !j.error) return '未知错误';
+    return (j.error.code ? '[' + j.error.code + '] ' : '') + (j.error.message || '未知错误');
+  }
+
+  function pad(n){ return n < 10 ? '0' + n : '' + n; }
+
+  /* 与 Shell.Time 同格式（浏览器本地时区）：yyyy-MM-dd HH:mm:ss */
+  function fmtTime(ts){
+    if (!ts) return '-';
+    var d = new Date(Number(ts) * 1000);
+    if (isNaN(d.getTime())) return '-';
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' +
+      pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  }
+
+  function fmtBytes(b){
+    var v = Number(b);
+    if (!isFinite(v) || v < 0) v = 0;
+    if (v < 1024) return v + ' B';
+    if (v < 1048576) return String(Math.round(v / 1024 * 10) / 10) + ' KB';
+    return String(Math.round(v / 1048576 * 100) / 100) + ' MB';
+  }
+
+  function clip(text, max){
+    var s = String(text || '');
+    return s.length > max ? s.slice(0, max) + '…' : s;
+  }
+
+  function api(url, payload){
+    var opt = {headers: hdr(), cache: 'no-store'};
+    if (payload) {
+      opt.method = 'POST';
+      opt.headers['Content-Type'] = 'application/json';
+      opt.body = JSON.stringify(payload);
+    }
+    return fetch(url, opt).then(function(r){
+      if (r.status === 401) { gotoLogin(); return null; }
+      return r.json().then(function(j){ return {status: r.status, body: j}; },
+        function(){ return {status: r.status, body: null}; });
+    }, function(){
+      setMsg(msg, '网络错误：无法连接服务端', 'err');
+      return null;
+    });
+  }
+
+  /* 关闭状态下：明确文案 + 提示联系服主，同时把上传控件锁掉 */
+  function applyEnabled(){
+    if (state.enabled) {
+      notice.className = 'msg hidden';
+      notice.textContent = '';
+      btnUpload.disabled = false;
+      fFile.disabled = false;
+      fModel.disabled = false;
+      fNote.textContent = '上传请求体上限 1MB，PNG 本身上限 256KB';
+    } else {
+      notice.className = 'msg err';
+      notice.textContent = '自助上传已关闭：服主还没有开启这个功能。想换皮肤请私聊服主帮你处理。';
+      btnUpload.disabled = true;
+      fFile.disabled = true;
+      fModel.disabled = true;
+      fNote.textContent = '自助上传已关闭';
+    }
+  }
+
+  function render(){
+    var hasSkin = !!(state.url && state.url.length);
+    setText('s-state', hasSkin ? '已设置' : '未设置');
+    setText('s-sub', hasSkin ? '游戏内即刻可见（重新进入存档或刷新皮肤即可）' : '还没有皮肤，用下面的表单上传一张');
+    setText('s-model', hasSkin && state.model ? state.model : '-');
+    setText('s-time', hasSkin ? fmtTime(state.updatedAt) : '-');
+    setText('s-quota', String(state.uploadedToday) + ' / ' + String(state.maxPerDay));
+    setText('s-quota-sub', state.maxPerDay > 0
+      ? ('每个玩家每天最多 ' + state.maxPerDay + ' 次，按服务器本地日期重置')
+      : '每日上限由服主设定');
+
+    if (hasSkin) {
+      /* 时间戳参数防缓存：换皮肤后立刻看到新图 */
+      preview.src = state.url + '?t=' + String(state.updatedAt || 0);
+      preview.classList.remove('hidden');
+    } else {
+      preview.removeAttribute('src');
+      preview.classList.add('hidden');
+    }
+    applyEnabled();
+  }
+
+  function load(){
+    return api('/api/v1/user/skin').then(function(x){
+      if (!x) return;
+      var j = x.body;
+      if (!j) { setMsg(msg, '响应不可解析（HTTP ' + x.status + '）', 'err'); return; }
+      if (!j.ok) { setMsg(msg, '加载失败：' + errText(j), 'err'); return; }
+
+      var d = j.data || {};
+      state.enabled = d.enabled === true;
+      state.username = String(d.username || '');
+      state.model = (d.model === null || d.model === undefined) ? '' : String(d.model);
+      state.updatedAt = Number(d.updatedAt) || 0;
+      state.url = String(d.url || '');
+      state.uploadedToday = Number(d.uploadedToday) || 0;
+      state.maxPerDay = Number(d.maxPerDay) || 0;
+
+      /* 模型下拉默认对齐已有皮肤，避免玩家顺手把 classic 传成 slim */
+      if (state.model === 'slim') fModel.value = 'slim';
+      else if (state.model === 'classic') fModel.value = 'classic';
+
+      render();
+    });
+  }
+
+  function looksPng(file){
+    return /\.png$/i.test(String(file.name || ''));
+  }
+
+  function upload(){
+    if (busy) return;
+    if (!state.enabled) { setMsg(msg, '自助上传已关闭，请联系服主', 'err'); return; }
+
+    var files = fFile.files;
+    var f = (files && files.length) ? files[0] : null;
+    if (!f) { setMsg(msg, '请先选择一张 PNG 文件', 'err'); return; }
+    if (!looksPng(f)) { setMsg(msg, '只接受 .png 文件（当前：' + clip(f.name, 60) + '）', 'err'); return; }
+    if (!f.size) { setMsg(msg, '文件为空，请重新选择', 'err'); return; }
+    if (f.size > MAX_SKIN) {
+      setMsg(msg, '文件过大：' + fmtBytes(f.size) + '，上限 ' + fmtBytes(MAX_SKIN), 'err');
+      return;
+    }
+    if (state.uploadedToday >= state.maxPerDay) {
+      setMsg(msg, '今天的上传次数已用完（' + state.uploadedToday + ' / ' + state.maxPerDay + '），请明天再试', 'err');
+      return;
+    }
+
+    var model = fModel.value === 'slim' ? 'slim' : 'classic';
+
+    busy = true;
+    btnUpload.disabled = true;
+    setMsg(msg, '正在上传（' + fmtBytes(f.size) + '）…');
+
+    var reader = new FileReader();
+    reader.onerror = function(){
+      busy = false;
+      btnUpload.disabled = false;
+      setMsg(msg, '读取本地文件失败，请重新选择文件', 'err');
+    };
+    reader.onload = function(){
+      var raw = String(reader.result || '');
+      var comma = raw.indexOf('base64,');
+      var b64 = comma >= 0 ? raw.slice(comma + 7) : '';
+      if (!b64) {
+        busy = false;
+        btnUpload.disabled = false;
+        setMsg(msg, '读取结果不是 data URL，无法提取 base64', 'err');
+        return;
+      }
+      api('/api/v1/user/skin', {model: model, pngBase64: b64}).then(function(x){
+        busy = false;
+        btnUpload.disabled = !state.enabled;
+        if (!x) { setMsg(msg, '上传失败：网络错误或响应不可解析', 'err'); return; }
+        var j = x.body;
+        if (!j) { setMsg(msg, '上传失败：响应不可解析（HTTP ' + x.status + '）', 'err'); return; }
+        if (!j.ok) {
+          var code = (j.error && j.error.code) || '';
+          if (code === 'FEATURE_DISABLED') {
+            state.enabled = false;
+            applyEnabled();
+          }
+          setMsg(msg, '上传失败：' + errText(j), 'err');
+          return;
+        }
+        fFile.value = '';
+        setMsg(msg, '上传成功（' + String((j.data && j.data.bytes) || f.size) + ' 字节，模型 ' +
+          String((j.data && j.data.model) || model) + '）', 'ok');
+        load();
+      });
+    };
+    reader.readAsDataURL(f);
+  }
+
+  function removeSkin(){
+    if (busy) return;
+    if (!window.confirm('确认删除你的皮肤？\n删除后游戏内恢复默认外观，文件无法恢复。')) return;
+    busy = true;
+    btnDelete.disabled = true;
+    setMsg(delMsg, '正在删除…');
+    api('/api/v1/user/skin/delete', {}).then(function(x){
+      busy = false;
+      btnDelete.disabled = false;
+      if (!x) { setMsg(delMsg, '删除失败：网络错误或响应不可解析', 'err'); return; }
+      var j = x.body;
+      if (!j) { setMsg(delMsg, '删除失败：响应不可解析（HTTP ' + x.status + '）', 'err'); return; }
+      if (!j.ok) { setMsg(delMsg, '删除失败：' + errText(j), 'err'); return; }
+      var deleted = j.data && j.data.deleted === true;
+      setMsg(delMsg, deleted ? '已删除你的皮肤' : '你当前没有皮肤，无需删除', deleted ? 'ok' : 'info');
+      load();
+    });
+  }
+
+  btnUpload.onclick = upload;
+  btnDelete.onclick = removeSkin;
+  btnReload.onclick = function(){ setMsg(msg, '正在刷新…'); load(); };
+
+  setMsg(msg, '正在加载…');
+  load();
+})();
+</script>
+</body>
+</html>

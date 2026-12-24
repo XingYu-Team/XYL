@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 运行时插件 platform（T1）：平台四件套（accounts / meta / yggdrasil / skins）。
+       程序集名固定 Main.dll；发布到 plugins/platform/（Main.dll + manifest.json + pages/ + lib/）。
+       只引用 XingYu.SDK，不引用任何实现层/其他插件。 -->
+  <PropertyGroup>
+    <AssemblyName>Main</AssemblyName>
+    <RootNamespace>XingYu.Plugins.Platform</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- SDK 随宿主默认 ALC 加载，插件目录不携带 XingYu.SDK.dll -->
+    <ProjectReference Include="..\XingYu.SDK\XingYu.SDK.csproj">
+      <Private>false</Private>
+    </ProjectReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 插件包内容随输出：manifest.json、pages/、lib/（发布脚本拷到 plugins/platform/） -->
+    <None Update="manifest.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="pages\**\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="lib\**\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

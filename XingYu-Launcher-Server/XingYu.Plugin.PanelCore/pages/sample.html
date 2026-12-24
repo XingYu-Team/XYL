@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>功能名 · XYL 管理台</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+<style>/* 功能页专属样式请写在这里，不要改 panel.css */</style>
+</head>
+<body>
+<div id="xyl-nav"></div>
+<main>
+<div class="card">
+  <h1>功能名</h1>
+  <p class="muted small">最小样例页：完整 HTML 文档 + #xyl-nav + panel.css + panel.js。复制到插件 pages/&lt;templateId&gt;.html，并调用 ctx.Page("/admin/xxx", "templateId")。</p>
+  <div class="toolbar">
+    <input id="q" type="search" placeholder="搜索…">
+    <button id="btn" class="primary" type="button">执行</button>
+  </div>
+  <div id="msg" class="msg"></div>
+  <table class="zebra">
+    <thead><tr><th>列 A</th><th>列 B</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+</div>
+</main>
+<script src="/panel/asset/wwwroot/panel.js"></script>
+<script>
+(function () {
+  'use strict';
+  var XYL = window.XYL;
+  var rows = document.getElementById('rows');
+  var msg = document.getElementById('msg');
+
+  function addRow(a, b) {
+    var tr = document.createElement('tr');
+    tr.appendChild(XYL.text('td', a, 'mono'));
+    tr.appendChild(XYL.text('td', b));
+    rows.appendChild(tr);
+  }
+
+  function load() {
+    msg.className = 'msg';
+    msg.textContent = '加载中…';
+    /* 管理接口示例：401 由 panel.js 统一清 xyl_admin 并 location.replace('/admin') */
+    XYL.adminGet('/api/v1/admin/stats').then(function (j) {
+      if (!j || j.status === 401) { return; }
+      if (!j.ok) { msg.className = 'msg err'; msg.textContent = XYL.message(j, '加载失败'); return; }
+      rows.textContent = '';
+      addRow('用户总数', String(j.data.users));
+      addRow('活跃令牌数', String(j.data.activeTokens));
+      msg.textContent = '';
+    });
+  }
+
+  document.getElementById('btn').addEventListener('click', load);
+  load();
+})();
+</script>
+</body>
+</html>

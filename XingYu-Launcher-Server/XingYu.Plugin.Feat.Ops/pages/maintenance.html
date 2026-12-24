@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>维护模式 · XYL 管理台</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+<script src="/panel/asset/wwwroot/panel.js"></script>
+</head>
+<body>
+<header><span class="brand">XYL 管理台</span><div id="xyl-nav"></div></header>
+<main>
+<div class="card">
+  <h1>维护模式</h1>
+  <p class="muted small">开启后，除管理员入口、健康检查、公开状态/公告页与登录外的一切请求都会被拦截：Yggdrasil 返回 403 原生错误；浏览器页面请求返回 503 中文维护页；其余返回 503 + 统一信封（Retry-After: 120 秒）。管理台始终可用，损坏的 maintenance.json 按「维护关闭」处理。</p>
+  <div class="grid">
+    <div class="stat"><div class="k">当前状态</div><div class="v" id="stState">-</div><div class="sub" id="stStateSub">-</div></div>
+    <div class="stat"><div class="k">已拦截请求</div><div class="v" id="stBlocked">-</div><div class="sub">本次维护开启后累计</div></div>
+    <div class="stat"><div class="k">维护开始</div><div class="v mono" id="stStart" style="font-size:14px">-</div><div class="sub" id="stUpdated">-</div></div>
+    <div class="stat"><div class="k">管理员令牌</div><div class="v" id="stTokens">-</div><div class="sub">只给条数</div></div>
+  </div>
+</div>
+<div class="card">
+  <h2>玩家可见文案</h2>
+  <textarea id="msgText" maxlength="500" placeholder="维护中显示的文案（留空 = 使用默认文案「服务器维护中，请稍后再试」）"></textarea>
+  <div class="toolbar mt">
+    <button id="btnSaveMsg" class="primary" type="button">保存文案</button>
+    <button id="btnOn" type="button">开启维护</button>
+    <button id="btnOff" type="button">关闭维护</button>
+    <button id="btnPreview" type="button">预览玩家看到什么</button>
+    <button id="btnReload" type="button">刷新</button>
+    <span class="small muted" id="lastAt">-</span>
+  </div>
+  <div id="msg" class="msg"></div>
+  <pre id="preview" class="code hidden"></pre>
+  <div class="mt small muted">放行清单：<span id="allow" class="mono"></span></div>
+</div>
+</main>
+<script>
+(function () {
+  var TK = 'xyl_admin';
+  function token() { try { return localStorage.getItem(TK) || ''; } catch (e) { return ''; } }
+  function $(id) { return document.getElementById(id); }
+  function api(path, method, body) {
+    var opt = { method: method || 'GET', headers: { 'Authorization': 'Bearer ' + token() } };
+    if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+    return fetch(path, opt).then(function (r) {
+      if (r.status === 401) { try { localStorage.removeItem(TK); } catch (e) { } location.replace('/admin'); throw new Error('unauthorized'); }
+      return r.json().then(function (j) { return { status: r.status, json: j }; });
+    });
+  }
+  function setMsg(id, s, ok) { var m = $(id); if (!m) return; m.textContent = s || ''; m.className = 'msg ' + (ok ? 'ok' : 'err'); }
+  function errText(j) { return (j && j.error && j.error.message) ? j.error.message : '请求失败'; }
+  function fmt(t) { if (!t) return '-'; var d = new Date(t * 1000); function p(n) { return n < 10 ? '0' + n : '' + n; } return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()); }
+  function fmtDur(sec) { if (sec === undefined || sec === null) return '-'; if (sec < 0) return '未落盘'; if (sec < 60) return sec + ' 秒前'; if (sec < 3600) return Math.floor(sec / 60) + ' 分钟前'; if (sec < 86400) return Math.floor(sec / 3600) + ' 小时前'; return Math.floor(sec / 86400) + ' 天前'; }
+  function bytes(n) { n = Number(n || 0); if (n < 1024) return n + ' B'; if (n < 1048576) return (n / 1024).toFixed(1) + ' KB'; return (n / 1048576).toFixed(2) + ' MB'; }
+  function clear(el) { while (el && el.firstChild) el.removeChild(el.firstChild); }
+  function mk(tag, cls, txt) { var e = document.createElement(tag); if (cls) e.className = cls; if (txt !== undefined && txt !== null) e.textContent = String(txt); return e; }
+
+  function render(d) {
+    $('stState').textContent = d.enabled ? '维护中' : '运行中';
+    $('stState').className = 'v';
+    $('stStateSub').textContent = d.enabled ? '玩家请求被拦截' : '服务正常对外';
+    $('stBlocked').textContent = String(d.blockedCount || 0);
+    $('stStart').textContent = d.enabled && d.startedAt ? fmt(d.startedAt) : '-';
+    $('stUpdated').textContent = d.updatedAt ? '更新于 ' + fmt(d.updatedAt) : '-';
+    $('stTokens').textContent = String(d.adminTokens || 0);
+    $('msgText').value = d.message || '';
+    $('allow').textContent = (d.allowedPaths || []).join('   ');
+    $('lastAt').textContent = '刷新于 ' + fmt(Math.floor(Date.now() / 1000));
+  }
+  function load() {
+    api('/api/v1/admin/maintenance').then(function (r) {
+      if (r.json && r.json.ok) render(r.json.data); else setMsg('msg', errText(r.json), false);
+    }).catch(function (e) { if (e && e.message !== 'unauthorized') setMsg('msg', '加载失败：' + e, false); });
+  }
+  function act(body, okText) {
+    api('/api/v1/admin/maintenance', 'POST', body).then(function (r) {
+      if (r.json && r.json.ok) { render(r.json.data); setMsg('msg', okText, true); }
+      else setMsg('msg', errText(r.json), false);
+    }).catch(function (e) { if (e && e.message !== 'unauthorized') setMsg('msg', '操作失败：' + e, false); });
+  }
+  $('btnSaveMsg').onclick = function () { act({ message: $('msgText').value }, '文案已保存'); };
+  $('btnOn').onclick = function () { act({ enabled: true }, '维护模式已开启'); };
+  $('btnOff').onclick = function () { act({ enabled: false }, '维护模式已关闭'); };
+  $('btnReload').onclick = function () { $('preview').className = 'code hidden'; load(); };
+  $('btnPreview').onclick = function () {
+    api('/api/v1/admin/maintenance/preview', 'POST', { message: $('msgText').value }).then(function (r) {
+      if (r.json && r.json.ok) {
+        var d = r.json.data;
+        var out = 'HTTP 状态：' + d.httpStatus + '（Retry-After: ' + d.retryAfterSec + ' 秒）\n'
+          + '普通接口信封：' + JSON.stringify(d.jsonBody) + '\n'
+          + 'Yggdrasil 响应：HTTP ' + d.yggdrasilStatus + ' ' + JSON.stringify(d.yggdrasilBody) + '\n\n'
+          + d.pageNote + '\n\n放行清单：\n' + (d.allowedPaths || []).join('\n');
+        var pre = $('preview'); pre.textContent = out; pre.className = 'code';
+      } else setMsg('msg', errText(r.json), false);
+    }).catch(function (e) { if (e && e.message !== 'unauthorized') setMsg('msg', '预览失败：' + e, false); });
+  };
+  load();
+})();
+</script>
+</body>
+</html>

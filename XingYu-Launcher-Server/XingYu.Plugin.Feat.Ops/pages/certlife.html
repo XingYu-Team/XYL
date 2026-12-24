@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>证书 · XYL 管理台</title>
+<link rel="stylesheet" href="/panel/asset/wwwroot/panel.css">
+<script src="/panel/asset/wwwroot/panel.js"></script>
+</head>
+<body>
+<header><span class="brand">XYL 管理台</span><div id="xyl-nav"></div></header>
+<main>
+<div class="card">
+  <h1>证书与凭据生命周期</h1>
+  <p class="muted small">本页只读证书的<b>公开元数据</b>（主题 / 签发者 / 有效期 / 指纹 / SAN / 密钥算法），<b>不导出私钥，也不回显证书口令</b>。替换或重新签发证书需要<b>重启服务进程</b>后才生效 —— 新证书不会热加载。</p>
+  <div class="toolbar">
+    <button id="btnReload" type="button">刷新</button>
+    <span class="small muted" id="lastAt">-</span>
+  </div>
+  <div id="msg" class="msg"></div>
+  <div id="healthBar" class="flex mt"></div>
+</div>
+<div class="grid">
+  <div class="stat"><div class="k">剩余天数</div><div class="v" id="stDays">-</div><div class="sub">阈值：&lt;30 天告警，&lt;90 天提醒</div></div>
+  <div class="stat"><div class="k">到期时间</div><div class="v mono" id="stNotAfter" style="font-size:14px">-</div><div class="sub" id="stNotAfterSub">-</div></div>
+  <div class="stat"><div class="k">HTTPS</div><div class="v" id="stHttps">-</div><div class="sub" id="stHttpsSub">-</div></div>
+  <div class="stat"><div class="k">启动自检</div><div class="v" id="stProbe">-</div><div class="sub" id="stProbeSub">-</div></div>
+</div>
+<div class="card">
+  <h2>证书信息</h2>
+  <div class="kv">
+    <div class="k">状态</div><div id="kState">-</div>
+    <div class="k">文件</div><div class="mono" id="kFile">-</div>
+    <div class="k">主题 Subject</div><div class="mono" id="kSubject">-</div>
+    <div class="k">签发者 Issuer</div><div class="mono" id="kIssuer">-</div>
+    <div class="k">是否自签</div><div id="kSelfSigned">-</div>
+    <div class="k">有效期起</div><div class="mono" id="kNotBefore">-</div>
+    <div class="k">有效期止</div><div class="mono" id="kNotAfter">-</div>
+    <div class="k">剩余天数</div><div id="kDaysLeft">-</div>
+    <div class="k">SHA-1 指纹</div><div class="mono" id="kSha1">-</div>
+    <div class="k">SHA-256 指纹</div><div class="mono" id="kSha256">-</div>
+    <div class="k">SAN</div><div id="kSans">-</div>
+    <div class="k">密钥</div><div id="kKey">-</div>
+    <div class="k">含私钥</div><div id="kPriv">-</div>
+  </div>
+  <h2 class="mt">注意</h2>
+  <ul id="notes" class="small"></ul>
+</div>
+<div class="card">
+  <h2>重新签发自签证书</h2>
+  <p class="muted small">危险操作：会<b>先备份旧证书</b>到 backups/cert-&lt;时间戳&gt;.pfx，再写入新证书；失败会中止且不动原文件。新证书需重启服务后生效。请输入 <b class="mono">MINT</b> 确认。</p>
+  <div class="flex mt">
+    <label style="margin:0">commonName <input id="mintCn" type="text" value="localhost" style="width:200px"></label>
+    <label style="margin:0">年限 <input id="mintYears" type="number" value="2" min="1" max="10" style="width:80px"></label>
+    <label style="margin:0">确认 <input id="mintConfirm" type="text" placeholder="MINT" style="width:120px"></label>
+    <button id="btnMint" class="danger" type="button">重新签发</button>
+  </div>
+  <div id="mintMsg" class="msg"></div>
+  <pre id="mintOut" class="code hidden"></pre>
+</div>
+</main>
+<script>
+(function () {
+  var TK = 'xyl_admin';
+  function token() { try { return localStorage.getItem(TK) || ''; } catch (e) { return ''; } }
+  function $(id) { return document.getElementById(id); }
+  function api(path, method, body) {
+    var opt = { method: method || 'GET', headers: { 'Authorization': 'Bearer ' + token() } };
+    if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+    return fetch(path, opt).then(function (r) {
+      if (r.status === 401) { try { localStorage.removeItem(TK); } catch (e) { } location.replace('/admin'); throw new Error('unauthorized'); }
+      return r.json().then(function (j) { return { status: r.status, json: j }; });
+    });
+  }
+  function setMsg(id, s, ok) { var m = $(id); if (!m) return; m.textContent = s || ''; m.className = 'msg ' + (ok ? 'ok' : 'err'); }
+  function errText(j) { return (j && j.error && j.error.message) ? j.error.message : '请求失败'; }
+  function fmt(t) { if (!t) return '-'; var d = new Date(t * 1000); function p(n) { return n < 10 ? '0' + n : '' + n; } return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()); }
+  function clear(el) { while (el && el.firstChild) el.removeChild(el.firstChild); }
+  function mk(tag, cls, txt) { var e = document.createElement(tag); if (cls) e.className = cls; if (txt !== undefined && txt !== null) e.textContent = String(txt); return e; }
+
+  function render(d) {
+    var days = d.daysLeft;
+    $('stDays').textContent = d.readable ? String(days) : '-';
+    $('stNotAfter').textContent = d.notAfter ? fmt(d.notAfter) : '-';
+    $('stNotAfterSub').textContent = d.readable ? ('剩余 ' + days + ' 天') : '未读取到证书';
+    $('stHttps').textContent = d.enabled ? '已启用' : '未启用';
+    $('stHttpsSub').textContent = '端口 ' + d.httpsPort;
+    $('stProbe').textContent = d.probe && d.probe.state === true ? '通过' : (d.probe && d.probe.state === false ? '失败' : '未知');
+    $('stProbeSub').textContent = d.probe ? (d.probe.protocol || '') : '';
+
+    $('kState').textContent = d.exists ? (d.readable ? '存在且可读' : '存在但不可读') : '不存在';
+    $('kFile').textContent = d.certFile || '-';
+    $('kSubject').textContent = d.subject || '-';
+    $('kIssuer').textContent = d.issuer || '-';
+    $('kSelfSigned').textContent = d.selfSigned ? '是' : '否';
+    $('kNotBefore').textContent = d.notBefore ? fmt(d.notBefore) : '-';
+    $('kNotAfter').textContent = d.notAfter ? fmt(d.notAfter) : '-';
+    $('kDaysLeft').textContent = d.readable ? String(days) : '-';
+    $('kSha1').textContent = d.thumbprintSha1 || '-';
+    $('kSha256').textContent = d.thumbprintSha256 || '-';
+    $('kSans').textContent = (d.sans && d.sans.length) ? d.sans.join('  ') : '-';
+    $('kKey').textContent = d.keyAlg ? (d.keyAlg + ' / ' + d.keySize + ' 位') : '-';
+    $('kPriv').textContent = d.hasPrivateKey ? '是' : '否';
+
+    var bar = $('healthBar'); clear(bar);
+    bar.appendChild(mk('span', 'badge ' + (d.level === 'ok' ? 'ok' : (d.level === 'warn' ? 'warn' : 'err')), d.level === 'ok' ? '正常' : (d.level === 'warn' ? '即将到期' : '需要处理')));
+    if (!d.enabled) bar.appendChild(mk('span', 'badge info', 'HTTPS 未启用'));
+    if (d.probe && d.probe.state === false) bar.appendChild(mk('span', 'badge err', '启动握手自检失败'));
+
+    var ul = $('notes'); clear(ul);
+    var notes = d.notes || [];
+    for (var i = 0; i < notes.length; i++) ul.appendChild(mk('li', '', notes[i]));
+    $('lastAt').textContent = '刷新于 ' + fmt(Math.floor(Date.now() / 1000));
+  }
+  function load() {
+    api('/api/v1/admin/cert').then(function (r) {
+      if (r.json && r.json.ok) render(r.json.data); else setMsg('msg', errText(r.json), false);
+    }).catch(function (e) { if (e && e.message !== 'unauthorized') setMsg('msg', '加载失败：' + e, false); });
+  }
+  $('btnReload').onclick = function () { load(); };
+  $('btnMint').onclick = function () {
+    if ($('mintConfirm').value !== 'MINT') { setMsg('mintMsg', '必须先输入大写 MINT 才能重新签发', false); return; }
+    var body = { confirm: 'MINT', commonName: $('mintCn').value, years: parseInt($('mintYears').value, 10) || 2 };
+    api('/api/v1/admin/cert/mint', 'POST', body).then(function (r) {
+      if (r.json && r.json.ok) {
+        var d = r.json.data;
+        setMsg('mintMsg', '签发成功；旧证书备份：' + (d.backup || '无') + '；重启服务后生效', true);
+        var out = $('mintOut'); out.textContent = (d.notes || []).join('\n'); out.className = 'code';
+        $('mintConfirm').value = '';
+        load();
+      } else setMsg('mintMsg', errText(r.json), false);
+    }).catch(function (e) { if (e && e.message !== 'unauthorized') setMsg('mintMsg', '签发失败：' + e, false); });
+  };
+  load();
+})();
+</script>
+</body>
+</html>
