@@ -134,7 +134,10 @@
             <div class="card dl-card hidden" id="dlCard" role="region" aria-label="下载进度" data-i18n-aria-label="progress.title">
               <div class="card-head">
                 <h2 data-i18n="progress.title">下载进度</h2>
-                <span class="dl-percent" id="dlPercent">0%</span>
+                <div class="dl-head-right">
+                  <span class="dl-percent" id="dlPercent">0%</span>
+                  <button class="ghost dl-cancel" id="dlCancel" type="button" data-i18n="progress.cancel">取消</button>
+                </div>
               </div>
               <div class="bar dl-bar" id="dlBarTrack" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="下载进度" data-i18n-aria-label="progress.title"><i id="dlBar"></i></div>
               <div class="dl-steps" id="dlSteps">
@@ -315,8 +318,20 @@
 
       <section class="page" id="page-more">
         <div class="card">
-          <h2 data-i18n="more.title">更多</h2>
-          <p class="placeholder"><span data-i18n="more.placeholder1">该页面尚未实现。</span><br /><span data-i18n="more.placeholder2">规划内容：关于、日志导出、更新检查、反馈。</span></p>
+          <div class="card-head">
+            <h2 data-i18n="more.title">更多</h2>
+            <button id="diagRefresh" class="ghost" type="button"><span data-i18n="more.refresh">刷新</span></button>
+          </div>
+          <div id="diagInfo" class="kv" role="status" aria-live="polite"></div>
+          <div class="row mt">
+            <button id="diagOpenLog" class="ghost" type="button"><span data-i18n="more.openLogDir">打开日志目录</span></button>
+            <button id="diagCopy" class="ghost" type="button"><span data-i18n="more.copyDiag">复制诊断信息</span></button>
+          </div>
+          <p class="hint" id="diagHint" role="status" aria-live="polite"></p>
+        </div>
+        <div class="card">
+          <h2 data-i18n="more.diag.title">诊断信息</h2>
+          <pre id="diagText" class="code" aria-label="诊断信息" data-i18n-aria-label="more.diag.title"></pre>
         </div>
       </section>
 

@@ -7,6 +7,9 @@
 // 这样 XY.Main 不需要链接 CEF。
 #include "xyl_command.h"
 
+#include <windows.h>
+#include <winver.h>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -1387,6 +1390,59 @@ struct LaunchGuard {
   }
 };
 
+// ---------------------- 诊断（R3-N3）与日志路径 ----------------------
+// 客户端版本：目前与 BuildArguments 的 launcher_version 同值；后续若集中版本常量再统一。
+std::string ClientVersionString() { return "0.1.0"; }
+
+// 日志目录/文件：与 XY.Logger（xyl.log）和 XY.CEF.API（cef.log）的实际落点一致。
+std::string LogsDirPath() { return xyl::JoinPath(XY::OS::ConfigDir(), "logs"); }
+std::string LogFilePath() { return xyl::JoinPath(LogsDirPath(), "xyl.log"); }
+std::string CefLogFilePath() { return xyl::JoinPath(XY::OS::ConfigDir(), "cef.log"); }
+
+// 取 libcef.dll 的文件版本（四段数字）。用 GetProcAddress 动态取 version.dll 的导出，
+// 避免仅为此给 XY.Main 增加 version.lib 链接依赖；缺库/缺文件返回空串。
+std::string ReadLibCefVersion() {
+  const std::string path = xyl::JoinPath(xyl::ExeDir(), "libcef.dll");
+  const std::wstring wpath = xyl::Utf8ToWide(path);
+  if (wpath.empty()) {
+    return std::string();
+  }
+  HMODULE ver = ::LoadLibraryW(L"version.dll");
+  if (ver == nullptr) {
+    return std::string();
+  }
+  using SizeFn = DWORD(WINAPI*)(LPCWSTR, LPDWORD);
+  using InfoFn = BOOL(WINAPI*)(LPCWSTR, DWORD, DWORD, LPVOID);
+  using QueryFn = BOOL(WINAPI*)(LPCVOID, LPCWSTR, LPVOID*, PUINT);
+  const SizeFn p_size = reinterpret_cast<SizeFn>(
+      reinterpret_cast<void*>(::GetProcAddress(ver, "GetFileVersionInfoSizeW")));
+  const InfoFn p_info = reinterpret_cast<InfoFn>(
+      reinterpret_cast<void*>(::GetProcAddress(ver, "GetFileVersionInfoW")));
+  const QueryFn p_query = reinterpret_cast<QueryFn>(
+      reinterpret_cast<void*>(::GetProcAddress(ver, "VerQueryValueW")));
+  std::string result;
+  if (p_size != nullptr && p_info != nullptr && p_query != nullptr) {
+    DWORD dummy = 0;
+    const DWORD size = p_size(wpath.c_str(), &dummy);
+    if (size > 0) {
+      std::vector<unsigned char> buf(size, 0);
+      if (p_info(wpath.c_str(), 0, size, buf.data()) != FALSE) {
+        VS_FIXEDFILEINFO* info = nullptr;
+        UINT len = 0;
+        if (p_query(buf.data(), L"\\", reinterpret_cast<LPVOID*>(&info), &len) != FALSE &&
+            info != nullptr) {
+          result = std::to_string(static_cast<unsigned>(HIWORD(info->dwFileVersionMS))) +
+                   "." + std::to_string(static_cast<unsigned>(LOWORD(info->dwFileVersionMS))) +
+                   "." + std::to_string(static_cast<unsigned>(HIWORD(info->dwFileVersionLS))) +
+                   "." + std::to_string(static_cast<unsigned>(LOWORD(info->dwFileVersionLS)));
+        }
+      }
+    }
+  }
+  ::FreeLibrary(ver);
+  return result;
+}
+
 void RunLaunchWorker(std::string version_id, std::string username,
                      std::string uuid, std::string access_token) {
   // 第一行就接管：下面所有 return（含未来新增的分支）都会经过 ~LaunchGuard。
@@ -1396,6 +1452,14 @@ void RunLaunchWorker(std::string version_id, std::string username,
   };
 
   sink("开始准备版本 " + version_id);
+
+  // R3-N2：取消可能发生在受理之后、worker 启动之前，先检查一次。
+  // 不新增页面事件 token：取消由 UI 调 /xyl/launch/cancel 后自行收起进度；
+  // native 只保证进度 active:false、g_launching 复位（允许重新启动）。
+  if (xyl::IsDownloadCancelled()) {
+    sink("[x] 已取消启动");
+    return;
+  }
 
   std::string version_json;
   std::string error;
@@ -1456,8 +1520,19 @@ void RunLaunchWorker(std::string version_id, std::string username,
        (java_source.empty() ? std::string() : "（来源 " + java_source + "）"));
 
   if (!xyl::EnsureGameFiles(opt, ver, sink, error)) {
+    if (error == "已取消下载" || xyl::IsDownloadCancelled()) {
+      // R3-N2：取消不是失败；EnsureGameFiles 的 DownloadIdleGuard 已发 active:false。
+      sink("[x] 已取消启动");
+      return;
+    }
     sink("[x] 依赖准备失败: " + error);
     xycef_push_log("__XYL_LAUNCH_FAILED__");
+    return;
+  }
+
+  // R3-N2：依赖刚好准备完时收到取消，也不再拉起游戏。
+  if (xyl::IsDownloadCancelled()) {
+    sink("[x] 已取消启动");
     return;
   }
 
@@ -1590,6 +1665,70 @@ extern "C" int xyl_launch_command(const char* path, const char* body,
     return 1;
   }
 
+  // ---- R3-N2：取消当前下载/准备（POST，幂等；没有启动流程时也返回 ok）----
+  if (p == "/xyl/launch/cancel") {
+    xyl::RequestDownloadCancel();
+    const bool active = g_launching.load();
+    XY::Log::Write(XY::Log::kInfo, "launch",
+                   active ? "收到下载取消请求（启动流程进行中，将尽快中止）"
+                          : "收到下载取消请求（当前无启动流程）",
+                   true);
+    const std::string json =
+        active
+            ? "{\"ok\":true,\"data\":{\"cancelRequested\":true,\"active\":true}}"
+            : "{\"ok\":true,\"data\":{\"cancelRequested\":true,\"active\":false}}";
+    respond(respond_ctx, 1, json.c_str());
+    return 1;
+  }
+
+  // ---- R3-N3：诊断信息（GET）与打开日志目录（POST）----
+  if (p == "/xyl/diag/info") {
+    std::string cef_version = ReadLibCefVersion();
+    if (cef_version.empty()) {
+      cef_version = "unknown";
+    }
+    const std::string json =
+        "{\"ok\":true,\"data\":{\"clientVersion\":\"" +
+        JsonEscape(ClientVersionString()) + "\",\"cefVersion\":\"" +
+        JsonEscape(cef_version) + "\",\"logPath\":\"" +
+        JsonEscape(LogFilePath()) + "\",\"cefLogPath\":\"" +
+        JsonEscape(CefLogFilePath()) + "\"}}";
+    respond(respond_ctx, 1, json.c_str());
+    return 1;
+  }
+  if (p == "/xyl/open-log-dir") {
+    const std::string dir = LogsDirPath();
+    if (dir.empty()) {
+      respond(respond_ctx, 1,
+              "{\"ok\":false,\"error\":{\"code\":\"OPEN_FAILED\","
+              "\"message\":\"无法确定日志目录\"}}");
+      return 1;
+    }
+    // 日志目录由 XY.Logger 启动时创建；这里再确保一次（缺失时 Explorer 会打开父目录）。
+    XY::OS::EnsureDir(dir);
+    const std::wstring wdir = xyl::Utf8ToWide(dir);
+    // 用 explorer.exe 打开目录：不引入 shell32.lib 链接依赖，且不打开控制台窗口。
+    std::wstring cmd = L"explorer.exe \"" + wdir + L"\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    const BOOL started = ::CreateProcessW(nullptr, &cmd[0], nullptr, nullptr,
+                                         FALSE, 0, nullptr, nullptr, &si, &pi);
+    if (started != FALSE) {
+      ::CloseHandle(pi.hThread);
+      ::CloseHandle(pi.hProcess);
+      const std::string json = "{\"ok\":true,\"data\":{\"opened\":true,\"path\":\"" +
+                               JsonEscape(dir) + "\"}}";
+      respond(respond_ctx, 1, json.c_str());
+    } else {
+      const std::string json =
+          "{\"ok\":false,\"error\":{\"code\":\"OPEN_FAILED\",\"message\":"
+          "\"打开日志目录失败（explorer.exe 启动失败）\"}}";
+      respond(respond_ctx, 1, json.c_str());
+    }
+    return 1;
+  }
+
   if (p != "/xyl/launch") {
     return 0;  // 不是本处理器负责的命令
   }
@@ -1612,6 +1751,9 @@ extern "C" int xyl_launch_command(const char* path, const char* body,
             "启动中，请等待当前流程结束\"}}");
     return 1;
   }
+
+  // R3-N2：新的一轮启动开始前清掉上一轮残留的取消标志；此后到达的取消请求会被本轮看到。
+  xyl::ResetDownloadCancel();
 
   const std::string req = (body != nullptr) ? body : "";
   std::string version = ExtractStringField(req, "version");

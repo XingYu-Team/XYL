@@ -11,10 +11,12 @@ internal sealed class SkinRoutes
 {
     private const string Prefix = "/skins/";
     private readonly SkinStoreCore _skins;
+    private readonly ILocalizer _loc;
 
-    public SkinRoutes(SkinStoreCore skins)
+    public SkinRoutes(SkinStoreCore skins, ILocalizer localizer)
     {
         _skins = skins;
+        _loc = localizer;
     }
 
     public async Task<bool> TryHandlePngPreAsync(ReqCtx req)
@@ -28,13 +30,13 @@ internal sealed class SkinRoutes
         var uuid = path[Prefix.Length..^".png".Length];
         if (uuid.Length == 0 || uuid.IndexOf('/') >= 0)
         {
-            await HttpJson.NotFoundAsync(req);
+            await HttpJson.NotFoundAsync(req, PlatformText.T(_loc, req, LocKeys.NotFoundPath, req.Method, req.Path));
             return true;
         }
         var png = _skins.ReadBytesByUuid(uuid);
         if (png is null)
         {
-            await HttpJson.NotFoundAsync(req);
+            await HttpJson.NotFoundAsync(req, PlatformText.T(_loc, req, LocKeys.NotFoundPath, req.Method, req.Path));
             return true;
         }
         req.SetHeader("Cache-Control", "public, max-age=60");

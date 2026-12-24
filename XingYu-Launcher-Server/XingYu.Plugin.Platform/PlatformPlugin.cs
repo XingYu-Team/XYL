@@ -22,6 +22,11 @@ public sealed class PlatformPlugin : IWebPlugin
         var cfg = ctx.Config;
         var log = ctx.Log;
 
+        // N1：宿主 ILocalizer（App 注册的 Core.SDK Localizer）。未注册时（旧宿主/单测）回退 PlatformText 内置中文表。
+        ILocalizer localizer = null;
+        try { localizer = ctx.Resolve<ILocalizer>(); }
+        catch (Exception ex) { log?.Warn("ILocalizer 未注册，platform 错误文案回退内置中文: " + ex.Message); }
+
         var accounts = new AccountsService(ctx.Store, log);
         var admin = new AdminAuthService(cfg, log);
         var skins = new SkinStoreService(ctx.Store, log, cfg.Origin);
@@ -33,12 +38,12 @@ public sealed class PlatformPlugin : IWebPlugin
         ctx.Provide<ISkinStore>(skins);
 
         // 精确路由
-        new AccountRoutes(accounts, admin, meta, cfg).Register(ctx);
+        new AccountRoutes(accounts, admin, meta, cfg, localizer).Register(ctx);
         var ygg = new YggdrasilRoutes(accounts.Core, skins.Core, cfg);
         ygg.Register(ctx);
         var metaRoutes = new MetaRoutes(meta, cfg);
         metaRoutes.Register(ctx);
-        var skinRoutes = new SkinRoutes(skins.Core);
+        var skinRoutes = new SkinRoutes(skins.Core, localizer);
 
         // 路径参数端点 + Yggdrasil 错误方法 405（Pre 早于路由表）
         ctx.Pre(async req =>
@@ -54,7 +59,8 @@ public sealed class PlatformPlugin : IWebPlugin
             {
                 log?.Error($"platform Pre 处理异常: {ex}");
                 if (!req.ResponseStarted)
-                    await req.WriteErrorAsync(ErrorCodes.Internal, "服务端内部错误", 500);
+                    await req.WriteErrorAsync(ErrorCodes.Internal,
+                        PlatformText.T(localizer, req, LocKeys.Internal), 500);
                 return true;
             }
         });

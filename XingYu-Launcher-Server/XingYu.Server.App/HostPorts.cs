@@ -9,6 +9,8 @@ internal interface IHostRequest
     string Path { get; }
     string BodyText { get; }
     string BearerToken { get; }
+    /// <summary>N1：请求协商语言（zh-CN / en）。内建路由的文案用 ILocalizer.T(Language, …) 本地化。</summary>
+    string Language { get; }
 
     Task WriteOkAsync(object data, int status = 200);
     Task WriteErrorAsync(string code, string message, int status);

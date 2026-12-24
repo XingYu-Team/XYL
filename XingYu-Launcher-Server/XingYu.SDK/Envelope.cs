@@ -32,6 +32,8 @@ public static class ErrorCodes
     public const string Ambiguous = "AMBIGUOUS";
     public const string NotSupported = "NOT_SUPPORTED";
     public const string MethodNotAllowed = "METHOD_NOT_ALLOWED";
+    /// <summary>N5：A 级属主停用等危险操作需二次确认（409）。</summary>
+    public const string ConfirmationRequired = "CONFIRMATION_REQUIRED";
 }
 
 /// <summary>Yggdrasil 原生错误体（不套信封）的 error 字段常量：{"error":"…","errorMessage":"…"}。</summary>

@@ -23,6 +23,14 @@
 
 namespace {
 
+// R3-N2：下载取消标志（客户端传入地址；0=继续，非 0=请求取消）。
+// 跨 DLL 只传 volatile long*，不传 STL；客户端用 InterlockedExchange 写、本模块只读。
+volatile long* g_download_cancel = nullptr;
+
+inline bool DownloadCancelRequested() {
+  return g_download_cancel != nullptr && *g_download_cancel != 0;
+}
+
 void WriteErr(char* err, size_t cap, const char* text) {
   if (err == nullptr || cap == 0) {
     return;
@@ -291,6 +299,11 @@ bool xyos_fetch_string(const char* url, int timeout_ms, char** out_str,
   return true;
 }
 
+// R3-N2：设置/清除下载取消标志地址（客户端启动时调用；传 nullptr 表示不再检查取消）。
+XYOS_API void xyos_download_set_cancel(volatile long* flag) {
+  g_download_cancel = flag;
+}
+
 bool xyos_download_file(const char* url, const char* dest, int timeout_ms,
                         long long* out_bytes, char* err, size_t err_cap) {
   if (url == nullptr || dest == nullptr) {
@@ -299,6 +312,10 @@ bool xyos_download_file(const char* url, const char* dest, int timeout_ms,
   }
   if (out_bytes != nullptr) {
     *out_bytes = 0;
+  }
+  if (DownloadCancelRequested()) {
+    WriteErr(err, err_cap, "cancelled");
+    return false;
   }
   // 起点放在最前面：建连、代理解析、TLS 握手都算在这份总预算里。
   const ULONGLONG start_tick = GetTickCount64();
@@ -313,6 +330,10 @@ bool xyos_download_file(const char* url, const char* dest, int timeout_ms,
   WinInetHandle request;
   request.h = InetOpenUrl(session.h, url);
   if (request.h == nullptr) {
+    if (DownloadCancelRequested()) {
+      WriteErr(err, err_cap, "cancelled");
+      return false;
+    }
     const std::string msg =
         DescribeOpenUrlError("InternetOpenUrl", GetLastError());
     WriteErr(err, err_cap, msg.c_str());
@@ -320,6 +341,10 @@ bool xyos_download_file(const char* url, const char* dest, int timeout_ms,
   }
   // 与 xyos_fetch_string 保持一致：句柄一拿到就设三档超时。
   ApplyInetTimeouts(request.h, timeout_ms);
+  if (DownloadCancelRequested()) {
+    WriteErr(err, err_cap, "cancelled");
+    return false;
+  }
 
   const std::wstring wdest = Utf8ToWide(dest);
   HANDLE file = CreateFileW(wdest.c_str(), GENERIC_WRITE, 0, nullptr,
@@ -333,6 +358,12 @@ bool xyos_download_file(const char* url, const char* dest, int timeout_ms,
   long long total = 0;
   std::vector<char> buffer(65536);
   for (;;) {
+    // （取消检查在循环首；见下）
+    // R3-N2：取消请求优先于超时判定；ok 保持 false，统一走下面的清理分支删半截文件。
+    if (DownloadCancelRequested()) {
+      WriteErr(err, err_cap, "cancelled");
+      break;
+    }
     // 三档超时挡不住慢速续传，这里按总时限硬中止；ok 仍为 false，
     // 下面的清理分支会删掉写了一半的目标文件，返回码语义与原来一致。
     if (TotalTimeoutExpired(start_tick, timeout_ms)) {

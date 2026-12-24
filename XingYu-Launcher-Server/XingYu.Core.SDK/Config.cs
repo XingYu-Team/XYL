@@ -42,6 +42,12 @@ public sealed class AppConfig : IAppConfig
 
     public bool SecurityHeaders { get; private set; } = true;
 
+    /// <summary>日志留存天数默认值（30 天）。</summary>
+    public const int DefaultLogRetentionDays = 30;
+
+    /// <summary>日志留存天数（A10）：0=永久保留；默认 30；负数/非数字回落 30 并 WARN。</summary>
+    public int LogRetentionDays { get; private set; } = DefaultLogRetentionDays;
+
     public IReadOnlyList<string> TrustedProxies { get; private set; } = Array.Empty<string>();
 
     /// <summary>服务版本（默认 0.2.0，App 可注入）。</summary>
@@ -88,6 +94,48 @@ public sealed class AppConfig : IAppConfig
     }
 
     // ---------- 构造/解析 ----------
+
+    /// <summary>
+    /// 只读取 &lt;baseDirectory&gt;/server.json 的 logRetentionDays（供 App 在创建 LogBus 之前取用）。
+    /// 语义与 Load 一致：缺省/读取失败 → 30；0 = 永久；负数/非数字 → 30 并给出 warning（本方法不输出日志）。
+    /// </summary>
+    public static int ReadLogRetentionDays(string baseDirectory, out string warning)
+    {
+        warning = null;
+        try
+        {
+            var dir = string.IsNullOrWhiteSpace(baseDirectory) ? AppContext.BaseDirectory : baseDirectory;
+            var path = Path.Combine(Path.GetFullPath(dir), "server.json");
+            if (!File.Exists(path)) return DefaultLogRetentionDays;
+            using var doc = JsonDocument.Parse(File.ReadAllText(path, Encoding.UTF8));
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return DefaultLogRetentionDays;
+            if (!root.TryGetProperty("logRetentionDays", out var el)) return DefaultLogRetentionDays;
+            return ParseLogRetentionDays(el, out warning);
+        }
+        catch (Exception ex)
+        {
+            warning = "读取 logRetentionDays 失败（" + ex.Message + "），使用默认 " + DefaultLogRetentionDays + " 天";
+            return DefaultLogRetentionDays;
+        }
+    }
+
+    /// <summary>validate logRetentionDays：整数且 ≥0 才接受；0=永久；负数/非数字回落默认并给出 warning。</summary>
+    private static int ParseLogRetentionDays(JsonElement el, out string warning)
+    {
+        warning = null;
+        if (el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out var v))
+        {
+            if (v < 0)
+            {
+                warning = $"logRetentionDays 为负数（{v}），回退默认 {DefaultLogRetentionDays} 天";
+                return DefaultLogRetentionDays;
+            }
+            return v;
+        }
+        warning = $"logRetentionDays 不是整数（{el.GetRawText()}），回退默认 {DefaultLogRetentionDays} 天";
+        return DefaultLogRetentionDays;
+    }
 
     /// <summary>从 &lt;baseDirectory&gt;/server.json 加载；baseDirectory 缺省 = exe 目录。</summary>
     public static AppConfig Load(string baseDirectory = null, LogBus log = null)
@@ -275,6 +323,14 @@ public sealed class AppConfig : IAppConfig
                 (sh.ValueKind == JsonValueKind.True || sh.ValueKind == JsonValueKind.False))
                 secHeaders = sh.ValueKind == JsonValueKind.True;
 
+            // ---- 日志留存（A10）：缺省 30 天；0=永久；负数/非数字回落默认并 WARN ----
+            var logRetentionDays = DefaultLogRetentionDays;
+            if (root.TryGetProperty("logRetentionDays", out var lre))
+            {
+                logRetentionDays = ParseLogRetentionDays(lre, out var lrWarning);
+                if (!string.IsNullOrEmpty(lrWarning)) _log.Warn(lrWarning);
+            }
+
             // ---- plugins{} 节（每插件一个子节；标量转字符串，嵌套值保留 JSON 原文） ----
             var plugins = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
             if (root.TryGetProperty("plugins", out var pl) && pl.ValueKind == JsonValueKind.Object)
@@ -312,6 +368,7 @@ public sealed class AppConfig : IAppConfig
             AdminTokenMinutes = ttl;
             TrustedProxies = proxies.AsReadOnly();
             SecurityHeaders = secHeaders;
+            LogRetentionDays = logRetentionDays;
             _plugins.Clear();
             foreach (var kv in plugins) _plugins[kv.Key] = kv.Value;
 

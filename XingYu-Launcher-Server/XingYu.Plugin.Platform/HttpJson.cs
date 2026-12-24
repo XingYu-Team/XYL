@@ -39,13 +39,14 @@ internal static class HttpJson
         => obj.ValueKind == JsonValueKind.Object &&
            obj.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.True;
 
-    public static Task BadRequestAsync(ReqCtx req, string message = "请求体不是合法 JSON 对象")
+    /// <summary>N1：message 由调用方按请求语言用 ILocalizer 本地化后传入（错误码/状态码不变）。</summary>
+    public static Task BadRequestAsync(ReqCtx req, string message)
         => req.WriteErrorAsync(ErrorCodes.BadRequest, message, 400);
 
-    public static Task UnauthorizedAsync(ReqCtx req)
-        => req.WriteErrorAsync(ErrorCodes.Unauthorized, "token 缺失、格式错或已失效", 401);
+    public static Task UnauthorizedAsync(ReqCtx req, string message)
+        => req.WriteErrorAsync(ErrorCodes.Unauthorized, message, 401);
 
-    /// <summary>旧 Resp.NotFound 的 404 响应（JSON 信封）。</summary>
-    public static Task NotFoundAsync(ReqCtx req)
-        => req.WriteErrorAsync(ErrorCodes.NotFound, $"路径不存在: {req.Method} {req.Path}", 404);
+    /// <summary>旧 Resp.NotFound 的 404 响应（JSON 信封）；message 同样由调用方本地化。</summary>
+    public static Task NotFoundAsync(ReqCtx req, string message)
+        => req.WriteErrorAsync(ErrorCodes.NotFound, message, 404);
 }

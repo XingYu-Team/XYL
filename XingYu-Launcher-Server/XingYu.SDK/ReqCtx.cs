@@ -40,7 +40,8 @@ public sealed class ReqCtx
         string? host,
         string? scheme,
         IResponseSink sink,
-        byte[]? bodyBytes = null)
+        byte[]? bodyBytes = null,
+        string? language = null)
     {
         Method = (method ?? "GET").ToUpperInvariant();
         Path = string.IsNullOrEmpty(path) ? "/" : path;
@@ -52,6 +53,8 @@ public sealed class ReqCtx
         BearerToken = bearerToken;
         Host = host ?? "";
         Scheme = string.IsNullOrEmpty(scheme) ? "http" : scheme;
+        // N1：请求语言（由 Web 管线协商后传入；未传/空 = 默认 zh-CN）。
+        Language = string.IsNullOrWhiteSpace(language) ? LanguageTags.Default : language;
         _sink = sink ?? throw new ArgumentNullException(nameof(sink));
     }
 
@@ -66,6 +69,8 @@ public sealed class ReqCtx
     public string? BearerToken { get; }
     public string Host { get; }
     public string Scheme { get; }
+    /// <summary>本次请求协商出的文案语言（zh-CN / en；默认 zh-CN）。插件调用 ILocalizer.T 时传它。</summary>
+    public string Language { get; }
 
     public bool ResponseStarted => _started;
     public int StatusCode => _status;

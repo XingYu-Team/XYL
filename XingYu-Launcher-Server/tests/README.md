@@ -10,7 +10,7 @@
 | `panel_selftest.mjs` | 旧 `src/server-cs/panel_selftest.mjs` 的**可运行副本**；仅按 DIFFS 把 D-01/D-02/D-03 三条导航断言标记 `SKIP`（原断言文本保留注释），其余断言未改 |
 | `panel_selftest.orig.mjs` | 旧 `panel_selftest.mjs` 逐字节副本（审计对照，不参与运行） |
 | `yggdrasil_selftest.ps1` | 旧 `src/server-cs/yggdrasil_selftest.ps1` 副本；更新文件头注释 + 新增 `-AllowSelfSigned` 传输开关（HTTPS 自签证书用，断言未改；见 §3/§6） |
-| `baseline/*.log` | 基线（2026-12-24）与复跑（2026-12-25）的原始输出留档（见 §4/§6） |
+| `baseline/*.log` | 基线（2026-12-24）、R2 复跑（01:0x 构建）与 R3 复跑（02:24 构建，含 N1 抽检）的原始输出留档（见 §4/§6/§7） |
 | `DIFFS.md` / `README.md` | 差异冻结清单 / 本说明 |
 
 SHA-256（审计对照）：
@@ -75,6 +75,7 @@ Stop-Process -Id $p.Id -Force
 - 本机 `node` 可能不在 PATH；可用 DSH 自带运行时，如 `C:\Users\Administrator\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe`（Node 18+ 均可，脚本用内置 `fetch`）。
 - `panel_selftest.mjs` 会在测试中**临时改管理员口令再改回**（`TestAdminPw-1` → 原口令）并增删测试账号；请只在临时部署实例上跑，勿对生产实例运行。
 - 不要为了让脚本通过去改断言；除 `DIFFS.md` 冻结的 3 条外，本轮未改任何断言。
+- **干净部署上的运行顺序**：先跑 A2 再跑 A1（或先 seed 一个账号）。A1 的 section 33 假定 `users.json` 已有 `Steve`；干净 `build/out` 无 `users.json`，而 A2 的 `authserver/authenticate` 会用 `Steve/pw123` 自动注册它。A1 先跑会在冷启动留下 2 条快照相关 FAIL（DIFFS E-04，非服务端回归）。
 
 ## 4. 本轮基线结果（2026-12-24，临时部署 `xyl-r2-baseline`，服务端 0.2.0）
 
@@ -113,3 +114,23 @@ Stop-Process -Id $p.Id -Force
 
 - 与 2026-12-24 基线一致：panel 465/0/3、yggdrasil 38/0；无新增 FAIL、无新增冻结差异（D-01..D-03 仍 SKIP）；E-01..E-03 在推荐配置下未出现（security 10 项全 ok、`daysLeft` 通过）。
 - 未直接覆盖：限流阈值跨重启持久化、审计 trailing legacy 流式/尾部落盘细节、N3、维护 Pre 顺序的独立断言等，需专项验证或并入后续门禁（详见 `gaps/T06.md` R2-46 章）。
+
+## 7. R3 复跑（2026-12-25 02:24 构建，含 N1 本地化）
+
+- 被测：`build/out`（v0.2.0；`xyl_server.dll` SHA-256 `DFF704D63EFEF29DC978EE6BD494E083B54FF6D49AE8A8AFCBC7372DEDAC16BA`、`xyl_server.exe` `3689FC03EB41360DFC0581B58D5C7CA24E57C703C01673B4FA19F1F587C70AF8`，dll mtime 02:24:18）；**干净**（复制时无 `admin.password`/`users.json`/`server.json`）。
+- 临时部署 `%TEMP%\xyl-r3-rerun`；17010/17011；配置同 §2B（HTTPS + `--hash-password` 哈希口令 + 自签 `cert.pfx`；`build/out` 未写入——02:38 后 `build/out` 出现 `admin.password/users.json` 是其他实例/任务所致，非本任务）。
+- 结果：
+
+| 运行顺序 | 脚本 | PASS | FAIL | SKIP | 退出码 | 留档 |
+|---|---|---|---|---|---|---|
+| 冷启动，A1 先于 A2 | panel | 462 | 3 | 3 | 1 | `baseline/r3-20261225-panel-cold.log` |
+| A2 先（HTTP） | yggdrasil | 38 | 0 | 0 | 0 | `baseline/r3-20261225-ygg-http.log` |
+| A2（HTTPS + `-AllowSelfSigned`） | yggdrasil | 38 | 0 | 0 | 0 | `baseline/r3-20261225-ygg-https.log` |
+| warm 重启、A2 已创建 Steve 后 A1 | panel | 465 | 0 | 3 | 0 | `baseline/r3-20261225-panel-warm.log` |
+
+- 冷启动 A1 的 3 条 FAIL 已归类：`tls=err,https-protocol=err`（冷启动 5s HTTPS 自检超时，E-05）+ `快照用户列表含真实账号` / `恢复已存在的账号被拒 400`（无 Steve，E-04）。warm 重启并先跑 A2 后全部消失；无断言修改。
+- N1 抽检（`baseline/r3-20261225-l10n.log`，状态码/信封结构均不变）：
+  - ✅ 本地化：404（`路径不存在: …` ↔ `Path not found: …`）、admin/login 错误口令（`管理员密码错误` ↔ `Incorrect admin password`）、宿主内建 `/api/v1/admin/features` 401、Platform `/api/v1/auth/me` 401、Feat.Admin `/api/v1/admin/users` 401；`Accept-Language: en-US,en;q=0.9` 同效，`X-XYL-Lang: zh-CN` 覆盖之。
+  - ❌ 仍为中文（N1 覆盖缺口）：Feat.Security `/api/v1/admin/security`、Feat.Observe `/api/v1/admin/metrics`、Feat.Data `/api/v1/admin/backup`、Feat.Tools `/api/v1/admin/about`、Feat.Content `/api/v1/admin/notices`、Feat.Ops `/api/v1/admin/maintenance` / `cert` 的管理员令牌 401。
+- 说明：一次 warm 尝试因服务进程在两次工具调用之间消失而 `fetch failed`（无 stderr/日志错误，疑似同机其他任务/清理所致；该次留档未纳入门禁计数），重启后复跑即上表结果。
+- 证据：`baseline/r3-20261225-server-cold.log`、`r3-20261225-server-warm.log`、`r3-20261225-panel-*.log`、`r3-20261225-ygg-*.log`、`r3-20261225-l10n.log`。

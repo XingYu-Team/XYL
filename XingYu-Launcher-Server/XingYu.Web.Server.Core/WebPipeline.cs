@@ -2,6 +2,7 @@
 // 阶段顺序与旧 Program.AccessMiddleware 一致；CORS/安全头/ALI 由 Web.Server 写出响应时统一追加。
 using System.Diagnostics;
 using System.Globalization;
+using XingYu.Core.Sdk;
 using XingYu.Sdk;
 
 namespace XingYu.Web.Server.Core;
@@ -15,15 +16,18 @@ public sealed class WebPipeline : IRequestPipeline
     private readonly IRequestDispatcher _dispatcher;
     private readonly ILoginRateLimiter _rateLimiter;
     private readonly Action<string> _log;
+    private readonly ILocalizer _localizer;
 
     /// <param name="dispatcher">路由/钩子桥接（必填）。</param>
     /// <param name="rateLimiter">登录失败限流器（可空）。</param>
     /// <param name="log">日志回调（可空；写访问日志与未处理异常）。</param>
-    public WebPipeline(IRequestDispatcher dispatcher, ILoginRateLimiter rateLimiter = null, Action<string> log = null)
+    /// <param name="localizer">文案本地化器（可空；缺省新建 zh-CN/en 内置字典实例）。App 应传入与宿主服务相同的实例。</param>
+    public WebPipeline(IRequestDispatcher dispatcher, ILoginRateLimiter rateLimiter = null, Action<string> log = null, ILocalizer localizer = null)
     {
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
         _rateLimiter = rateLimiter;
         _log = log;
+        _localizer = localizer ?? new Localizer();
     }
 
     /// <inheritdoc />
@@ -67,7 +71,8 @@ public sealed class WebPipeline : IRequestPipeline
                 var handled = await _dispatcher.DispatchAsync(ctx).ConfigureAwait(false);
                 if (!handled && !ctx.ResponseStarted)
                 {
-                    await ctx.WriteErrorAsync(ErrorCodes.NotFound, $"路径不存在: {method} {path}", 404).ConfigureAwait(false);
+                    await ctx.WriteErrorAsync(ErrorCodes.NotFound,
+                        _localizer.T(ctx.Language, LocKeys.NotFoundPath, method, path), 404).ConfigureAwait(false);
                 }
             }
         }
@@ -78,7 +83,8 @@ public sealed class WebPipeline : IRequestPipeline
             {
                 try
                 {
-                    await ctx.WriteErrorAsync(ErrorCodes.Internal, "服务端内部错误", 500).ConfigureAwait(false);
+                    await ctx.WriteErrorAsync(ErrorCodes.Internal,
+                        _localizer.T(ctx.Language, LocKeys.Internal), 500).ConfigureAwait(false);
                 }
                 catch (Exception writeEx)
                 {
@@ -120,9 +126,9 @@ public sealed class WebPipeline : IRequestPipeline
     /// 写 429 响应（调用方已设置 Retry-After）：
     /// /api/yggdrasil/* 用 Yggdrasil 原生错误体（不套 v1 信封）；其余 /api/v1/*、页面用 v1 信封 code=RATE_LIMITED。
     /// </summary>
-    private static async Task WriteRateLimitedAsync(ReqCtx ctx, string path, int wait)
+    private async Task WriteRateLimitedAsync(ReqCtx ctx, string path, int wait)
     {
-        var message = $"登录失败次数过多，请 {wait} 秒后再试";
+        var message = _localizer.T(ctx.Language, LocKeys.RateLimitedLogin, wait);
         if (path.StartsWith("/api/yggdrasil/", StringComparison.Ordinal))
         {
             await ctx.WriteJsonAsync(new Dictionary<string, object>
@@ -153,6 +159,11 @@ public sealed class WebPipeline : IRequestPipeline
             }
         }
 
+        // N1：语言协商（X-XYL-Lang 优先 → Accept-Language 按 q 取首个受支持 → 默认 zh-CN）。
+        headers.TryGetValue("X-XYL-Lang", out var xXylLang);
+        headers.TryGetValue("Accept-Language", out var acceptLanguage);
+        var language = Localizer.Negotiate(xXylLang, acceptLanguage);
+
         headers.TryGetValue("Host", out var host);
         return new ReqCtx(
             request.Method,
@@ -165,7 +176,8 @@ public sealed class WebPipeline : IRequestPipeline
             host ?? "",
             request.IsHttps ? "https" : "http",
             new ResponseSink(response),
-            request.Body);
+            request.Body,
+            language);
     }
 
     private void Log(string message)

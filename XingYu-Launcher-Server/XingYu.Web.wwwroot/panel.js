@@ -168,7 +168,10 @@
         var a = document.createElement('a');
         a.setAttribute('href', href);
         a.textContent = (f && f.label) || '';
-        if (active) { a.className = 'active'; }
+        if (active) {
+            a.className = 'active';
+            a.setAttribute('aria-current', 'page');
+        }
         return a;
     }
 
@@ -178,6 +181,7 @@
         btn.type = 'button';
         btn.id = 'navAllBtn';
         btn.setAttribute('aria-expanded', 'false');
+        btn.setAttribute('aria-controls', 'navAllPanel');
         btn.appendChild(document.createTextNode('全部功能 '));
         btn.appendChild(navEl('span', 'caret', '\u25BE'));
         btn.appendChild(document.createTextNode(' '));
@@ -191,6 +195,8 @@
         search.id = 'navAllSearch';
         search.setAttribute('placeholder', '搜索功能（Ctrl+K）');
         search.setAttribute('autocomplete', 'off');
+        search.setAttribute('aria-label', '搜索功能');
+        search.setAttribute('aria-controls', 'navAllList');
         panel.appendChild(search);
 
         var list = navEl('div', 'nav-more-list');
@@ -207,6 +213,7 @@
                 a.textContent = item.label || item.href || '';
                 if (item.href === current && current !== '/admin' && current !== '/admin/plugins') {
                     a.className = 'active';
+                    a.setAttribute('aria-current', 'page');
                 }
                 links.appendChild(a);
             }
@@ -242,6 +249,7 @@
         }
         header.appendChild(nav);
         host.appendChild(header);
+        applyAriaCurrent(host);
         bindNav();
     }
 
@@ -253,6 +261,10 @@
         var search = document.getElementById('navAllSearch');
         var empty = document.getElementById('navAllEmpty');
         if (!btn || !panel || !search || !empty) { return; }
+        // 兼容服务端渲染的导航（PanelCore NavRenderer 输出）：补 aria-controls / 搜索 aria-label。
+        if (!btn.getAttribute('aria-controls')) { btn.setAttribute('aria-controls', 'navAllPanel'); }
+        if (!search.getAttribute('aria-label')) { search.setAttribute('aria-label', '搜索功能'); }
+        if (!search.getAttribute('aria-controls')) { search.setAttribute('aria-controls', 'navAllList'); }
         if (btn.getAttribute('data-nav-bound') === '1') { return; }
         btn.setAttribute('data-nav-bound', '1');
         var wrap = btn.parentNode;
@@ -264,14 +276,16 @@
             if (search.focus) { search.focus(); }
             if (search.select) { search.select(); }
         }
-        function closePanel() {
+        // refocus=true 时把焦点交回触发按钮（Esc / 关闭按钮 / 焦点在面板内时）
+        function closePanel(refocus) {
             panel.classList.add('hidden');
             btn.setAttribute('aria-expanded', 'false');
+            if (refocus && btn.focus) { btn.focus(); }
         }
 
         btn.addEventListener('click', function (e) {
             e.preventDefault();
-            if (isOpen()) { closePanel(); } else { openPanel(); }
+            if (isOpen()) { closePanel(true); } else { openPanel(); }
         });
 
         document.addEventListener('click', function (e) {
@@ -279,12 +293,17 @@
             var t = e.target;
             if (wrap && wrap.contains && wrap.contains(t)) { return; }
             if (t && t.closest && t.closest('.nav-more')) { return; }
-            closePanel();
+            // 只有焦点还在面板内时才归还焦点，避免抢走用户点击目标的焦点。
+            var focusInside = !!(panel.contains && panel.contains(document.activeElement));
+            closePanel(focusInside);
         });
 
         document.addEventListener('keydown', function (e) {
             if (e.key === 'Escape' || e.keyCode === 27) {
-                if (isOpen()) { closePanel(); }
+                if (isOpen()) {
+                    if (e.preventDefault) { e.preventDefault(); }
+                    closePanel(true);
+                }
                 return;
             }
             if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) {
@@ -310,6 +329,92 @@
         });
     }
 
+    /* ================= 无障碍（A9）：运行时增强，不改插件 HTML 源码 ================= */
+
+    var msgObserver = null;
+
+    /* .msg 容器：role=status + aria-live（错误类用 assertive，其余 polite）；
+     * 插件常有 HTML 里只有 class="msg"，错误时再改成 class="msg err"，故用属性观察同步。 */
+    function enhanceMsg(el) {
+        if (!el || el.nodeType !== 1 || !el.classList || !el.classList.contains('msg')) { return; }
+        if (!el.getAttribute('role')) { el.setAttribute('role', 'status'); }
+        if (!el.hasAttribute('aria-live')) {
+            el.setAttribute('aria-live', el.classList.contains('err') ? 'assertive' : 'polite');
+            el.setAttribute('data-a11y-live', '1');
+        }
+        if (el.getAttribute('data-a11y-live') === '1') {
+            el.setAttribute('aria-live', el.classList.contains('err') ? 'assertive' : 'polite');
+        }
+        if (!el.hasAttribute('aria-atomic')) { el.setAttribute('aria-atomic', 'true'); }
+    }
+
+    function enhanceMsgs(root) {
+        var scope = root || document;
+        if (!scope.querySelectorAll) { return; }
+        var list = scope.querySelectorAll('.msg');
+        for (var i = 0; i < list.length; i++) { enhanceMsg(list[i]); }
+    }
+
+    function initMsgObserver() {
+        enhanceMsgs(document);
+        var MO = W.MutationObserver || W.WebKitMutationObserver;
+        if (!MO || !document.body) { return; }
+        try {
+            msgObserver = new MO(function (mutations) {
+                for (var i = 0; i < mutations.length; i++) {
+                    var m = mutations[i];
+                    if (m.type === 'attributes') {
+                        enhanceMsg(m.target);
+                    } else if (m.addedNodes) {
+                        for (var j = 0; j < m.addedNodes.length; j++) {
+                            var n = m.addedNodes[j];
+                            if (!n || n.nodeType !== 1) { continue; }
+                            if (n.classList && n.classList.contains('msg')) { enhanceMsg(n); }
+                            if (n.querySelectorAll) { enhanceMsgs(n); }
+                        }
+                    }
+                }
+            });
+            msgObserver.observe(document.body, {
+                childList: true,
+                subtree: true,
+                attributes: true,
+                attributeFilter: ['class']
+            });
+        } catch (e) {
+            msgObserver = null; // 观察器不可用时仅做初始扫描
+        }
+    }
+
+    /* 激活导航补 aria-current=page（服务端渲染的导航由 PanelCore 输出，HTML 源码不改）。 */
+    function applyAriaCurrent(root) {
+        var scope = root || document;
+        if (!scope.querySelectorAll) { return; }
+        var links = scope.querySelectorAll('nav a.active');
+        for (var i = 0; i < links.length; i++) {
+            if (!links[i].getAttribute('aria-current')) {
+                links[i].setAttribute('aria-current', 'page');
+            }
+        }
+    }
+
+    /* 运行时注入 skip link（不改插件 HTML 源码）；目标为第一个 <main>。 */
+    function initSkipLink() {
+        if (!document.body || !document.querySelector) { return; }
+        if (document.querySelector('.skip-link')) { return; }
+        var target = document.querySelector('main');
+        if (!target) { return; }
+        if (!target.id) { target.id = 'main-content'; }
+        if (!target.getAttribute('tabindex')) { target.setAttribute('tabindex', '-1'); }
+        var a = document.createElement('a');
+        a.className = 'skip-link';
+        a.setAttribute('href', '#' + target.id);
+        a.textContent = '跳到主要内容';
+        if (document.body.insertBefore) {
+            document.body.insertBefore(a, document.body.firstChild);
+        }
+    }
+
     /* 功能页壳：<div id="xyl-nav"></div> 为空时拉取 /panel/nav 客户端渲染；已服务端渲染则不动。 */
     function initClientNav() {
         var host = document.getElementById('xyl-nav');
@@ -325,6 +430,9 @@
     XYL.renderNav = renderNav;
 
     function initAll() {
+        initSkipLink();
+        initMsgObserver();
+        applyAriaCurrent(document);
         bindNav();
         initClientNav();
     }

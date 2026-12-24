@@ -15,14 +15,19 @@ internal sealed class AccountRoutes
     private readonly AdminAuthService _admin;
     private readonly MetaService _meta;
     private readonly IAppConfig _config;
+    private readonly ILocalizer _loc;
 
-    public AccountRoutes(AccountsService accounts, AdminAuthService admin, MetaService meta, IAppConfig config)
+    public AccountRoutes(AccountsService accounts, AdminAuthService admin, MetaService meta, IAppConfig config, ILocalizer localizer)
     {
         _accounts = accounts;
         _admin = admin;
         _meta = meta;
         _config = config;
+        _loc = localizer;
     }
+
+    /// <summary>N1：取本地化文案（宿主 ILocalizer；未注册时回退内置中文表）。</summary>
+    private string T(ReqCtx req, string key, params object[] args) => PlatformText.T(_loc, req, key, args);
 
     public void Register(IPluginContext ctx)
     {
@@ -41,11 +46,15 @@ internal sealed class AccountRoutes
 
     private async Task Login(ReqCtx req)
     {
-        if (!HttpJson.TryParseObject(req.BodyText, out var root)) { await HttpJson.BadRequestAsync(req); return; }
+        if (!HttpJson.TryParseObject(req.BodyText, out var root))
+        {
+            await HttpJson.BadRequestAsync(req, T(req, LocKeys.InvalidJsonObject));
+            return;
+        }
         if (!HttpJson.TryString(root, "username", out var username) ||
             !HttpJson.TryString(root, "password", out var password))
         {
-            await HttpJson.BadRequestAsync(req, "缺少字符串字段 username 或 password");
+            await HttpJson.BadRequestAsync(req, T(req, LocKeys.MissingFieldUsernamePassword));
             return;
         }
 
@@ -62,10 +71,24 @@ internal sealed class AccountRoutes
             });
             return;
         }
-        if (lr.BadRequest) { await req.WriteErrorAsync(ErrorCodes.BadRequest, lr.Message, 400); return; }
-        if (lr.BadCredentials) { await req.WriteErrorAsync(ErrorCodes.BadCredentials, "用户名或密码错误", 401); return; }
-        await req.WriteErrorAsync(ErrorCodes.Internal,
-            lr.Message.Length == 0 ? "服务端内部错误" : lr.Message, 500);
+        if (lr.BadRequest)
+        {
+            // AccountsCore 的校验串保持旧中文；这里按校验结果映射为 key，默认 zh-CN 文案不变。
+            var key = !AccountsCore.IsValidUsername(username)
+                ? LocKeys.AccountUsernameInvalid
+                : LocKeys.AccountPasswordLength;
+            await req.WriteErrorAsync(ErrorCodes.BadRequest, T(req, key), 400);
+            return;
+        }
+        if (lr.BadCredentials)
+        {
+            await req.WriteErrorAsync(ErrorCodes.BadCredentials, T(req, LocKeys.AccountBadCredentials), 401);
+            return;
+        }
+        var internalMessage = lr.Message == "账号入库失败"
+            ? T(req, LocKeys.AccountStoreFailed)
+            : string.IsNullOrEmpty(lr.Message) ? T(req, LocKeys.Internal) : lr.Message;
+        await req.WriteErrorAsync(ErrorCodes.Internal, internalMessage, 500);
     }
 
     private async Task Me(ReqCtx req)
@@ -73,7 +96,7 @@ internal sealed class AccountRoutes
         var token = req.BearerToken;
         if (string.IsNullOrEmpty(token) || !_accounts.Core.Lookup(token, out var info))
         {
-            await HttpJson.UnauthorizedAsync(req);
+            await HttpJson.UnauthorizedAsync(req, T(req, LocKeys.TokenInvalid));
             return;
         }
         await req.WriteOkAsync(new { username = info.Username, uuid = info.Uuid, issuedAt = info.IssuedAt });
@@ -84,7 +107,7 @@ internal sealed class AccountRoutes
         var token = req.BearerToken;
         if (string.IsNullOrEmpty(token) || !_accounts.Core.Lookup(token, out _))
         {
-            await HttpJson.UnauthorizedAsync(req);
+            await HttpJson.UnauthorizedAsync(req, T(req, LocKeys.TokenInvalid));
             return;
         }
         _accounts.Core.Logout(token);
@@ -97,25 +120,31 @@ internal sealed class AccountRoutes
         var token = req.BearerToken;
         if (string.IsNullOrEmpty(token) || !_accounts.Core.Lookup(token, out var info))
         {
-            await HttpJson.UnauthorizedAsync(req);
+            await HttpJson.UnauthorizedAsync(req, T(req, LocKeys.TokenInvalid));
             return;
         }
-        if (!HttpJson.TryParseObject(req.BodyText, out var root)) { await HttpJson.BadRequestAsync(req); return; }
+        if (!HttpJson.TryParseObject(req.BodyText, out var root))
+        {
+            await HttpJson.BadRequestAsync(req, T(req, LocKeys.InvalidJsonObject));
+            return;
+        }
         if (!HttpJson.TryString(root, "oldPassword", out var oldPassword) ||
             !HttpJson.TryString(root, "newPassword", out var newPassword))
         {
-            await HttpJson.BadRequestAsync(req, "缺少字符串字段 oldPassword 或 newPassword");
+            await HttpJson.BadRequestAsync(req, T(req, LocKeys.MissingFieldOldNewPassword));
             return;
         }
         if (!AccountsCore.IsValidPassword(newPassword))
         {
-            await req.WriteErrorAsync(ErrorCodes.BadRequest, "新密码长度需为 1-64 位", 400);
+            await req.WriteErrorAsync(ErrorCodes.BadRequest, T(req, LocKeys.AccountPasswordLength), 400);
             return;
         }
         if (!_accounts.Core.ChangePassword(info.Username, oldPassword, newPassword, out var badOldPassword))
         {
-            if (badOldPassword) await req.WriteErrorAsync(ErrorCodes.BadCredentials, "原密码错误", 401);
-            else await req.WriteErrorAsync(ErrorCodes.Internal, "修改密码失败", 500);
+            if (badOldPassword)
+                await req.WriteErrorAsync(ErrorCodes.BadCredentials, T(req, LocKeys.AccountOldPasswordWrong), 401);
+            else
+                await req.WriteErrorAsync(ErrorCodes.Internal, T(req, LocKeys.AccountChangePasswordFailed), 500);
             return;
         }
         await req.WriteOkAsync(new { changed = true });
@@ -129,13 +158,14 @@ internal sealed class AccountRoutes
         if (!_admin.IsEnabled)
         {
             await req.WriteErrorAsync(ErrorCodes.Unauthorized,
-                "管理台未启用（server.json 未配置 adminPassword）", 401);
+                T(req, LocKeys.AdminDisabledConfig), 401);
             return false;
         }
         var token = req.BearerToken;
         if (string.IsNullOrEmpty(token) || !_admin.IsAdminToken(token))
         {
-            await req.WriteErrorAsync(ErrorCodes.Unauthorized, "管理员令牌缺失、格式错或已过期", 401);
+            await req.WriteErrorAsync(ErrorCodes.Unauthorized,
+                T(req, LocKeys.AdminTokenInvalid), 401);
             return false;
         }
         return true;
@@ -146,25 +176,29 @@ internal sealed class AccountRoutes
         if (!_admin.IsEnabled)
         {
             await req.WriteErrorAsync(ErrorCodes.Unauthorized,
-                "管理台未启用（server.json 未配置 adminPassword）", 401);
+                T(req, LocKeys.AdminDisabledConfig), 401);
             return;
         }
-        if (!HttpJson.TryParseObject(req.BodyText, out var root)) { await HttpJson.BadRequestAsync(req); return; }
+        if (!HttpJson.TryParseObject(req.BodyText, out var root))
+        {
+            await HttpJson.BadRequestAsync(req, T(req, LocKeys.InvalidJsonObject));
+            return;
+        }
         if (!HttpJson.TryString(root, "password", out var password))
         {
-            await HttpJson.BadRequestAsync(req, "缺少字符串字段 password");
+            await HttpJson.BadRequestAsync(req, T(req, LocKeys.MissingFieldPassword));
             return;
         }
         if (!_admin.Core.VerifyAdminPassword(password))
         {
-            await req.WriteErrorAsync(ErrorCodes.Unauthorized, "管理员密码错误", 401);
+            await req.WriteErrorAsync(ErrorCodes.Unauthorized, T(req, LocKeys.AdminPasswordWrong), 401);
             return;
         }
         var token = _admin.Core.Issue();
         if (token is null)
         {
             await req.WriteErrorAsync(ErrorCodes.Unauthorized,
-                "管理台未启用（server.json 未配置 adminPassword）", 401);
+                T(req, LocKeys.AdminDisabledConfig), 401);
             return;
         }
         await req.WriteOkAsync(new { token });
@@ -200,27 +234,31 @@ internal sealed class AccountRoutes
     private async Task AdminReset(ReqCtx req)
     {
         if (!await RequireAdmin(req)) return;
-        if (!HttpJson.TryParseObject(req.BodyText, out var root)) { await HttpJson.BadRequestAsync(req); return; }
+        if (!HttpJson.TryParseObject(req.BodyText, out var root))
+        {
+            await HttpJson.BadRequestAsync(req, T(req, LocKeys.InvalidJsonObject));
+            return;
+        }
         if (!HttpJson.TryString(root, "username", out var username) ||
             !HttpJson.TryString(root, "newPassword", out var newPassword))
         {
-            await HttpJson.BadRequestAsync(req, "缺少字符串字段 username 或 newPassword");
+            await HttpJson.BadRequestAsync(req, T(req, LocKeys.MissingFieldUsernameOrNewPassword));
             return;
         }
         if (!AccountsCore.IsValidPassword(newPassword))
         {
-            await req.WriteErrorAsync(ErrorCodes.BadRequest, "新密码长度需为 1-64 位", 400);
+            await req.WriteErrorAsync(ErrorCodes.BadRequest, T(req, LocKeys.AccountPasswordLength), 400);
             return;
         }
         if (!_accounts.Core.UserExists(username))
         {
-            await req.WriteErrorAsync(ErrorCodes.NotFound, $"用户不存在: {username}", 404);
+            await req.WriteErrorAsync(ErrorCodes.NotFound, T(req, LocKeys.AccountUserNotFound, username), 404);
             return;
         }
         var revoked = _accounts.Core.RevokeAllForUser(username);
         if (!_accounts.Core.ResetPassword(username, newPassword))
         {
-            await req.WriteErrorAsync(ErrorCodes.Internal, "重置密码失败", 500);
+            await req.WriteErrorAsync(ErrorCodes.Internal, T(req, LocKeys.AccountResetPasswordFailed), 500);
             return;
         }
         await req.WriteOkAsync(new { reset = true, username, revokedTokens = revoked });
@@ -229,15 +267,19 @@ internal sealed class AccountRoutes
     private async Task AdminKick(ReqCtx req)
     {
         if (!await RequireAdmin(req)) return;
-        if (!HttpJson.TryParseObject(req.BodyText, out var root)) { await HttpJson.BadRequestAsync(req); return; }
+        if (!HttpJson.TryParseObject(req.BodyText, out var root))
+        {
+            await HttpJson.BadRequestAsync(req, T(req, LocKeys.InvalidJsonObject));
+            return;
+        }
         if (!HttpJson.TryString(root, "username", out var username))
         {
-            await HttpJson.BadRequestAsync(req, "缺少字符串字段 username");
+            await HttpJson.BadRequestAsync(req, T(req, LocKeys.MissingFieldUsername));
             return;
         }
         if (!_accounts.Core.UserExists(username))
         {
-            await req.WriteErrorAsync(ErrorCodes.NotFound, $"用户不存在: {username}", 404);
+            await req.WriteErrorAsync(ErrorCodes.NotFound, T(req, LocKeys.AccountUserNotFound, username), 404);
             return;
         }
         var revoked = _accounts.Core.RevokeAllForUser(username);

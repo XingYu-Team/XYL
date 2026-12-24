@@ -165,6 +165,7 @@ internal sealed class SdkReqCtxAdapter : IHostRequest
     public string Path => _ctx.Path;
     public string BodyText => _ctx.BodyText ?? "";
     public string BearerToken => _ctx.BearerToken ?? "";
+    public string Language => _ctx.Language ?? "zh-CN";
 
     public Task WriteOkAsync(object data, int status = 200) => _ctx.WriteOkAsync(data, status);
     public Task WriteErrorAsync(string code, string message, int status) => _ctx.WriteErrorAsync(code, message, status);

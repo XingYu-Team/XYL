@@ -575,6 +575,11 @@ bool EnsureAssetObjects(const std::string& index_file,
                         const LogSink& log,
                         std::string& error) {
   error.clear();
+  // R3-N2：进入 assets 前若已取消，直接结束（不读 index、不下载）。
+  if (IsDownloadCancelled()) {
+    error = "已取消下载";
+    return false;
+  }
   std::vector<char> raw;
   if (!ReadFileBytes(index_file, raw)) {
     error = "读取 asset index 失败: " + index_file;
@@ -609,6 +614,12 @@ bool EnsureAssetObjects(const std::string& index_file,
   // 注意：objects 是借用指针，必须等循环结束后才 xyjson_free(root)
   for (int i = 0; i < total; ++i) {
     ++index;
+    // R3-N2：每处理一个对象前检查取消；取消即停止后续对象并释放 index DOM。
+    if (IsDownloadCancelled()) {
+      error = "已取消下载";
+      xyjson_free(root);
+      return false;
+    }
     // 聚合进度：每 25 个对象上报一次（不逐文件刷 UI；单文件重试在 DownloadToFile 内）。
     if ((index % 25) == 1) {
       EmitAssetCountProgress(index - 1, total);
@@ -676,11 +687,17 @@ bool EnsureAssetObjects(const std::string& index_file,
     const DownloadResult r =
         DownloadToFile(url, dest, kDownloadTimeoutMs, nullptr);
     if (!r.ok) {
-      ++failed;
-      log("资源下载失败 " + hash + ": " + r.error);
       // 关键：失败路径上目标位置可能已经存在半截文件（CREATE_ALWAYS 已截断
       // 并写入了一部分），必须删掉，否则下次启动它会被体积比对之外的路径漏过。
       DeleteFileQuiet(dest);
+      if (r.cancelled || IsDownloadCancelled()) {
+        // R3-N2：取消不是网络失败，不计入 failed、不继续后续对象。
+        error = "已取消下载";
+        xyjson_free(root);
+        return false;
+      }
+      ++failed;
+      log("资源下载失败 " + hash + ": " + r.error);
       if (failed > 30) {
         error = "资源下载失败过多，中止";
         xyjson_free(root);
@@ -729,6 +746,10 @@ bool EnsureGameFiles(const LaunchOptions& opt,
   error.clear();
   // 任何返回路径（成功/失败）都会在离开函数时上报 active:false。
   DownloadIdleGuard download_idle_guard;
+  if (IsDownloadCancelled()) {
+    error = "已取消下载";
+    return false;
+  }
   const std::string root = GameRoot();
   const std::string library_root = JoinPath(root, "libraries");
   const std::string version_dir = JoinPath(JoinPath(root, "versions"), ver.id);
@@ -753,7 +774,9 @@ bool EnsureGameFiles(const LaunchOptions& opt,
         DownloadToFile(ver.client_url, client_jar, kDownloadTimeoutMs,
                        &OnDownloadProgress, ver.client_size);
     if (!r.ok) {
-      error = "下载 client.jar 失败: " + r.error;
+      error = r.cancelled || IsDownloadCancelled()
+                  ? std::string("已取消下载")
+                  : ("下载 client.jar 失败: " + r.error);
       return false;
     }
     if (Sha1FileHex(client_jar) != ver.client_sha1) {
@@ -769,6 +792,10 @@ bool EnsureGameFiles(const LaunchOptions& opt,
   int reused = 0;
   int downloaded = 0;
   for (const auto& lib : ver.libraries) {
+    if (IsDownloadCancelled()) {
+      error = "已取消下载";
+      return false;
+    }
     const std::string path = JoinPath(library_root, lib.path);
     if (FileExists(path) && Sha1FileHex(path) == lib.sha1) {
       ++reused;
@@ -780,7 +807,9 @@ bool EnsureGameFiles(const LaunchOptions& opt,
         DownloadToFile(lib.url, path, kDownloadTimeoutMs, &OnDownloadProgress,
                        lib.size);
     if (!r.ok) {
-      error = "下载库失败 " + lib.name + ": " + r.error;
+      error = r.cancelled || IsDownloadCancelled()
+                  ? std::string("已取消下载")
+                  : ("下载库失败 " + lib.name + ": " + r.error);
       return false;
     }
     ++downloaded;
@@ -800,7 +829,9 @@ bool EnsureGameFiles(const LaunchOptions& opt,
         DownloadToFile(ver.asset_index_url, index_file, kDownloadTimeoutMs,
                        &OnDownloadProgress, ver.asset_index_size);
     if (!r.ok) {
-      error = "下载 asset index 失败: " + r.error;
+      error = r.cancelled || IsDownloadCancelled()
+                  ? std::string("已取消下载")
+                  : ("下载 asset index 失败: " + r.error);
       return false;
     }
     log("asset index 完成");

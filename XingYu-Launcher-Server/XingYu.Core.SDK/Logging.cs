@@ -1,5 +1,6 @@
 // Logging.cs —— 日志总线：分级、控制台 + UTF-8 文件、插件 id 前缀、环形缓冲与订阅（LogTee）。
 // 行格式沿用旧版 "[yyyy-MM-dd HH:mm:ss] LEVEL 正文"；插件日志在正文前加 "[pluginId] " 前缀。
+using System.Globalization;
 using System.Text;
 using XingYu.Sdk;
 
@@ -145,6 +146,8 @@ public sealed class LogBus
     private readonly bool _file;
     private readonly string _logDirectory;
     private readonly LogRing _ring;
+    private readonly int _retentionDays;          // 0 = 永久保留
+    private DateTime _lastRetentionDay = DateTime.MinValue;  // 上次执行留存清理的日期（跨天 rollover）
 
     [ThreadStatic] private static bool _inTee;
 
@@ -159,12 +162,24 @@ public sealed class LogBus
     /// <param name="console">是否输出控制台。</param>
     /// <param name="file">是否写日志文件（server-yyyyMMdd.log）。</param>
     /// <param name="ring">共享环形缓冲；null = 新建 2000 行。</param>
-    public LogBus(string logDirectory = null, bool console = true, bool file = true, LogRing ring = null)
+    /// <param name="retentionDays">
+    /// 日志留存天数（A10）：默认 30；0 = 永久保留；负数按 0（永久）处理。
+    /// 启动时与跨天 rollover 时清理目录下超过留存的 server-*.log（不删当天、不删非 server-*.log）。
+    /// </param>
+    public LogBus(string logDirectory = null, bool console = true, bool file = true, LogRing ring = null,
+                  int retentionDays = 30)
     {
         _logDirectory = string.IsNullOrWhiteSpace(logDirectory) ? DefaultLogDirectory : logDirectory;
         _console = console;
         _file = file;
         _ring = ring ?? new LogRing();
+        _retentionDays = retentionDays < 0 ? 0 : retentionDays;
+        if (_file)
+        {
+            // 启动时清理；RunLogRetention 会把 _lastRetentionDay 置为今天后再写 INFO 行，
+            // 因此内部 Write 不会再次触发清理（见 Write 中的跨天判断）。
+            RunLogRetention(DateTime.Now);
+        }
     }
 
     /// <summary>进程级共享实例（宿主未显式构造时使用）。</summary>
@@ -173,6 +188,9 @@ public sealed class LogBus
     public LogRing Ring => _ring;
 
     public string LogDirectory => _logDirectory;
+
+    /// <summary>生效的日志留存天数（0 = 永久保留）。</summary>
+    public int LogRetentionDays => _retentionDays;
 
     public void Debug(string message, string source = "host") => Write(LogLevel.Debug, source, message, null);
 
@@ -201,6 +219,11 @@ public sealed class LogBus
             lock (_gate)
             {
                 EmitConsole(line);
+                // 跨天 rollover：当天第一条日志前做一次留存清理（目录内旧 server-*.log）。
+                if (_file && now.Date != _lastRetentionDay)
+                {
+                    RunLogRetention(now);
+                }
                 EmitFile(now, line);
             }
             _ring.Add(new LogLine(0, now.ToString("yyyy-MM-dd HH:mm:ss"), LevelName(level), text, src));
@@ -305,6 +328,90 @@ public sealed class LogBus
         catch
         {
             // 输出不可写时静默忽略。
+        }
+    }
+
+    /// <summary>
+    /// 日志留存清理（A10）：只处理当前日志目录顶层的 server-*.log。
+    /// 0=永久不删；默认 30 天；不删当天文件；不删非 server-*.log。
+    /// 判定取较保守策略：文件名日期可解析时要求「文件名日期与 mtime 都早于截止日」才删；
+    /// 文件名日期不可解析时只看 mtime。清理结果打一行 INFO（删除数量/保留数量）。
+    /// </summary>
+    private void RunLogRetention(DateTime now)
+    {
+        _lastRetentionDay = now.Date;
+        try
+        {
+            if (_retentionDays <= 0)
+            {
+                Write(LogLevel.Info, "host", "日志留存: 永久保留（logRetentionDays=0），跳过清理", null);
+                return;
+            }
+            if (!Directory.Exists(_logDirectory))
+            {
+                return; // 目录还不存在：没有可清理的文件，也不主动建目录/写日志
+            }
+
+            var today = now.Date;
+            var cutoff = today.AddDays(-_retentionDays);
+            int deleted = 0;
+            int kept = 0;
+            foreach (var path in Directory.EnumerateFiles(_logDirectory, "server-*.log", SearchOption.TopDirectoryOnly))
+            {
+                try
+                {
+                    var name = Path.GetFileName(path);
+                    // 双保险：只认 server-前缀 + .log 后缀（Windows 通配大小写不敏感，其他平台也不放宽）。
+                    if (!name.StartsWith("server-", StringComparison.OrdinalIgnoreCase) ||
+                        !name.EndsWith(".log", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    DateTime? nameDate = null;
+                    // server-yyyyMMdd.log 解析文件名日期；其它 server-*.log 走 mtime 判定。
+                    if (name.Length == "server-yyyyMMdd.log".Length &&
+                        DateTime.TryParseExact(name.Substring(7, 8), "yyyyMMdd", CultureInfo.InvariantCulture,
+                            DateTimeStyles.None, out var parsed))
+                    {
+                        nameDate = parsed.Date;
+                    }
+
+                    var mtime = File.GetLastWriteTime(path).Date;
+                    if (nameDate.HasValue)
+                    {
+                        // 保守：文件名日期与 mtime 都早于截止日才删；任一指向当天/截止日之后都保留。
+                        if (nameDate.Value >= cutoff || mtime >= cutoff ||
+                            nameDate.Value == today || mtime == today)
+                        {
+                            kept++;
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        if (mtime >= cutoff || mtime == today)
+                        {
+                            kept++;
+                            continue;
+                        }
+                    }
+
+                    File.Delete(path);
+                    deleted++;
+                }
+                catch
+                {
+                    kept++; // 被占用/权限不足等：按保留处理，不能影响日志主流程
+                }
+            }
+
+            Write(LogLevel.Info, "host",
+                $"日志留存: 删除 {deleted} 个超过 {_retentionDays} 天的旧日志（保留 {kept} 个 server-*.log）", null);
+        }
+        catch
+        {
+            // 留存清理失败不得影响日志主流程
         }
     }
 

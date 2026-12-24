@@ -93,3 +93,11 @@ tbody tr:hover{background:#f3f6fa}
   .nav-more-panel{min-width:0;width:92vw;left:auto;right:0}
   .nav-group-links{grid-template-columns:repeat(auto-fill,minmax(7rem,1fr))}
 }
+
+/* ---- 无障碍（A9）：键盘焦点可见 / 跳转链接；不改变鼠标点击时的既有视觉基调 ---- */
+.skip-link{position:absolute;left:12px;top:-48px;z-index:999;padding:8px 12px;background:var(--accent);color:#fff;border-radius:6px;font-size:13px;text-decoration:none}
+.skip-link:focus{top:8px}
+main:focus,main:focus-visible{outline:none}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+header nav a:focus-visible,.nav-more-btn:focus-visible,.nav-more-panel a:focus-visible{outline:2px solid #58a6ff;outline-offset:2px;border-radius:4px}
+.nav-more-search:focus-visible{outline:2px solid rgba(31,111,235,.55);outline-offset:1px}

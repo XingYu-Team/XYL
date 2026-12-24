@@ -462,6 +462,8 @@ button.ghost:hover:not(:disabled) { background: rgb(var(--hover-rgb) / .6); colo
   padding: 2px 8px; border-radius: 999px; font-size: calc(11px * var(--font-scale));
   background: rgb(var(--primary-rgb) / .22); color: var(--badge-text);
 }
+.version-badge.blocked { background: transparent; border: 1px solid var(--err); color: var(--err); }
+.version-item.blocked { border-color: var(--err); }
 
 /* ---------------- 日志 ---------------- */
 .log {
@@ -478,6 +480,9 @@ button.ghost:hover:not(:disabled) { background: rgb(var(--hover-rgb) / .6); colo
 
 /* ---------------- 下载进度（A5：native window.__xylDownloadProgress） ---------------- */
 .dl-card .card-head { align-items: baseline; }
+.dl-head-right { display: flex; align-items: baseline; gap: 10px; }
+.dl-cancel { padding: 4px 10px; font-size: calc(12px * var(--font-scale)); }
+
 .dl-percent {
   font-size: calc(13px * var(--font-scale)); font-weight: 600; color: var(--text-accent);
   font-variant-numeric: tabular-nums;

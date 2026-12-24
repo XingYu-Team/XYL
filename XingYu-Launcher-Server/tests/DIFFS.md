@@ -49,3 +49,13 @@ v2 的功能页（`/admin/logs` 等）不再由服务端输出导航 HTML，而�
 - **无新增冻结差异**：D-01..D-03 仍为 SKIP 3；panel 465 PASS / 0 FAIL / 3 SKIP；E-01..E-03 在推荐配置（HTTPS + 哈希口令 + cert）下未出现（security 10 项全 ok、cert `daysLeft` 通过）。
 - **A2 HTTPS + 自签证书**：不加开关直接跑会在首个 `GetResponse()` 抛 SSL 信任异常（旧脚本用 `[System.Net.WebRequest]`，不信任自签证书）——属测试证书信任前提，不是服务端故障；**未改任何断言**，仅在 `tests/yggdrasil_selftest.ps1` 增 `-AllowSelfSigned` 传输层开关（仅 HTTPS 且显式传入时改用 `Invoke-WebRequest -SkipCertificateCheck`，需 PowerShell 7+；HTTP 与原 WebRequest 路径不变）。加开关后 HTTPS 38 PASS / 0 FAIL；无开关对照留档 `baseline/rerun-20261225-ygg-https-asis.log`，加开关留档 `baseline/rerun-20261225-ygg-https.log`。
 - 本次复跑配置与细节见 `tests/README.md` §6 与 `gaps/T06.md` 的 R2-46 章。
+
+## 6. R3 复跑（2026-12-25 02:24 build/out，含 N1 本地化）
+
+- **无新增冻结断言差异**：D-01..D-03 仍 SKIP 3。推荐配置（HTTPS + 哈希口令 + cert、17010/17011）下，A2 先跑后 A1 = **465 PASS / 0 FAIL / 3 SKIP**（exit 0）；A2 HTTP / HTTPS 均 **38 PASS / 0 FAIL**。
+- **E-04（测试顺序/部署状态前提，未改断言）**：A1 section 33 假定 `users.json` 已有真实账号 `Steve`；干净 `build/out` 无 `users.json`（旧门禁隐含「之前跑过 yggdrasil」的状态）。冷启动首次 A1 先跑时实测：
+  - `FAIL 快照用户列表含真实账号 << PanelOther1,PanelRate1,PanelTest1`（快照里只有 A1 自己的临时账号）
+  - `FAIL 恢复已存在的账号被拒 400 << 404 {"ok":false,"error":{"code":"NOT_FOUND","message":"该快照里没有用户：Steve"}}`
+  A2 的 `authserver/authenticate` 会用 `Steve/pw123` 自动注册该账号；跑过 A2 后两条即通过（warm run 465/0/3）。处置：干净部署上**先跑 A2 再跑 A1**（或先 seed 一个账号）；断言未改，不属服务端回归。见 README §3/§7。
+- **E-05（冷启动 HTTPS 自检超时，环境/时序）**：首次冷启动日志 `HTTPS 自检失败：...（The operation was canceled.）`（5s 超时），A1 报 `FAIL 自检 10 项全部 ok << tls=err,https-protocol=err`；同一实例外部 `https://.../api/v1/health` 200、`/api/v1/admin/cert` 为 `enabled=true,daysLeft=730`；warm 重启后自检 `TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384` 通过、A1 security 全 ok。属冷启动时序/性能（5s 自检超时偏紧），非证书/协议缺陷；证据 `baseline/r3-20261225-server-cold.log`、`r3-20261225-server-warm.log`。
+- **N1 本地化抽检（非门禁断言）**：默认/zh-CN 文案保持；`X-XYL-Lang: en` 与 `Accept-Language: en-US,en;q=0.9` 下 WebPipeline 404、`/api/v1/admin/login` 401、宿主内建 `/api/v1/admin/features` 401、Platform `/api/v1/auth/me` 401、Feat.Admin `/api/v1/admin/users` 401 为英文，状态码/信封结构不变；`X-XYL-Lang: zh-CN` 覆盖 `Accept-Language: en`。**但** Feat.Security / Observe / Data / Tools / Content / Ops 的管理员令牌 401 仍为中文（`管理员令牌缺失、格式错或已过期`、`需要管理员令牌`）——属 N1 覆盖范围缺口，不属 A1/A2 失败。详见 `gaps/T06.md` R3-55 与 README §7；原始输出 `baseline/r3-20261225-l10n.log`。

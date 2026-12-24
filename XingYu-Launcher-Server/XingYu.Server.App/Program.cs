@@ -43,7 +43,10 @@ internal static class Program
         XingYu.Console.ConsoleHost consoleHost = null;
         try
         {
-            logBus = new LogBus(paths.BaseDir, console: true, file: true);
+            // A10 日志留存：先读 server.json 的 logRetentionDays（缺省 30；0=永久；非法值由 AppConfig.Load 统一 WARN），
+            // 再建 LogBus；LogBus 构造时与跨天 rollover 时清理旧 server-*.log。
+            var logRetentionDays = XingYu.Core.Sdk.AppConfig.ReadLogRetentionDays(paths.BaseDir, out _);
+            logBus = new LogBus(paths.BaseDir, console: true, file: true, retentionDays: logRetentionDays);
             AppLog.Bind(logBus);
 
             AppLog.Info($"运行目录: {paths.BaseDir}");
@@ -75,6 +78,8 @@ internal static class Program
             var rateLimiter = new FileRateLimiter(
                 Path.Combine(paths.BaseDir, "ratelimit.json"),
                 log: message => logBus.Warn(message, "web"));
+            // N1：文案本地化器（zh-CN/en）作为宿主服务注册；Web 管线/内建路由/插件共用同一实例。
+            var localizer = new Localizer();
 
             pluginHost = new PluginHost(new PluginHostOptions
             {
@@ -91,6 +96,7 @@ internal static class Program
                     if (type == typeof(IMetaDownloader)) return metaService;
                     if (type == typeof(IRateLimiter)) return rateLimiter;
                     if (type == typeof(ILoginRateLimiter)) return rateLimiter;
+                    if (type == typeof(ILocalizer)) return localizer;
                     return null;
                 },
             });
@@ -111,13 +117,13 @@ internal static class Program
 
             // 6) 宿主内建路由（插件装载后登记：与插件路由冲突时宿主优先，继承旧版核心路由优先语义）
             var gateway = new PluginHostGateway(pluginHost);
-            var builtIn = new BuiltInRoutes(new HostAdminGuard(pluginHost), gateway, startedAt.ToUnixTimeSeconds());
+            var builtIn = new BuiltInRoutes(new HostAdminGuard(pluginHost), gateway, startedAt.ToUnixTimeSeconds(), localizer);
             builtIn.Map(new RouteTableRouteSink(routes));
 
             // 7) Web 层：管线（CORS/安全头/ALI 由 Web.Server 统一追加）+ 双监听
             // Pre 链恢复旧语义：T3（maintenance/bans/access 等）先于 T2/T1；platform 的路径参数 Pre 排最后。
             var dispatcher = new RouteTableDispatcher(routes, id => pluginHost.GetPlugin(id)?.Tier ?? 0);
-            var pipeline = new WebPipeline(dispatcher, rateLimiter, message => OnWebLog(logBus, message));
+            var pipeline = new WebPipeline(dispatcher, rateLimiter, message => OnWebLog(logBus, message), localizer);
             var webOptions = new WebServerOptions
             {
                 Bind = config.Bind,

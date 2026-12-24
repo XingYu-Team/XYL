@@ -46,6 +46,13 @@
     dlStage: $('dlStage'),
     dlDetail: $('dlDetail'),
     dlSteps: $('dlSteps'),
+    dlCancel: $('dlCancel'),
+    diagInfo: $('diagInfo'),
+    diagHint: $('diagHint'),
+    diagText: $('diagText'),
+    diagRefresh: $('diagRefresh'),
+    diagOpenLog: $('diagOpenLog'),
+    diagCopy: $('diagCopy'),
     log: $('log'),
   };
 
@@ -74,6 +81,9 @@
   let selectedVersion = ''; // 当前选中版本 id
   let launching = false;
   let authMode = 'offline'; // 'offline' | 'skins'(XungYuSkins 外置登录)
+  const LOG_MAX_LINES = 2000;  // 日志区最多保留约 2000 行（超出移除最旧，保留 1800 行）
+  const LOG_KEEP_LINES = 1800;
+  let logLineCount = 0;
 
   window.xylLog = function (msg) { log(msg); };
 
@@ -111,11 +121,26 @@
     }
     try { console.log('XYL ' + text); } catch (e) { /* ignore */ }
     const ts = new Date().toTimeString().slice(0, 8);
-    el.log.textContent += '[' + ts + '] ' + text + '\n';
+    const block = '[' + ts + '] ' + text + '\n';
+    el.log.textContent += block;
+    logLineCount += block.split('\n').length - 1;
+    if (logLineCount > LOG_MAX_LINES) trimLogIfNeeded();
     el.log.scrollTop = el.log.scrollHeight;
   }
 
-  function setStatus(ok, text) {
+  // 日志超过上限时裁掉最旧的行（保留最近 LOG_KEEP_LINES 行，避免每行都做 split）
+  function trimLogIfNeeded() {
+    const raw = el.log.textContent || '';
+    const lines = raw.split('\n');
+    const trailing = lines.length > 0 && lines[lines.length - 1] === '';
+    const body = trailing ? lines.slice(0, lines.length - 1) : lines;
+    if (body.length <= LOG_MAX_LINES) { logLineCount = body.length; return; }
+    const keep = body.slice(body.length - LOG_KEEP_LINES);
+    el.log.textContent = keep.join('\n') + '\n';
+    logLineCount = keep.length;
+  }
+
+  function setStatus(ok, text, silent) {
     el.statusDot.className = 'dot ' + (ok ? 'ok' : 'bad');
     el.statusDot.title = text || '';
     // 状态点同时作为 aria-live 区域（#status）的可读文本
@@ -123,7 +148,8 @@
       el.status.title = text || '';
       el.status.setAttribute('aria-label', text || '');
     }
-    if (text) log(text);
+    // 30s 轮询等静默刷新不往日志区追加，避免刷屏
+    if (text && !silent) log(text);
   }
 
   function setHint(node, text, kind) {
@@ -204,6 +230,7 @@
 
   // 当前语言切换后重算静态文案 + 按当前状态重算动态文案（不重译已写入的日志/提示）。
   function refreshUiLanguage() {
+    const blockInfo = selectedVersion ? versionChecks[selectedVersion] : null;
     if (I18N) {
       I18N.apply(document);
     }
@@ -211,9 +238,9 @@
 
     if (el.startSub) {
       if (session) {
-        el.startSub.textContent = selectedVersion
-          ? t('game.startSub.launch', { v: selectedVersion })
-          : t('game.startSub.noVersion');
+        el.startSub.textContent = (blockInfo && blockInfo.status === 'blocked')
+          ? t('game.startSub.blocked')
+          : (selectedVersion ? t('game.startSub.launch', { v: selectedVersion }) : t('game.startSub.noVersion'));
       } else {
         el.startSub.textContent = t('game.startSub.notLoggedIn');
       }
@@ -224,7 +251,8 @@
         : t('game.hero.initial');
     }
     if (!launching && el.heroHint) {
-      if (session && selectedVersion) setHero(t('hero.ready', { v: selectedVersion }), null);
+      if (blockInfo && blockInfo.status === 'blocked') setHero(versionBlockedMessage(selectedVersion), false);
+      else if (session && selectedVersion) setHero(t('hero.ready', { v: selectedVersion }), null);
       else if (session) setHero(t('hero.loggedInPick'), null);
       else setHero(t('game.hero.initialSub'), null);
     }
@@ -236,6 +264,8 @@
     if (el.fontScaleSelect) {
       el.fontScaleSelect.value = document.documentElement.getAttribute('data-font-scale') || '100';
     }
+    refreshVersionBadges();
+    if (el.diagInfo && el.diagInfo.firstChild) renderDiagInfo();
     dlRepaint();
   }
 
@@ -429,6 +459,7 @@
       el.dlBarTrack.removeAttribute('aria-valuenow');
       el.dlBarTrack.setAttribute('aria-valuetext', '');
     }
+    if (el.dlCancel) el.dlCancel.disabled = false;
   }
 
   // 消费 native 事件：active=false 立即收起；active=true 显示并按 100ms 节流刷新 DOM。
@@ -438,6 +469,7 @@
     if (e.active !== true) return;
     dlState = e;
     if (el.dlCard) el.dlCard.classList.remove('hidden');
+    if (el.dlCancel) el.dlCancel.disabled = false;
     var now = Date.now();
     if (now - dlLastPaint >= DL_THROTTLE_MS) {
       dlLastPaint = now;
@@ -477,6 +509,7 @@
         p.classList.toggle('active', p.id === 'page-' + page);
       });
       if (page === 'settings') loadServerConfig();
+      if (page === 'more') loadDiagnostics();
     });
 
     // 左侧三个按钮 = 右侧子页切换
@@ -563,21 +596,53 @@
     });
   }
 
-  async function checkHealth() {
+  // 最近一次 health 结果（诊断页复用）；silent=true 时只更新状态点，不写日志（30s 轮询用）。
+  let lastHealth = { ok: false, version: '', text: '' };
+  let healthTimer = null;
+  let healthPolling = false;
+  let healthPending = false;
+
+  async function checkHealth(silent) {
     try {
       const res = await rpc('/api/v1/health');
       if (res.json && res.json.ok) {
         const d = res.json.data || {};
-        setStatus(true, t('status.online', { v: d.version || '?' }));
+        const ver = d.version || '?';
+        lastHealth = { ok: true, version: ver, text: t('status.online', { v: ver }) };
+        setStatus(true, lastHealth.text, silent);
         return true;
       }
-      setStatus(false, t('status.badResponse'));
+      lastHealth = { ok: false, version: '', text: t('status.badResponse') };
+      setStatus(false, lastHealth.text, silent);
       return false;
     } catch (e) {
       const msg = e && e.message ? e.message : '';
-      setStatus(false, msg ? t('status.unreachableDetail', { msg: msg }) : t('status.unreachable'));
+      lastHealth = {
+        ok: false,
+        version: '',
+        text: msg ? t('status.unreachableDetail', { msg: msg }) : t('status.unreachable'),
+      };
+      setStatus(false, lastHealth.text, silent);
       return false;
     }
+  }
+
+  // 约 30s 低频刷新服务端状态：只有一个 timer；上一轮未回时不叠跑；页面卸载时清理。
+  function startHealthPolling() {
+    if (healthPolling || typeof setInterval !== 'function') return;
+    healthPolling = true;
+    healthTimer = setInterval(function () {
+      if (document.hidden) return;
+      if (healthPending) return;
+      healthPending = true;
+      checkHealth(true).then(function () { healthPending = false; }, function () { healthPending = false; });
+    }, 30000);
+  }
+
+  function stopHealthPolling() {
+    healthPolling = false;
+    healthPending = false;
+    if (healthTimer) { clearInterval(healthTimer); healthTimer = null; }
   }
 
   // ---------------- 登录 ----------------
@@ -740,6 +805,142 @@
     }
   }
 
+  // ---------------- 版本预检（R3-N1） ----------------
+  // 选中版本时经 rpc GET /api/v1/meta/version/{id}（服务端 A 级代理，{ok:true,data:<version json>}）判定：
+  //   26.x（id 以 26. 开头）→ 资源索引不兼容；缺 arguments.game（旧版 minecraftArguments 等）→ 旧格式不兼容；
+  //   有 arguments.game 的版本（如 1.20.1）→ 可用；取数失败按可用处理并提示。判定结果按版本 id 缓存。
+  const versionChecks = {}; // id -> { status:'checking'|'ok'|'blocked', reason, fallback, promise }
+
+  function classifyVersion(id, data) {
+    const d = data || {};
+    const vid = String(id || '');
+    // 26.x 保守判定：id 以 26. 开头即按不可启动处理（资源索引结构不兼容）
+    if (/^26\./.test(vid) || /^26\./.test(String(d.id || ''))) {
+      return { blocked: true, reason: 'versions.blocked.26' };
+    }
+    if (!(d.arguments && Array.isArray(d.arguments.game) && d.arguments.game.length > 0)) {
+      return { blocked: true, reason: 'versions.blocked.old' };
+    }
+    return { blocked: false, reason: '' };
+  }
+
+  function versionBlocked(id) {
+    const info = versionChecks[id];
+    return !!(info && info.status === 'blocked');
+  }
+
+  function versionBlockedMessage(id) {
+    const info = versionChecks[id];
+    if (!info || info.status !== 'blocked') return '';
+    return info.reason === 'versions.blocked.26' ? t('versions.blocked.26') : t('versions.blocked.old');
+  }
+
+  // 版本列表项标注：阻塞项加 blocked 类 + 徽标 + title 原因（仍然可选中，选中后会展示原因）
+  function annotateVersionItem(id) {
+    if (!el.versionList) return;
+    const info = versionChecks[id];
+    const blocked = !!(info && info.status === 'blocked');
+    el.versionList.querySelectorAll('.version-item').forEach((item) => {
+      if (item.dataset.id !== id) return;
+      item.classList.toggle('blocked', blocked);
+      if (blocked) {
+        item.title = versionBlockedMessage(id);
+        let badge = item.querySelector('.version-blocked-badge');
+        if (!badge) {
+          badge = document.createElement('span');
+          badge.className = 'version-badge blocked version-blocked-badge';
+          item.appendChild(badge);
+        }
+        badge.textContent = t('versions.badge.blocked');
+      } else {
+        item.removeAttribute('title');
+        const badge = item.querySelector('.version-blocked-badge');
+        if (badge && badge.parentNode) badge.parentNode.removeChild(badge);
+      }
+    });
+  }
+
+  function refreshVersionBadges() {
+    if (!el.versionList) return;
+    el.versionList.querySelectorAll('.version-item').forEach((item) => {
+      if (item.classList.contains('blocked')) {
+        const msg = versionBlockedMessage(item.dataset.id);
+        item.title = msg;
+        const badge = item.querySelector('.version-blocked-badge');
+        if (badge) badge.textContent = t('versions.badge.blocked');
+      }
+    });
+  }
+
+  function updateStartState() {
+    if (!el.btnStart) return;
+    el.btnStart.disabled = !!launching || versionBlocked(selectedVersion);
+  }
+
+  // 把判定结果应用到 UI（列表标注 + 开始按钮/文案/hero）；只对当前选中项改主界面。
+  function applyVersionCheckUi(id) {
+    annotateVersionItem(id);
+    if (id !== selectedVersion) return;
+    const info = versionChecks[id];
+    if (!info || info.status === 'checking') return;
+    if (info.status === 'blocked') {
+      el.startSub.textContent = t('game.startSub.blocked');
+      setHero(versionBlockedMessage(id), false);
+      updateStartState();
+      return;
+    }
+    if (info.fallback) {
+      setHint(el.versionHint, t('versions.check.fail'), 'warn');
+    } else if (el.versionHint && el.versionHint.className.indexOf('warn') >= 0) {
+      setHint(el.versionHint, '', '');
+    }
+    updateStartState();
+    if (session) {
+      el.startSub.textContent = t('game.startSub.launch', { v: id });
+      setHero(t('hero.ready', { v: id }), null);
+    } else {
+      setHero(t('game.hero.initialSub'), null);
+    }
+  }
+
+  function checkVersion(id) {
+    if (!id) return Promise.resolve(null);
+    const cached = versionChecks[id];
+    if (cached && cached.status !== 'checking') return Promise.resolve(cached);
+    if (cached && cached.promise) return cached.promise;
+    const entry = { status: 'checking', reason: '', fallback: false, promise: null };
+    versionChecks[id] = entry;
+    entry.promise = rpc('/api/v1/meta/version/' + encodeURIComponent(id)).then((res) => {
+      const json = res.json || {};
+      if (!json.ok || !json.data) {
+        entry.status = 'ok';
+        entry.fallback = true;
+      } else {
+        const verdict = classifyVersion(id, json.data);
+        entry.status = verdict.blocked ? 'blocked' : 'ok';
+        entry.reason = verdict.reason || '';
+        entry.fallback = false;
+        if (verdict.blocked) {
+          log(t('log.versionBlocked', {
+            id: id,
+            reason: verdict.reason === 'versions.blocked.26' ? t('versions.blocked.26') : t('versions.blocked.old'),
+          }));
+        }
+      }
+      entry.promise = null;
+      applyVersionCheckUi(id);
+      return entry;
+    }).catch((e) => {
+      entry.status = 'ok';
+      entry.fallback = true;
+      entry.promise = null;
+      log(t('log.versionCheckFail', { id: id, msg: e && e.message ? e.message : t('common.unknown') }));
+      applyVersionCheckUi(id);
+      return entry;
+    });
+    return entry.promise;
+  }
+
   function renderVersions() {
     el.versionList.innerHTML = '';
     versions.forEach((v) => {
@@ -757,6 +958,15 @@
       typeSpan.textContent = v.type || '';
       item.appendChild(idSpan);
       item.appendChild(typeSpan);
+      const pre = versionChecks[v.id];
+      if (pre && pre.status === 'blocked') {
+        item.classList.add('blocked');
+        item.title = versionBlockedMessage(v.id);
+        const badge = document.createElement('span');
+        badge.className = 'version-badge blocked version-blocked-badge';
+        badge.textContent = t('versions.badge.blocked');
+        item.appendChild(badge);
+      }
       item.addEventListener('click', () => selectVersion(v.id));
       el.versionList.appendChild(item);
     });
@@ -770,10 +980,16 @@
       n.setAttribute('aria-pressed', selected ? 'true' : 'false');
     });
     el.heroVersion.textContent = t('hero.version', { v: id });
+    const cached = versionChecks[id];
+    if (cached && cached.status === 'blocked') { applyVersionCheckUi(id); return; }
+    if (cached && cached.status === 'ok') { applyVersionCheckUi(id); return; }
     if (session) {
       el.startSub.textContent = t('game.startSub.launch', { v: id });
       setHero(t('hero.ready', { v: id }), null);
     }
+    updateStartState();
+    if (!cached) setHero(t('versions.check.loading'), null);
+    checkVersion(id);
   }
 
   // ---------------- 启动 ----------------
@@ -781,6 +997,18 @@
     if (launching) return;
     if (!session) { setHero(t('hero.needLogin'), false); showSubPage('start', el.btnStart); return; }
     if (!selectedVersion) { setHero(t('hero.needVersion'), false); showSubPage('versions', el.btnVersions); return; }
+
+    // 版本预检：没缓存就取一次；正在检查则等它结束；不可启动则拒绝并展示原因
+    if (!versionChecks[selectedVersion]) {
+      await checkVersion(selectedVersion);
+    } else if (versionChecks[selectedVersion].status === 'checking' && versionChecks[selectedVersion].promise) {
+      await versionChecks[selectedVersion].promise;
+    }
+    if (versionBlocked(selectedVersion)) {
+      setHero(versionBlockedMessage(selectedVersion), false);
+      showSubPage('start', el.btnStart);
+      return;
+    }
 
     launching = true;
     el.btnStart.disabled = true;
@@ -804,7 +1032,187 @@
       log(t('log.launchException', { msg: e.message }));
     } finally {
       launching = false;
-      el.btnStart.disabled = false;
+      updateStartState();
+    }
+  }
+
+  // ---------------- 下载取消（R3-N2） ----------------
+  // 本地命令 /xyl/launch/cancel（w08 提供）：取消后立即收起进度并允许再次启动；native 侧随后会发 active:false。
+  async function cancelDownload() {
+    if (el.dlCancel) el.dlCancel.disabled = true;
+    try {
+      await rpc('/xyl/launch/cancel', 'POST', {});
+      log(t('log.downloadCancelled'));
+    } catch (e) {
+      log(t('log.downloadCancelFailed', { msg: e && e.message ? e.message : t('common.unknown') }));
+    }
+    dlHide();
+    launching = false;
+    updateStartState();
+    setHero(t('hero.downloadCancelled'), null);
+    if (el.dlCancel) el.dlCancel.disabled = false;
+  }
+
+  // ---------------- 诊断（R3-N3，“更多”页最小切片） ----------------
+  let diagState = { clientVersion: '', cefVersion: '', logPath: '', cefLogPath: '' };
+  const DIAG_LOG_TAIL_LINES = 40;
+
+  function chromeVersionFromUa() {
+    const m = /(?:Chrome|Chromium)\/([0-9.]+)/i.exec(navigator.userAgent || '');
+    return m ? m[1] : '';
+  }
+
+  function diagCefVersion() {
+    if (diagState.cefVersion) return diagState.cefVersion;
+    const uaVer = chromeVersionFromUa();
+    return uaVer ? ('CEF ' + uaVer) : '';
+  }
+
+  function recentLogTail(maxLines) {
+    const raw = el.log ? (el.log.textContent || '') : '';
+    const lines = raw.split('\n');
+    if (lines.length && lines[lines.length - 1] === '') lines.pop();
+    return lines.slice(Math.max(0, lines.length - maxLines)).join('\n');
+  }
+
+  function diagValue(v, fallback) {
+    return v ? String(v) : fallback;
+  }
+
+  function buildDiagText() {
+    const d = diagState;
+    const healthText = lastHealth.ok
+      ? t('more.diag.online', { version: lastHealth.version || '?' })
+      : t('more.diag.offline');
+    const tail = recentLogTail(DIAG_LOG_TAIL_LINES);
+    return [
+      t('more.diag.field.clientVersion') + ': ' + diagValue(d.clientVersion, t('more.diag.unknown')),
+      t('more.diag.field.cefVersion') + ': ' + diagValue(diagCefVersion(), t('more.diag.unknown')),
+      t('more.diag.field.userAgent') + ': ' + (navigator.userAgent || t('more.diag.unknown')),
+      t('more.diag.field.server') + ': ' + healthText,
+      t('more.diag.field.logPath') + ': ' + diagValue(d.logPath, t('more.diag.unavailable')),
+      t('more.diag.field.cefLogPath') + ': ' + diagValue(d.cefLogPath, t('more.diag.unavailable')),
+      t('more.diag.field.recentLog') + ':',
+      tail || t('more.diag.none'),
+    ].join('\n');
+  }
+
+  function renderDiagInfo() {
+    if (!el.diagInfo) return;
+    while (el.diagInfo.firstChild) el.diagInfo.removeChild(el.diagInfo.firstChild);
+    const d = diagState;
+    const healthText = lastHealth.ok
+      ? t('more.diag.online', { version: lastHealth.version || '?' })
+      : t('more.diag.offline');
+    const rows = [
+      [t('more.diag.field.clientVersion'), diagValue(d.clientVersion, t('more.diag.unknown'))],
+      [t('more.diag.field.cefVersion'), diagValue(diagCefVersion(), t('more.diag.unknown'))],
+      [t('more.diag.field.server'), healthText],
+      [t('more.diag.field.logPath'), diagValue(d.logPath, t('more.diag.unavailable'))],
+      [t('more.diag.field.cefLogPath'), diagValue(d.cefLogPath, t('more.diag.unavailable'))],
+    ];
+    rows.forEach((row) => {
+      const k = document.createElement('div');
+      k.className = 'k';
+      k.textContent = row[0];
+      const v = document.createElement('div');
+      v.className = 'mono';
+      v.textContent = row[1];
+      el.diagInfo.appendChild(k);
+      el.diagInfo.appendChild(v);
+    });
+    if (el.diagText) el.diagText.textContent = buildDiagText();
+  }
+
+  // native 取不到版本时可能返回字符串 "unknown"；统一按空串走 i18n 的“未知”/UA 回退
+  function normalizeDiagValue(v) {
+    const s = v == null ? '' : String(v);
+    return s.toLowerCase() === 'unknown' ? '' : s;
+  }
+
+  // 优先 rpc /xyl/diag/info；失败时用 navigator.userAgent / 占位（不抛异常、不白屏）。
+  async function loadDiagnostics() {
+    if (!el.diagInfo) return;
+    setHint(el.diagHint, t('more.diag.loading'), '');
+    await checkHealth(true); // 静默刷新 health，供诊断页显示服务端版本（不追加日志）
+    let info = { clientVersion: '', cefVersion: '', logPath: '', cefLogPath: '' };
+    try {
+      const res = await rpc('/xyl/diag/info');
+      const json = res.json || {};
+      if (json.ok && json.data) {
+        info = {
+          clientVersion: normalizeDiagValue(json.data.clientVersion),
+          cefVersion: normalizeDiagValue(json.data.cefVersion),
+          logPath: normalizeDiagValue(json.data.logPath),
+          cefLogPath: normalizeDiagValue(json.data.cefLogPath),
+        };
+      }
+    } catch (e) { /* 诊断接口不可用：回落 UA / 占位 */ }
+    diagState = info;
+    renderDiagInfo();
+    setHint(el.diagHint, '', '');
+  }
+
+  function fallbackCopyText(text) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      ta.style.top = '0';
+      document.body.appendChild(ta);
+      if (ta.focus) ta.focus();
+      if (ta.select) ta.select();
+      let ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      document.body.removeChild(ta);
+      return !!ok;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function copyTextWithFallback(text, done) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try {
+        navigator.clipboard.writeText(text).then(
+          function () { done(true); },
+          function () { done(fallbackCopyText(text)); }
+        );
+        return;
+      } catch (e) { /* 回退 textarea + execCommand */ }
+    }
+    done(fallbackCopyText(text));
+  }
+
+  async function copyDiagnostics() {
+    if (!el.diagInfo) return;
+    if (!diagState.clientVersion && !diagState.cefVersion && !diagState.logPath && !diagState.cefLogPath) {
+      await loadDiagnostics();
+    }
+    const text = buildDiagText();
+    copyTextWithFallback(text, function (ok) {
+      setHint(el.diagHint, ok ? t('more.diag.copySuccess') : t('more.diag.copyFail'), ok ? 'ok' : 'err');
+    });
+  }
+
+  async function openLogDir() {
+    setHint(el.diagHint, t('more.diag.openingLogDir'), '');
+    try {
+      const res = await rpc('/xyl/open-log-dir', 'POST', {});
+      const json = res.json || {};
+      if (json.ok) {
+        setHint(el.diagHint, t('more.diag.openSuccess'), 'ok');
+        return;
+      }
+      const msg = (json.error && json.error.message) || t('common.unknown');
+      setHint(el.diagHint, t('more.diag.openFail', { msg: msg, path: diagState.logPath || t('more.diag.unavailable') }), 'err');
+    } catch (e) {
+      setHint(el.diagHint, t('more.diag.openFail', {
+        msg: e && e.message ? e.message : t('common.unknown'),
+        path: diagState.logPath || t('more.diag.unavailable'),
+      }), 'err');
     }
   }
 
@@ -1265,6 +1673,18 @@
     if (el.logoutBtn) {
       el.logoutBtn.addEventListener('click', doLogout);
     }
+    if (el.dlCancel) {
+      el.dlCancel.addEventListener('click', cancelDownload);
+    }
+    if (el.diagRefresh) {
+      el.diagRefresh.addEventListener('click', loadDiagnostics);
+    }
+    if (el.diagOpenLog) {
+      el.diagOpenLog.addEventListener('click', openLogDir);
+    }
+    if (el.diagCopy) {
+      el.diagCopy.addEventListener('click', copyDiagnostics);
+    }
     if (el.langSelect) {
       el.langSelect.addEventListener('change', () => {
         const lang = el.langSelect.value;
@@ -1309,6 +1729,8 @@
       available: typeof window.xylRpc === 'function' ? 'true' : 'false',
     }));
     bind();
+    window.addEventListener('beforeunload', stopHealthPolling);
+    window.addEventListener('pagehide', stopHealthPolling);
     initNavigation();
     initTitlebar();
     initVersionSettings();
@@ -1322,6 +1744,7 @@
       log(t('log.rpcReady'));
       syncWindowState(); // 首次进入时对齐最大化按钮图标
       await checkHealth();
+      startHealthPolling(); // 之后每 30s 静默刷新状态点（单 timer，防叠跑）
       await probeServerBase(); // 启动时探测当前服务端地址，非回环 http 立即给出明文警告
     } catch (e) {
       setStatus(false, t('status.rpcUnavailable'));
