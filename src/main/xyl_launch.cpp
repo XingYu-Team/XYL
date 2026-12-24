@@ -450,6 +450,114 @@ DWORD WINAPI ProcessWaitThread(LPVOID param) {
   return 0;
 }
 
+// ---------------------------- 下载进度上报（A5） ----------------------------
+// 页面接口（w09 负责显示；native 只上报，页面未实现该函数时 && 短路为空语句）：
+//   window.__xylDownloadProgress && window.__xylDownloadProgress({
+//     active: true|false,      // false = 本轮依赖下载全部结束
+//     stage: "client"|"libraries"|"assetIndex"|"assets",
+//     file: "client.jar",      // 当前文件（assets 聚合进度时为空串）
+//     unit: "bytes"|"files",   // received/total 的单位
+//     received: n, total: n,   // 当前文件字节数 / 阶段内文件数（unit=files）
+//     percent: 0..100|-1,      // -1 = total 未知
+//     index: n, count: n       // 阶段内序号/总数（0 = 未知）
+//   });
+// 回调可能来自进度泵线程（xyl_net.h），xycef_execute_in_page 内部排队到 UI 线程。
+struct DownloadProgressContext {
+  std::string stage;
+  std::string file;
+  int index = 0;
+  int count = 0;
+};
+DownloadProgressContext g_download_ctx;
+
+std::string JsonEscapeText(const std::string& in) {
+  std::string out;
+  out.reserve(in.size() + 8);
+  for (size_t i = 0; i < in.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(in[i]);
+    switch (c) {
+      case '\\': out += "\\\\"; break;
+      case '"': out += "\\\""; break;
+      case '\b': out += "\\b"; break;
+      case '\f': out += "\\f"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default:
+        if (c < 0x20) {
+          char buf[8] = {};
+          std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
+          out += buf;
+        } else {
+          out.push_back(static_cast<char>(c));
+        }
+    }
+  }
+  return out;
+}
+
+void EmitDownloadProgressEvent(const char* unit, int64_t received,
+                               int64_t total, int percent) {
+  const DownloadProgressContext& c = g_download_ctx;
+  std::string js =
+      "window.__xylDownloadProgress && window.__xylDownloadProgress({";
+  js += "\"active\":true";
+  js += ",\"stage\":\"" + JsonEscapeText(c.stage) + "\"";
+  js += ",\"file\":\"" + JsonEscapeText(c.file) + "\"";
+  js += ",\"unit\":\"";
+  js += unit;
+  js += "\"";
+  js += ",\"received\":" + std::to_string(received);
+  js += ",\"total\":" + std::to_string(total);
+  js += ",\"percent\":" + std::to_string(percent);
+  js += ",\"index\":" + std::to_string(c.index);
+  js += ",\"count\":" + std::to_string(c.count);
+  js += "});";
+  xycef_execute_in_page(js.c_str());
+}
+
+// DownloadToFile 的进度回调（字节级；上报节流由 xyl_net.h 的进度泵负责）。
+void OnDownloadProgress(int64_t received, int64_t total) {
+  int percent = -1;
+  if (total > 0) {
+    long long p = received * 100 / total;
+    if (p < 0) p = 0;
+    if (p > 100) p = 100;
+    percent = static_cast<int>(p);
+  }
+  EmitDownloadProgressEvent("bytes", received, total, percent);
+}
+
+void SetDownloadContext(const char* stage, const std::string& file, int index,
+                        int count) {
+  g_download_ctx.stage = stage != nullptr ? stage : "";
+  g_download_ctx.file = file;
+  g_download_ctx.index = index;
+  g_download_ctx.count = count;
+}
+
+// assets 对象数量多且多数很小：不做逐文件字节进度，按「已处理对象数」聚合上报
+// （由调用方每 25 个 / 结束时调用；单文件重试仍由 DownloadToFile 内部完成）。
+void EmitAssetCountProgress(int done, int total) {
+  const int percent = total > 0 ? done * 100 / total : -1;
+  g_download_ctx.stage = "assets";
+  g_download_ctx.file.clear();
+  g_download_ctx.index = done;
+  g_download_ctx.count = total;
+  EmitDownloadProgressEvent("files", done, total, percent);
+}
+
+void EmitDownloadIdle() {
+  g_download_ctx = DownloadProgressContext();
+  xycef_execute_in_page(
+      "window.__xylDownloadProgress && window.__xylDownloadProgress({\"active\":false});");
+}
+
+// EnsureGameFiles 的任何返回路径都发一次 active:false。
+struct DownloadIdleGuard {
+  ~DownloadIdleGuard() { EmitDownloadIdle(); }
+};
+
 }  // namespace
 
 // 下载 asset index 里登记的全部 objects。
@@ -489,6 +597,7 @@ bool EnsureAssetObjects(const std::string& index_file,
 
   const int total = xyjson_size(objects);
   log("asset objects 共 " + std::to_string(total) + " 个");
+  EmitAssetCountProgress(0, total);
 
   size_t reused = 0;
   size_t downloaded = 0;
@@ -500,6 +609,10 @@ bool EnsureAssetObjects(const std::string& index_file,
   // 注意：objects 是借用指针，必须等循环结束后才 xyjson_free(root)
   for (int i = 0; i < total; ++i) {
     ++index;
+    // 聚合进度：每 25 个对象上报一次（不逐文件刷 UI；单文件重试在 DownloadToFile 内）。
+    if ((index % 25) == 1) {
+      EmitAssetCountProgress(index - 1, total);
+    }
     std::vector<char> keybuf(1024, '\0');
     size_t key_len = 0;
     if (!xyjson_key_at(objects, i, keybuf.data(), keybuf.size(), &key_len)) {
@@ -595,6 +708,7 @@ bool EnsureAssetObjects(const std::string& index_file,
   }
 
   xyjson_free(root);
+  EmitAssetCountProgress(total, total);
   log("assets 就绪：复用 " + std::to_string(reused) + "，体积不符重下 " +
       std::to_string(size_mismatch) + "，sha1 失败重下 " +
       std::to_string(sha1_failed) + "，新下载 " +
@@ -613,6 +727,8 @@ bool EnsureGameFiles(const LaunchOptions& opt,
                      const LogSink& log,
                      std::string& error) {
   error.clear();
+  // 任何返回路径（成功/失败）都会在离开函数时上报 active:false。
+  DownloadIdleGuard download_idle_guard;
   const std::string root = GameRoot();
   const std::string library_root = JoinPath(root, "libraries");
   const std::string version_dir = JoinPath(JoinPath(root, "versions"), ver.id);
@@ -632,8 +748,10 @@ bool EnsureGameFiles(const LaunchOptions& opt,
   if (existing_sha1 != ver.client_sha1) {
     log("下载 client.jar (" + std::to_string(ver.client_size / (1024 * 1024)) +
         " MB)…");
+    SetDownloadContext("client", "client.jar", 0, 0);
     const DownloadResult r =
-        DownloadToFile(ver.client_url, client_jar, kDownloadTimeoutMs, nullptr);
+        DownloadToFile(ver.client_url, client_jar, kDownloadTimeoutMs,
+                       &OnDownloadProgress, ver.client_size);
     if (!r.ok) {
       error = "下载 client.jar 失败: " + r.error;
       return false;
@@ -657,8 +775,10 @@ bool EnsureGameFiles(const LaunchOptions& opt,
       continue;
     }
     EnsureDir(ParentDir(path));
+    SetDownloadContext("libraries", lib.name, downloaded + 1, 0);
     const DownloadResult r =
-        DownloadToFile(lib.url, path, kDownloadTimeoutMs, nullptr);
+        DownloadToFile(lib.url, path, kDownloadTimeoutMs, &OnDownloadProgress,
+                       lib.size);
     if (!r.ok) {
       error = "下载库失败 " + lib.name + ": " + r.error;
       return false;
@@ -675,8 +795,10 @@ bool EnsureGameFiles(const LaunchOptions& opt,
   const std::string index_file =
       JoinPath(index_dir, ver.assets_id + ".json");
   if (!FileExists(index_file) && !ver.asset_index_url.empty()) {
-    const DownloadResult r = DownloadToFile(ver.asset_index_url, index_file,
-                                            kDownloadTimeoutMs, nullptr);
+    SetDownloadContext("assetIndex", ver.assets_id + ".json", 0, 0);
+    const DownloadResult r =
+        DownloadToFile(ver.asset_index_url, index_file, kDownloadTimeoutMs,
+                       &OnDownloadProgress, ver.asset_index_size);
     if (!r.ok) {
       error = "下载 asset index 失败: " + r.error;
       return false;

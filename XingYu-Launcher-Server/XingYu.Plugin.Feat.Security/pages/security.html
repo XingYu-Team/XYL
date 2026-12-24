@@ -53,7 +53,7 @@
     <button class="primary" id="btnLimit" type="button">保存并清空计数</button>
   </div>
   <div id="limitMsg" class="msg"></div>
-  <div class="small" style="color:var(--muted)">超过阈值后，同一 IP 对上述路径的 POST 一律直接返回 429 并带 Retry-After；配置一经调整，失败计数与冷却状态全部清空。</div>
+  <div class="small" style="color:var(--muted)">超过阈值后，同一 IP 对上述 4 条路径的 POST 请求一律直接返回 429 并带 Retry-After；失败计数按响应状态 >=400 且 !=429 计算（<400 清空该 IP 计数，429 由限流器自身产生、不重复计数）；配置一经调整，失败计数与冷却状态全部清空。</div>
 </div>
 
 <div class="card">
@@ -89,7 +89,7 @@
     <div class="mt"><button class="primary" type="submit">修改密码</button></div>
   </form>
   <div id="pwMsg" class="msg"></div>
-  <div class="small" style="color:var(--muted)">改密只作用于内存：server.json 里的 adminPassword 是明文，且不会随运行期改密回写（进程重启后仍以配置文件为准）。成功后全部管理员令牌（含当前这一个）立即吊销，需要重新登录。</div>
+  <div class="small" style="color:var(--muted)">改密<strong>仅在本进程内生效</strong>，不会回写 server.json / admin.password：进程重启后恢复配置文件里的口令，请同步修改配置（server.json 的 adminPassword 或 admin.password 文件）。成功后全部管理员令牌（含当前这一个）立即吊销，需要重新登录。</div>
 </div>
 </main>
 <script src="/panel/asset/wwwroot/panel.js"></script>
@@ -303,7 +303,8 @@
       pwOld.value='';
       pwNew.value='';
       pwNew2.value='';
-      setMsg(pwMsg,'密码已修改，全部管理员令牌已吊销，1.5 秒后回到登录页…','ok');
+      var doneMsg=(j.data&&j.data.message)||'密码已修改，全部管理员令牌已吊销，请重新登录。';
+      setMsg(pwMsg,doneMsg,'ok');
       location.replace('/admin');
     }).catch(function(err){
       setMsg(pwMsg,'网络错误：'+err,'err');

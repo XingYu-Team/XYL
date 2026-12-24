@@ -5,7 +5,7 @@ namespace XingYu.Web.Server.Core;
 /// 登录失败限流器（G5b：桶状态可落盘 ratelimit.json）。
 /// 继承 SDK 的 <see cref="XingYu.Sdk.IRateLimiter"/>：feat.security 经 Resolve 读取 MaxFailures/WindowSeconds/ActiveBuckets 并 Configure。
 /// Pre 阶段只读判断（<see cref="BlockRemaining"/>），响应完成后记账（<see cref="RecordOutcome"/>）；
-/// 429 响应由管线写出（Retry-After + 信封 code=RATE_LIMITED），限流器只负责决策与状态。
+/// 429 响应由管线写出（Retry-After；/api/v1/* 为信封 code=RATE_LIMITED，/api/yggdrasil/* 为原生 Yggdrasil 错误体），限流器只负责决策与状态。
 /// </summary>
 public interface ILoginRateLimiter : XingYu.Sdk.IRateLimiter
 {
@@ -19,7 +19,7 @@ public interface ILoginRateLimiter : XingYu.Sdk.IRateLimiter
     void RecordBlocked(string clientIp, string path, int waitSec);
 
     /// <summary>
-    /// 响应完成后的记账（按附录 E：仅 401 计失败；2xx/3xx 清空该 IP 的失败与冷却；其它状态不动）。
+    /// 响应完成后的记账（R1：状态 >= 400 且 != 429 计失败；<400 清空该 IP 的失败与冷却；429 不做任何变更）。
     /// 任何异常自吞，绝不影响已写出的响应。
     /// </summary>
     void RecordOutcome(string clientIp, string path, int status);

@@ -79,6 +79,36 @@ if exist "XingYu.Web.wwwroot" (
 )
 
 echo.
+echo [*] copying release docs/config (LICENSE, README, server.example.json) ...
+if not exist "LICENSE" (
+  echo [x] missing source file: LICENSE
+  exit /b 1
+)
+if not exist "README.md" (
+  echo [x] missing source file: README.md
+  exit /b 1
+)
+if not exist "server.example.json" (
+  echo [x] missing source file: server.example.json
+  exit /b 1
+)
+copy /y "LICENSE" "%OUT%\LICENSE" >nul
+if errorlevel 1 (
+  echo [x] failed to copy LICENSE
+  exit /b 1
+)
+copy /y "README.md" "%OUT%\README" >nul
+if errorlevel 1 (
+  echo [x] failed to copy README
+  exit /b 1
+)
+copy /y "server.example.json" "%OUT%\server.example.json" >nul
+if errorlevel 1 (
+  echo [x] failed to copy server.example.json
+  exit /b 1
+)
+
+echo.
 echo [*] publishing 9 plugins ...
 call :buildplugin "XingYu.Plugin.Platform" "platform"
 if errorlevel 1 exit /b 1

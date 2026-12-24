@@ -55,7 +55,7 @@ public sealed class WebPipeline : IRequestPipeline
                     blockedByLimiter = true;
                     _rateLimiter.RecordBlocked(clientIp, path, wait);
                     ctx.SetHeader("Retry-After", wait.ToString(CultureInfo.InvariantCulture));
-                    await ctx.WriteErrorAsync("RATE_LIMITED", $"登录失败次数过多，请 {wait} 秒后再试", 429).ConfigureAwait(false);
+                    await WriteRateLimitedAsync(ctx, path, wait).ConfigureAwait(false);
                     return response;
                 }
             }
@@ -114,6 +114,25 @@ public sealed class WebPipeline : IRequestPipeline
         }
 
         return response;
+    }
+
+    /// <summary>
+    /// 写 429 响应（调用方已设置 Retry-After）：
+    /// /api/yggdrasil/* 用 Yggdrasil 原生错误体（不套 v1 信封）；其余 /api/v1/*、页面用 v1 信封 code=RATE_LIMITED。
+    /// </summary>
+    private static async Task WriteRateLimitedAsync(ReqCtx ctx, string path, int wait)
+    {
+        var message = $"登录失败次数过多，请 {wait} 秒后再试";
+        if (path.StartsWith("/api/yggdrasil/", StringComparison.Ordinal))
+        {
+            await ctx.WriteJsonAsync(new Dictionary<string, object>
+            {
+                ["error"] = "ForbiddenOperationException",
+                ["errorMessage"] = message,
+            }, 429).ConfigureAwait(false);
+            return;
+        }
+        await ctx.WriteErrorAsync("RATE_LIMITED", message, 429).ConfigureAwait(false);
     }
 
     private ReqCtx BuildContext(WebRequest request, WebResponse response)

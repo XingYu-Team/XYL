@@ -287,13 +287,31 @@ class RpcDoneTask : public CefTask {
     }
 
     // 登录成功时记住 token（只在 UI 线程写），后续请求自动携带。
-    if (path_ == "/api/v1/auth/login" && status_ == 200) {
+    std::string path = path_;
+    const size_t query_pos = path.find('?');
+    if (query_pos != std::string::npos) {
+      path.erase(query_pos);
+    }
+    if (path == "/api/v1/auth/login" && status_ == 200) {
       std::string t;
-      if (FindNestedString(body_, "token", t)) {
+      if (FindNestedString(body_, "token", t) && !t.empty()) {
         core_->token = t;
       }
     }
-    if (path_ == "/api/v1/auth/logout") {
+    // A1：Yggdrasil 登录/刷新成功后同样把 accessToken 同步到 RPC token，
+    // 后续 /api/v1/* 请求即可自动带 Authorization: Bearer（UI 用 /api/yggdrasil/... 登录）。
+    if (status_ == 200 &&
+        (path == "/api/yggdrasil/authserver/authenticate" ||
+         path == "/api/yggdrasil/authserver/refresh")) {
+      std::string t;
+      bool is_string = false;
+      if (FindField(body_, "accessToken", t, is_string) && is_string && !t.empty()) {
+        core_->token = t;
+      }
+    }
+    // 退出：/api/v1/auth/logout（旧路径）或 Yggdrasil invalidate（成功 204）都清掉本地 token。
+    if (path == "/api/v1/auth/logout" ||
+        (path == "/api/yggdrasil/authserver/invalidate" && status_ == 204)) {
       core_->token.clear();
     }
 

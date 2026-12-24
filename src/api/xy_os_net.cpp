@@ -74,6 +74,38 @@ std::wstring Utf8ToWide(const char* s) {
   return out;
 }
 
+// 证书/TLS 错误给可读提示（与 xy_os_http.cpp 同一套码值；元数据/下载走 https 失败时用户能看到原因）。
+const char* CertErrorHint(DWORD code) {
+  switch (code) {
+    case 12045: return "服务器证书的颁发机构不受信任（自签证书需安装到“受信任的根证书颁发机构”，或给服务端换受信任证书）";
+    case 12038: return "服务器证书与访问的主机名不匹配";
+    case 12037: return "服务器证书已过期或尚未生效";
+    case 12055: return "服务器证书校验失败";
+    case 12056:
+    case 12057: return "无法确认服务器证书的吊销状态";
+    case 12062: return "服务器证书使用了弱签名算法";
+    case 12170: return "服务器证书已被吊销";
+    case 12175: return "TLS 握手失败（服务端协议/密码套件与本机不兼容，或证书不受信任）";
+    default: return nullptr;
+  }
+}
+
+std::string DescribeOpenUrlError(const char* what, DWORD code) {
+  const char* hint = CertErrorHint(code);
+  if (hint != nullptr) {
+    return std::string("TLS/证书错误: ") + hint + "（WinINet " +
+           std::to_string(static_cast<long>(code)) + ": " + LastErrorText(code) +
+           "）";
+  }
+  if (code == ERROR_INTERNET_TIMEOUT) {
+    return std::string(what) + " failed: 请求超时（" + LastErrorText(code) + "）";
+  }
+  if (code == ERROR_INTERNET_NAME_NOT_RESOLVED) {
+    return std::string(what) + " failed: 无法解析主机名（" + LastErrorText(code) + "）";
+  }
+  return std::string(what) + " failed: " + LastErrorText(code);
+}
+
 struct WinInetHandle {
   HINTERNET h = nullptr;
   ~WinInetHandle() {
@@ -211,7 +243,7 @@ bool xyos_fetch_string(const char* url, int timeout_ms, char** out_str,
   request.h = InetOpenUrl(session.h, url);
   if (request.h == nullptr) {
     const std::string msg =
-        "InternetOpenUrl failed: " + LastErrorText(GetLastError());
+        DescribeOpenUrlError("InternetOpenUrl", GetLastError());
     WriteErr(err, err_cap, msg.c_str());
     return false;
   }
@@ -282,7 +314,7 @@ bool xyos_download_file(const char* url, const char* dest, int timeout_ms,
   request.h = InetOpenUrl(session.h, url);
   if (request.h == nullptr) {
     const std::string msg =
-        "InternetOpenUrl failed: " + LastErrorText(GetLastError());
+        DescribeOpenUrlError("InternetOpenUrl", GetLastError());
     WriteErr(err, err_cap, msg.c_str());
     return false;
   }

@@ -1,5 +1,5 @@
 // FileRateLimiter.cs —— 登录失败限流默认实现：内存桶 + 原子落盘 ratelimit.json（G5b）。
-// 按 Lead 附录 E 定稿：仅 POST /api/v1/auth/login 与 /api/v1/admin/login 的 401 计失败（共用一个桶，按 IP 分桶）；
+// R1 恢复旧版语义：4 条受保护 POST 路径 /api/v1/auth/login 与 /api/v1/admin/login 的失败判定为 >=400 且 !=429（共用一个桶，按 IP 分桶）；
 // 实现 SDK 的 IRateLimiter（App 注册为宿主服务，feat.security 经 Resolve 配置）。
 using System.Text;
 using System.Text.Json;
@@ -160,7 +160,11 @@ public sealed class FileRateLimiter : ILoginRateLimiter
             lock (_gate)
             {
                 var now = _now();
-                if (status == 401)
+                if (status == 429)
+                {
+                    // 429 由限流器自身产生：不算新失败，也不清桶
+                }
+                else if (status >= 400)
                 {
                     if (!_fails.TryGetValue(clientIp, out var queue))
                     {
@@ -177,12 +181,11 @@ public sealed class FileRateLimiter : ILoginRateLimiter
                     TrimLocked(now);
                     changed = true;
                 }
-                else if (status < 400)
+                else
                 {
                     // 成功即视为解除嫌疑：失败计数与冷却一并清空
                     if (_fails.Remove(clientIp) | _blockedUntil.Remove(clientIp)) changed = true;
                 }
-                // 其它状态（400/403/429/5xx 等）不计数也不清除
             }
             if (changed) Save();
         }

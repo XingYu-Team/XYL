@@ -1,9 +1,10 @@
-// RateLimitOptions.cs —— 登录失败限流的阈值与受保护路径（按 Lead 附录 E 定稿：仅两条登录路径的 401 计失败）。
+// RateLimitOptions.cs —— 登录失败限流的阈值与受保护路径（R1 恢复旧版：4 条路径、>=400 且 !=429 计失败）。
 namespace XingYu.Web.Server.Core;
 
 /// <summary>
-/// 登录失败限流配置。默认 5 次 / 60 秒；只对 POST /api/v1/auth/login 与 POST /api/v1/admin/login 生效，
-/// 以 401 响应计失败（两条路径共用一个桶，按 IP 分桶）。
+/// 登录失败限流配置。默认 5 次 / 60 秒；对 4 条登录/改密路径的 POST 生效（共用一个桶，按 IP 分桶）：
+/// /api/v1/auth/login、/api/v1/admin/login、/api/yggdrasil/authserver/authenticate、/api/v1/user/password。
+/// 失败判定 = 响应状态 >= 400 且 != 429（401/403/400/500 等均计）；成功（<400）清桶。
 /// 阈值运行期可调（failLimit 1-100、windowSec 10-3600），调整后清空全部计数。
 /// </summary>
 public sealed class RateLimitOptions
@@ -23,11 +24,13 @@ public sealed class RateLimitOptions
     /// <summary>桶状态落盘文件（exe 同级 ratelimit.json；可删，删了回退内存语义）。</summary>
     public string StatePath { get; set; } = "ratelimit.json";
 
-    /// <summary>受保护路径（附录 E 定稿：两条登录路径，共用一个桶；方法必须是 POST）。</summary>
+    /// <summary>受保护路径（R1 恢复旧版 LoginGuard 四条，共用一个桶；方法必须是 POST）。</summary>
     public static readonly IReadOnlyList<string> GuardedPaths = new[]
     {
         "/api/v1/auth/login",
         "/api/v1/admin/login",
+        "/api/yggdrasil/authserver/authenticate",
+        "/api/v1/user/password",
     };
 
     /// <summary>该请求是否需要经过限流守卫（仅受保护路径的 POST）。</summary>

@@ -313,6 +313,42 @@ button.ghost:hover:not(:disabled) { background: rgba(40, 54, 84, .6); color: #d6
 .hint { margin: 10px 0 0; font-size: 12px; color: #6f7d96; min-height: 16px; }
 .hint.err { color: #f87171; }
 .hint.ok { color: #34d399; }
+.hint.warn { color: #fbbf24; }
+
+/* ---------------- 下载进度（A5：native window.__xylDownloadProgress） ---------------- */
+.dl-card .card-head { align-items: baseline; }
+.dl-percent {
+  font-size: 13px; font-weight: 600; color: #cfe0ff;
+  font-variant-numeric: tabular-nums;
+}
+.dl-bar { height: 8px; margin: 4px 0 10px; border-radius: 999px; overflow: hidden; background: rgba(124, 170, 255, .16); }
+.dl-bar > i { display: block; height: 100%; width: 0; border-radius: 999px; background: linear-gradient(90deg, #3d7fe0, #7cc4ff); transition: width .15s linear; }
+.dl-steps { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+.dl-step {
+  padding: 2px 9px; border-radius: 999px; font-size: 11.5px;
+  color: #6f7d96; border: 1px solid rgba(124, 170, 255, .18);
+  background: rgba(9, 13, 24, .45);
+}
+.dl-step.done { color: #34d399; border-color: rgba(52, 211, 153, .35); background: rgba(52, 211, 153, .10); }
+.dl-step.current { color: #fff; border-color: #3d7fe0; background: linear-gradient(180deg, #2f6fd0, #275fb4); }
+.dl-meta { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; font-size: 12.5px; color: #93a0b8; }
+.dl-stage { color: #cfe0ff; font-weight: 600; }
+.dl-detail {
+  font-family: Consolas, "Courier New", monospace; font-size: 12px;
+  color: #8b97ad; word-break: break-all;
+}
+
+/* 安全提示条：非回环 http 明文警告（index.html #securityWarn） */
+.security-warn {
+  flex: 0 0 auto;
+  padding: 9px 18px;
+  background: rgba(180, 83, 9, .26);
+  border-bottom: 1px solid rgba(251, 191, 36, .45);
+  color: #fde68a;
+  font-size: 12.5px;
+  line-height: 1.55;
+  -webkit-user-select: text; user-select: text;
+}
 
 .placeholder { margin: 0; font-size: 13px; line-height: 1.9; color: #6f7d96; }
 

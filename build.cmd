@@ -2,9 +2,13 @@
 setlocal enabledelayedexpansion
 
 REM ==========================================================================
-REM  XYL 构建脚本（MSVC 2019 BuildTools + Ninja）
-REM  用法:  build.cmd            构建全部
-REM         build.cmd clean      清理 build 目录后重建
+REM  XYL build script (MSVC 2019 BuildTools + Ninja)
+REM  Usage:  build.cmd             build all
+REM          build.cmd clean       clean build dir, then rebuild
+REM
+REM  NOTE: keep this file ASCII-only and CRLF. cmd.exe parses .cmd files in the
+REM        OEM code page (936 here); UTF-8 Chinese comments/echoes and bare LF
+REM        line endings break parsing (see XingYu-Launcher-Server/gaps/T01.md).
 REM ==========================================================================
 
 set "VSROOT=D:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools"
@@ -13,43 +17,70 @@ set "CMAKEDIR=%VSROOT%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin"
 set "NINJADIR=%VSROOT%\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja"
 
 if not exist "%VCDIR%\vcvars64.bat" (
-  echo [x] 找不到 vcvars64.bat: %VCDIR%
+  echo [x] vcvars64.bat not found: !VCDIR!
   exit /b 1
 )
 if not exist "%CMAKEDIR%\cmake.exe" (
-  echo [x] 找不到 cmake.exe: %CMAKEDIR%
+  echo [x] cmake.exe not found: !CMAKEDIR!
   exit /b 1
 )
 
 call "%VCDIR%\vcvars64.bat" >nul 2>&1
 if errorlevel 1 (
-  echo [x] vcvars64.bat 执行失败
+  echo [x] vcvars64.bat failed
   exit /b 1
 )
+REM ---- Windows 10 SDK fallback ---------------------------------------------
+REM This machine has the Windows 10 SDK under Windows Kits\10 but it is not
+REM registered in HKLM, so vcvars64.bat leaves WindowsSdkDir empty and rc.exe /
+REM mt.exe / SDK headers are missing. If rc.exe is still not on PATH, point at
+REM the installed SDK explicitly. Machines with a registered SDK are untouched.
+set "SDKROOT=C:\Program Files (x86)\Windows Kits\10"
+set "SDKVER=10.0.19041.0"
+where rc >nul 2>&1
+if errorlevel 1 (
+  if not exist "!SDKROOT!\bin\!SDKVER!\x64\rc.exe" (
+    echo [x] rc.exe not found and Windows SDK fallback is missing: !SDKROOT! !SDKVER!
+    exit /b 1
+  )
+  set "WindowsSdkDir=!SDKROOT!\"
+  set "WindowsSDKVersion=!SDKVER!\"
+  set "PATH=!SDKROOT!\bin\!SDKVER!\x64;!PATH!"
+  set "INCLUDE=!SDKROOT!\Include\!SDKVER!\um;!SDKROOT!\Include\!SDKVER!\shared;!SDKROOT!\Include\!SDKVER!\ucrt;!INCLUDE!"
+  set "LIB=!SDKROOT!\Lib\!SDKVER!\um\x64;!SDKROOT!\Lib\!SDKVER!\ucrt\x64;!LIB!"
+  echo [*] Windows SDK not registered; using !SDKROOT! !SDKVER!
+)
+
+REM ---- include path workaround ---------------------------------------------
+REM src/cef/xyl_app.cpp includes "xyl_host.h", which currently lives in src/main
+REM and is not on src/cef/CMakeLists.txt's include path. Add src\main to
+REM INCLUDE so the client compiles without touching source; the client owner
+REM can move this into src/cef/CMakeLists.txt and drop this block later.
+set "INCLUDE=%~dp0src\main;%INCLUDE%"
 
 set "PATH=%NINJADIR%;%CMAKEDIR%;%PATH%"
 
 cd /d "%~dp0"
 
 if /i "%~1"=="clean" (
-  if exist build ( echo [*] 清理 build 目录... & rmdir /s /q build )
+  if exist build ( echo [*] cleaning build dir... & rmdir /s /q build )
 )
 
-echo [*] 配置 (Ninja, Release)...
+echo [*] configuring (Ninja, Release)...
 cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -S . -B build
 if errorlevel 1 (
-  echo [x] CMake 配置失败
+  echo [x] cmake configure failed
   exit /b 1
 )
 
-echo [*] 编译...
+echo [*] building...
 cmake --build build
 if errorlevel 1 (
-  echo [x] 编译失败
+  echo [x] build failed
   exit /b 1
 )
 
 echo.
-echo [+] 构建完成，产物目录: %~dp0build\out
+echo [+] build OK. output dir: %~dp0build\out
 dir /b "%~dp0build\out\*.exe" 2>nul
 exit /b 0

@@ -3,6 +3,8 @@
 
 (function () {
   const $ = (id) => document.getElementById(id);
+  const I18N = window.I18N;
+  const t = I18N ? I18N.t : function (key) { return key; };
 
   const el = {
     statusDot: $('statusDot'),
@@ -31,6 +33,14 @@
     saveServerBase: $('saveServerBase'),
     reloadServerBase: $('reloadServerBase'),
     serverBaseHint: $('serverBaseHint'),
+    langSelect: $('langSelect'),
+    securityWarn: $('securityWarn'),
+    dlCard: $('dlCard'),
+    dlPercent: $('dlPercent'),
+    dlBar: $('dlBar'),
+    dlStage: $('dlStage'),
+    dlDetail: $('dlDetail'),
+    dlSteps: $('dlSteps'),
     log: $('log'),
   };
 
@@ -71,8 +81,11 @@
     const desc = (e && e.desc) || '';
     launching = false;
     const hint = code === 0
-      ? '游戏已正常退出'
-      : '游戏异常退出：' + hex + (desc ? '（' + desc + '）' : '') + '，请查看上方日志';
+      ? t('gameexit.ok')
+      : t('gameexit.fail', {
+          hex: hex,
+          desc: desc ? t('gameexit.descWrap', { desc: desc }) : '',
+        });
     log(hint);
     return true;
   };
@@ -80,18 +93,20 @@
   function log(msg) {
     const text = String(msg == null ? '' : msg);
     if (text === '__XYL_LAUNCH_OK__') {
-      setHero('游戏已启动，请在游戏窗口内操作', true);
-      log('[ok] 启动完成');
+      setHero(t('hero.launched'), true);
+      log(t('launch.ok'));
+      dlHide();
       return;
     }
     if (text === '__XYL_LAUNCH_FAILED__') {
-      setHero('启动失败，详见日志', false);
-      log('[fail] 启动失败');
+      setHero(t('hero.launchFailed'), false);
+      log(t('launch.failed'));
+      dlHide();
       return;
     }
     try { console.log('XYL ' + text); } catch (e) { /* ignore */ }
-    const t = new Date().toTimeString().slice(0, 8);
-    el.log.textContent += '[' + t + '] ' + text + '\n';
+    const ts = new Date().toTimeString().slice(0, 8);
+    el.log.textContent += '[' + ts + '] ' + text + '\n';
     el.log.scrollTop = el.log.scrollHeight;
   }
 
@@ -111,6 +126,251 @@
     el.heroHint.textContent = text || '';
     el.heroHint.style.color = ok === true ? '#34d399' : (ok === false ? '#f87171' : '');
   }
+
+  // ---------------- i18n / 安全提示 ----------------
+  function whenI18nReady() {
+    return new Promise((resolve) => {
+      if (!window.I18N) { resolve(); return; }
+      window.I18N.whenReady(resolve);
+    });
+  }
+
+  let currentServerBase = '';
+
+  function isLoopbackHost(host) {
+    let h = String(host || '').toLowerCase();
+    if (h.charAt(0) === '[' && h.charAt(h.length - 1) === ']') h = h.slice(1, -1);
+    h = h.replace(/\.$/, '');
+    return h === 'localhost' || h === '::1' || h === '0:0:0:0:0:0:0:1' ||
+      /^127(?:\.\d{1,3}){3}$/.test(h);
+  }
+
+  function parseServerBase(base) {
+    const s = String(base || '').trim();
+    if (!s) return null;
+    try {
+      const u = new URL(s);
+      return { scheme: String(u.protocol || '').replace(':', '').toLowerCase(), host: u.hostname };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // 非回环 http:// → 明文传输登录密码/令牌的安全提示；回环或 https 返回空串。
+  function plainHttpWarning(base) {
+    const p = parseServerBase(base);
+    if (!p || p.scheme !== 'http' || !p.host) return '';
+    if (isLoopbackHost(p.host)) return '';
+    return t('security.plainHttp', { host: p.host });
+  }
+
+  function refreshSecurityWarning(base) {
+    if (base !== undefined) currentServerBase = String(base || '').trim();
+    const warn = plainHttpWarning(currentServerBase);
+    const box = el.securityWarn;
+    if (box) {
+      box.textContent = warn;
+      box.classList.toggle('hidden', !warn);
+    }
+    return warn;
+  }
+
+  async function probeServerBase() {
+    try {
+      const res = await rpc('/xyl/config/get');
+      const json = res.json || {};
+      if (json.ok) refreshSecurityWarning((json.data && json.data.serverBase) || '');
+    } catch (e) { /* 配置接口不可用时忽略：仅失去警告，不影响连接 */ }
+  }
+
+  function isTlsError(text) {
+    return /12175|SECURE_FAILURE|certificate|证书|SSL|TLS|schannel/i.test(String(text || ''));
+  }
+
+  function rawSnippet(raw) {
+    const s = String(raw == null ? '' : raw).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+    return s.length > 160 ? s.slice(0, 160) + '…' : s;
+  }
+
+  // 当前语言切换后重算静态文案 + 按当前状态重算动态文案（不重译已写入的日志/提示）。
+  function refreshUiLanguage() {
+    if (I18N) {
+      I18N.apply(document);
+    }
+    if (el.langSelect && I18N) el.langSelect.value = I18N.getLang();
+
+    if (el.startSub) {
+      if (session) {
+        el.startSub.textContent = selectedVersion
+          ? t('game.startSub.launch', { v: selectedVersion })
+          : t('game.startSub.noVersion');
+      } else {
+        el.startSub.textContent = t('game.startSub.notLoggedIn');
+      }
+    }
+    if (el.heroVersion) {
+      el.heroVersion.textContent = selectedVersion
+        ? t('hero.version', { v: selectedVersion })
+        : t('game.hero.initial');
+    }
+    if (!launching && el.heroHint) {
+      if (session && selectedVersion) setHero(t('hero.ready', { v: selectedVersion }), null);
+      else if (session) setHero(t('hero.loggedInPick'), null);
+      else setHero(t('game.hero.initialSub'), null);
+    }
+    if (el.serverBase && el.serverBase.value) {
+      setHint(el.serverBaseHint, t('settings.current', { v: el.serverBase.value }), '');
+      refreshSecurityWarning(el.serverBase.value);
+    }
+    dlRepaint();
+  }
+
+  // ---------------- 下载进度（A5） ----------------
+  // native（src/main/xyl_launch.cpp）经 window.__xylDownloadProgress 上报：
+  //   {active, stage:'client'|'libraries'|'assetIndex'|'assets', file, unit:'bytes'|'files',
+  //    received, total, percent, index, count}
+  // client/libraries/assetIndex：unit=bytes，received/total 为当前文件字节，percent=-1 表示 total 未知；
+  // assets：unit=files，按对象数聚合（每 25 个或结束时上报一次，total 可能为 0，此时回退 index/count）。
+  // 本块刻意用 ES5 写法（var/function），无框架；DOM 更新节流 100ms，active=false / 启动失败立即收起。
+  var DL_THROTTLE_MS = 100;
+  var dlState = null;
+  var dlLastPaint = 0;
+  var dlPending = false;
+  var dlTimer = null;
+
+  function dlFormatBytes(n) {
+    n = Number(n);
+    if (!isFinite(n) || n < 0) return '?';
+    if (n < 1024) return Math.round(n) + ' B';
+    if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+    if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
+    return (n / 1073741824).toFixed(2) + ' GB';
+  }
+
+  function dlPercentOf(ev) {
+    if (typeof ev.percent === 'number' && ev.percent >= 0) {
+      return Math.max(0, Math.min(100, ev.percent));
+    }
+    var total = Number(ev.total);
+    var received = Number(ev.received);
+    if (isFinite(total) && total > 0 && isFinite(received)) {
+      return Math.max(0, Math.min(100, received * 100 / total));
+    }
+    // assets：total=0 / 缺失时回退 index/count
+    var count = Number(ev.count);
+    var index = Number(ev.index);
+    if (isFinite(count) && count > 0 && isFinite(index)) {
+      return Math.max(0, Math.min(100, index * 100 / count));
+    }
+    return -1;
+  }
+
+  var DL_STAGES = ['client', 'libraries', 'assetIndex', 'assets'];
+
+  // 阶段分段指示：已过阶段 done、当前阶段 current（顺序 client → libraries → assetIndex → assets）。
+  function dlMarkSteps(stage) {
+    if (!el.dlSteps || !el.dlSteps.querySelectorAll) return;
+    var cur = String(stage || '');
+    var curIdx = DL_STAGES.indexOf(cur);
+    var nodes = el.dlSteps.querySelectorAll('.dl-step');
+    for (var i = 0; i < nodes.length; i++) {
+      var s = String(nodes[i].getAttribute('data-stage') || '');
+      var sIdx = DL_STAGES.indexOf(s);
+      var isCurrent = cur !== '' && s === cur;
+      var isDone = curIdx >= 0 && sIdx >= 0 && sIdx < curIdx;
+      if (isCurrent) { nodes[i].classList.add('current'); } else { nodes[i].classList.remove('current'); }
+      if (isDone) { nodes[i].classList.add('done'); } else { nodes[i].classList.remove('done'); }
+    }
+  }
+
+  function dlStageKey(stage) {
+    switch (String(stage || '')) {
+      case 'client': return 'progress.stage.client';
+      case 'libraries': return 'progress.stage.libraries';
+      case 'assetIndex': return 'progress.stage.assetIndex';
+      case 'assets': return 'progress.stage.assets';
+      default: return 'progress.stageUnknown';
+    }
+  }
+
+  function dlPaint() {
+    var ev = dlState;
+    if (!ev || !el.dlCard) return;
+    var pct = dlPercentOf(ev);
+    if (el.dlStage) el.dlStage.textContent = t(dlStageKey(ev.stage));
+    if (el.dlPercent) {
+      el.dlPercent.textContent = pct >= 0
+        ? t('progress.percent', { percent: Math.round(pct) })
+        : t('progress.percentUnknown');
+    }
+    if (el.dlBar) el.dlBar.style.width = (pct >= 0 ? pct : 0) + '%';
+    dlMarkSteps(ev.stage);
+
+    var detail = '';
+    var isFiles = ev.unit === 'files' || ev.stage === 'assets';
+    var received = Number(ev.received);
+    var total = Number(ev.total);
+    if (isFiles) {
+      if (!isFinite(received) && isFinite(Number(ev.index))) received = Number(ev.index);
+      if ((!isFinite(total) || total <= 0) && isFinite(Number(ev.count))) total = Number(ev.count);
+      detail = (isFinite(total) && total > 0)
+        ? t('progress.files', { received: isFinite(received) ? received : 0, total: total })
+        : t('progress.filesUnknown', { received: isFinite(received) ? received : 0 });
+    } else if (isFinite(total) && total > 0 && isFinite(received)) {
+      detail = t('progress.bytes', { received: dlFormatBytes(received), total: dlFormatBytes(total) });
+    } else if (isFinite(received)) {
+      detail = t('progress.bytesUnknown', { received: dlFormatBytes(received) });
+    }
+    if (ev.file) detail = detail ? String(ev.file) + ' · ' + detail : String(ev.file);
+    if (el.dlDetail) el.dlDetail.textContent = detail;
+  }
+
+  function dlRepaint() {
+    if (dlState && el.dlCard && !el.dlCard.classList.contains('hidden')) dlPaint();
+  }
+
+  function dlHide() {
+    dlState = null;
+    dlPending = false;
+    if (dlTimer) { clearTimeout(dlTimer); dlTimer = null; }
+    if (el.dlCard) el.dlCard.classList.add('hidden');
+    if (el.dlBar) el.dlBar.style.width = '0%';
+    if (el.dlStage) el.dlStage.textContent = t('progress.preparing');
+    if (el.dlDetail) el.dlDetail.textContent = '';
+    if (el.dlPercent) el.dlPercent.textContent = t('progress.percentUnknown');
+    dlMarkSteps('');
+  }
+
+  // 消费 native 事件：active=false 立即收起；active=true 显示并按 100ms 节流刷新 DOM。
+  function dlHandleProgress(e) {
+    if (!e || typeof e !== 'object') return;
+    if (e.active === false) { dlHide(); return; }
+    if (e.active !== true) return;
+    dlState = e;
+    if (el.dlCard) el.dlCard.classList.remove('hidden');
+    var now = Date.now();
+    if (now - dlLastPaint >= DL_THROTTLE_MS) {
+      dlLastPaint = now;
+      dlPending = false;
+      dlPaint();
+      return;
+    }
+    dlPending = true;
+    if (!dlTimer) {
+      var wait = DL_THROTTLE_MS - (now - dlLastPaint);
+      if (wait < 0) wait = 0;
+      dlTimer = setTimeout(function () {
+        dlTimer = null;
+        dlLastPaint = Date.now();
+        if (dlPending) {
+          dlPending = false;
+          dlPaint();
+        }
+      }, wait);
+    }
+  }
+
+  window.__xylDownloadProgress = dlHandleProgress;
 
   // ---------------- 导航 ----------------
   function initNavigation() {
@@ -140,8 +400,8 @@
         showSubPage(sub, btn);
         if (btn === el.btnVersionSettings) vsEnter();
         if (btn === el.btnStart) {
-          if (!session) setHero('请先在左侧登录', false);
-          else if (!selectedVersion) setHero('请先选择游戏版本', false);
+          if (!session) setHero(t('hero.needLoginSide'), false);
+          else if (!selectedVersion) setHero(t('hero.needVersionSide'), false);
         }
       });
     });
@@ -155,7 +415,7 @@
         p.classList.toggle('active', p === btn);
       });
       setHint(el.loginHint, '', '');
-      log('登录方式：' + (authMode === 'skins' ? 'XungYuSkins' : '离线'));
+      log(t('log.authMode', { mode: authMode === 'skins' ? 'XungYuSkins' : t('auth.offline') }));
     });
   }
 
@@ -175,7 +435,7 @@
       (function poll() {
         if (typeof window.xylRpc === 'function') { resolve(); return; }
         if (Date.now() - started > timeoutMs) {
-          reject(new Error('xylRpc 未注入：message router 不可用'));
+          reject(new Error(t('rpc.notInjected')));
           return;
         }
         setTimeout(poll, 50);
@@ -197,7 +457,11 @@
           resolve({ json: json, raw: text });
         },
         onFailure: (code, message) => {
-          reject(new Error('RPC 失败(' + code + ')：' + message));
+          const raw = String(message == null ? '' : message);
+          const detail = isTlsError(raw)
+            ? t('rpc.tlsError', { detail: raw })
+            : t('rpc.failed', { code: code, message: raw });
+          reject(new Error(detail));
         },
       });
     });
@@ -208,14 +472,14 @@
       const res = await rpc('/api/v1/health');
       if (res.json && res.json.ok) {
         const d = res.json.data || {};
-        setStatus(true, '服务端在线 · v' + (d.version || '?'));
+        setStatus(true, t('status.online', { v: d.version || '?' }));
         return true;
       }
-      setStatus(false, '服务端响应异常');
+      setStatus(false, t('status.badResponse'));
       return false;
     } catch (e) {
-      setStatus(false, '无法连接服务端');
-      log('健康检查失败：' + e.message);
+      const msg = e && e.message ? e.message : '';
+      setStatus(false, msg ? t('status.unreachableDetail', { msg: msg }) : t('status.unreachable'));
       return false;
     }
   }
@@ -232,7 +496,7 @@
   // 登录成功后的统一收尾（两种模式共用）
   function finishLogin(username, uuid, token) {
     session = { username: username, uuid: uuid, accessToken: token || '0' };
-    log('登录成功：' + username + ' / uuid=' + uuid);
+    log(t('log.loginOk', { user: username, uuid: uuid }));
     setHint(el.loginHint, '', '');
 
     el.sideForm.classList.add('hidden');
@@ -240,8 +504,8 @@
     el.whoName.textContent = username;
     el.whoUuid.textContent = uuid;
     el.avatar.textContent = String(username || '?').slice(0, 1).toUpperCase();
-    el.startSub.textContent = '未选择版本';
-    setHero('已登录，请选择版本后开始游戏', null);
+    el.startSub.textContent = t('game.startSub.noVersion');
+    setHero(t('hero.loggedInPick'), null);
 
     if (!versions.length) loadVersions();
   }
@@ -249,30 +513,37 @@
   async function doLogin() {
     const username = el.username.value.trim();
     const password = el.password.value;
-    if (!username) { setHint(el.loginHint, '请输入用户名', 'err'); return; }
-    if (!password) { setHint(el.loginHint, '请输入密码', 'err'); return; }
+    if (!username) { setHint(el.loginHint, t('login.needUser'), 'err'); return; }
+    if (!password) { setHint(el.loginHint, t('login.needPass'), 'err'); return; }
+    if (!currentServerBase) await probeServerBase();
 
     el.loginBtn.disabled = true;
-    setHint(el.loginHint, '登录中…');
+    setHint(el.loginHint, t('login.busy'));
     try {
       if (authMode === 'skins') {
-        // XungYuSkins：走 Yggdrasil 协议 /authserver/authenticate
-        // 注意响应体不带 {ok,data} 信封，直接是 Yggdrasil 原生 JSON
-        const res = await rpc('/authserver/authenticate', 'POST', {
+        // XungYuSkins：走 Yggdrasil 协议（v2 契约前缀 /api/yggdrasil/；native 侧按 ServerBase 拼接）
+        // 注意响应体不带 {ok,data} 信封，直接是 Yggdrasil 原生 JSON（403 也可能以 JSON 正文回传）
+        const res = await rpc('/api/yggdrasil/authserver/authenticate', 'POST', {
           username: username,
           password: password,
           requestUser: true,
           agent: { name: 'Minecraft', version: 1 },
         });
+        if (!res.json) {
+          setHint(el.loginHint,
+            t('login.badResponse', { detail: rawSnippet(res.raw) }), 'err');
+          log(t('log.skinsFail', { raw: rawSnippet(res.raw) }));
+          return;
+        }
         const r = res.json || {};
         if (r.accessToken) {
           const prof = r.selectedProfile || {};
           finishLogin(prof.name || username, formatUuid(prof.id || ''),
                       r.accessToken);
         } else {
-          const msg = r.errorMessage || r.error || 'XungYuSkins 登录失败';
+          const msg = r.errorMessage || r.error || t('login.skinsFailed');
           setHint(el.loginHint, msg, 'err');
-          log('XungYuSkins 登录失败：' + res.raw);
+          log(t('log.skinsFail', { raw: rawSnippet(res.raw) }));
         }
       } else {
         // 离线：走本地信封接口
@@ -280,6 +551,12 @@
           username: username,
           password: password,
         });
+        if (!res.json) {
+          setHint(el.loginHint,
+            t('login.badResponse', { detail: rawSnippet(res.raw) }), 'err');
+          log(t('log.loginFail', { raw: rawSnippet(res.raw) }));
+          return;
+        }
         const json = res.json || {};
         if (json.ok) {
           const d = json.data || {};
@@ -287,13 +564,13 @@
         } else {
           const err = json.error || {};
           setHint(el.loginHint,
-            (err.code || '错误') + '：' + (err.message || ''), 'err');
-          log('登录失败：' + res.raw);
+            t('login.errorPrefix', { code: err.code || t('common.error'), message: err.message || '' }), 'err');
+          log(t('log.loginFail', { raw: rawSnippet(res.raw) }));
         }
       }
     } catch (e) {
       setHint(el.loginHint, e.message, 'err');
-      log('登录异常：' + e.message);
+      log(t('log.loginException', { msg: e.message }));
     } finally {
       el.loginBtn.disabled = false;
     }
@@ -301,12 +578,12 @@
 
   // ---------------- 版本 ----------------
   async function loadVersions() {
-    setHint(el.versionHint, '拉取版本列表…');
+    setHint(el.versionHint, t('versions.loading'));
     try {
       const res = await rpc('/api/v1/meta/versions');
       const json = res.json || {};
       if (!json.ok) {
-        setHint(el.versionHint, '获取版本失败：' + JSON.stringify(json.error || {}), 'err');
+        setHint(el.versionHint, t('versions.failed', { detail: JSON.stringify(json.error || {}) }), 'err');
         return;
       }
       const data = json.data || {};
@@ -319,11 +596,12 @@
       if (pick) selectVersion(pick);
 
       setHint(el.versionHint,
-        '共 ' + versions.length + ' 个版本' + (latest ? '，最新正式版 ' + latest : ''), 'ok');
-      log('版本列表已加载：' + versions.length + ' 条');
+        latest ? t('versions.countLatest', { n: versions.length, latest: latest })
+               : t('versions.count', { n: versions.length }), 'ok');
+      log(t('log.versionsLoaded', { n: versions.length }));
     } catch (e) {
       setHint(el.versionHint, e.message, 'err');
-      log('版本加载异常：' + e.message);
+      log(t('log.versionsFail', { msg: e.message }));
     }
   }
 
@@ -351,23 +629,23 @@
     el.versionList.querySelectorAll('.version-item').forEach((n) => {
       n.classList.toggle('selected', n.dataset.id === id);
     });
-    el.heroVersion.textContent = '版本 ' + id;
+    el.heroVersion.textContent = t('hero.version', { v: id });
     if (session) {
-      el.startSub.textContent = '点击启动 ' + id;
-      setHero('准备就绪：' + id, null);
+      el.startSub.textContent = t('game.startSub.launch', { v: id });
+      setHero(t('hero.ready', { v: id }), null);
     }
   }
 
   // ---------------- 启动 ----------------
   async function doLaunch() {
     if (launching) return;
-    if (!session) { setHero('请先登录', false); showSubPage('start', el.btnStart); return; }
-    if (!selectedVersion) { setHero('请先选择版本', false); showSubPage('versions', el.btnVersions); return; }
+    if (!session) { setHero(t('hero.needLogin'), false); showSubPage('start', el.btnStart); return; }
+    if (!selectedVersion) { setHero(t('hero.needVersion'), false); showSubPage('versions', el.btnVersions); return; }
 
     launching = true;
     el.btnStart.disabled = true;
-    setHero('正在准备 ' + selectedVersion + '…', null);
-    log('请求启动 ' + selectedVersion);
+    setHero(t('hero.preparing', { v: selectedVersion }), null);
+    log(t('log.launchReq', { v: selectedVersion }));
     try {
       const res = await rpc('/xyl/launch', 'POST', {
         version: selectedVersion,
@@ -377,13 +655,13 @@
       });
       const json = res.json || {};
       if (json.ok) {
-        log('启动请求已受理，等待依赖准备…');
+        log(t('log.launchAccepted'));
       } else {
-        setHero('启动请求被拒绝', false);
+        setHero(t('hero.launchRejected'), false);
       }
     } catch (e) {
-      setHero('启动异常：' + e.message, false);
-      log('启动异常：' + e.message);
+      setHero(t('hero.launchException', { msg: e.message }), false);
+      log(t('log.launchException', { msg: e.message }));
     } finally {
       launching = false;
       el.btnStart.disabled = false;
@@ -406,7 +684,7 @@
     const btn = $('btnMax');
     if (!btn) return;
     btn.textContent = maximized ? ICON_RESTORE : ICON_MAXIMIZE;
-    btn.title = maximized ? '还原' : '最大化';
+    btn.title = maximized ? t('win.restore') : t('win.max');
   }
 
   // 主动向宿主查询当前窗口状态（/xyl/window/state 返回 data.maximized）
@@ -464,11 +742,13 @@
       const json = res.json || {};
       if (json.ok) {
         const d = json.data || {};
-        el.serverBase.value = d.serverBase || '';
-        setHint(el.serverBaseHint, '当前：' + el.serverBase.value, '');
-        log('读取服务端地址：' + el.serverBase.value);
+        const base = d.serverBase || '';
+        el.serverBase.value = base;
+        setHint(el.serverBaseHint, t('settings.current', { v: base }), '');
+        refreshSecurityWarning(base);
+        log(t('log.serverLoaded', { v: base }));
       } else {
-        setHint(el.serverBaseHint, '读取失败', 'err');
+        setHint(el.serverBaseHint, t('settings.readFailed'), 'err');
       }
     } catch (e) {
       setHint(el.serverBaseHint, e.message, 'err');
@@ -478,10 +758,16 @@
   async function saveServerConfig() {
     if (!el.serverBase) return;
     const base = el.serverBase.value.trim();
-    if (!base) { setHint(el.serverBaseHint, '请输入地址', 'err'); return; }
+    if (!base) { setHint(el.serverBaseHint, t('settings.needAddress'), 'err'); return; }
     if (!/^https?:\/\//i.test(base)) {
-      setHint(el.serverBaseHint, '必须以 http:// 或 https:// 开头', 'err');
+      setHint(el.serverBaseHint, t('settings.badScheme'), 'err');
       return;
+    }
+    // 非回环 http://：保存前先给出明文警告（不拦截保存；返回后仍会再次提示）。
+    const warn = plainHttpWarning(base);
+    if (warn) {
+      setHint(el.serverBaseHint, warn, 'err');
+      log(t('log.plainHttp', { host: parseServerBase(base).host }));
     }
     try {
       const res = await rpc('/xyl/config/set', 'POST', { serverBase: base });
@@ -489,11 +775,15 @@
       if (json.ok) {
         const saved = (json.data && json.data.serverBase) || base;
         el.serverBase.value = saved;
-        setHint(el.serverBaseHint, '已保存：' + saved + '（立即生效）', 'ok');
-        log('服务端地址已更新为 ' + saved);
+        const savedWarn = refreshSecurityWarning(saved);
+        const savedText = t('settings.saved', { v: saved });
+        setHint(el.serverBaseHint,
+          savedWarn ? savedText + ' ' + savedWarn : savedText,
+          savedWarn ? 'err' : 'ok');
+        log(t('log.serverSaved', { v: saved }));
       } else {
         const msg = (json.error && json.error.message) || res.raw;
-        setHint(el.serverBaseHint, '保存失败：' + msg, 'err');
+        setHint(el.serverBaseHint, t('settings.saveFailed', { msg: msg }), 'err');
       }
     } catch (e) {
       setHint(el.serverBaseHint, e.message, 'err');
@@ -543,8 +833,8 @@
 
   function vsAutoText() {
     return vsJavaAuto
-      ? '自动探测：JAVA_HOME → 自带 runtime → 安装目录 → PATH'
-      : '手动指定：保存后固定使用上面的路径';
+      ? t('vs.java.autoText')
+      : t('vs.java.manualText');
   }
 
   function vsFillForm(d) {
@@ -575,33 +865,33 @@
     vsReady = false;
     if (vsEl.javaPickWrap) vsEl.javaPickWrap.classList.add('hidden');
     setHint(vsEl.status,
-      '后端尚未就绪，保存将失败' + (msg ? '（' + msg + '）' : ''), 'err');
+      msg ? t('vs.notReady', { msg: msg }) : t('vs.notReadyNoMsg'), 'err');
     setHint(vsEl.hint, '', '');
-    log('版本设置：' + (msg || '后端尚未就绪'));
+    log(t('log.vsNotReady', { msg: msg || t('vs.notReadyNoMsg') }));
   }
 
   function vsLoad() {
     if (!vsEl.memory) return Promise.resolve();
     setHint(vsEl.status, '');
-    setHint(vsEl.hint, '读取中…', '');
+    setHint(vsEl.hint, t('vs.reading'), '');
     if (typeof window.xylRpc !== 'function') {
-      vsNotReady('xylRpc 未注入');
+      vsNotReady(t('rpc.notInjected'));
       return Promise.resolve();
     }
     return rpc('/xyl/settings/get').then((res) => {
       const json = res.json || {};
       if (!json.ok) {
         const err = json.error || {};
-        vsNotReady(err.message || '读取失败');
+        vsNotReady(err.message || t('vs.readFailed'));
         return;
       }
       vsReady = true;
       vsFillForm(json.data || {});
       setHint(vsEl.status, '');
-      setHint(vsEl.hint, '已读取当前设置', 'ok');
-      log('版本设置已读取');
+      setHint(vsEl.hint, t('vs.loaded'), 'ok');
+      log(t('log.vsLoaded'));
     }).catch((e) => {
-      vsNotReady(e && e.message ? e.message : '读取失败');
+      vsNotReady(e && e.message ? e.message : t('vs.readFailed'));
     });
   }
 
@@ -620,7 +910,7 @@
     }
     const ph = document.createElement('option');
     ph.value = '';
-    ph.textContent = '（选择要使用的 Java）';
+    ph.textContent = t('vs.java.pickPlaceholder');
     sel.appendChild(ph);
     for (let i = 0; i < list.length && i < 8; i++) {
       const c = list[i];
@@ -640,18 +930,18 @@
   function vsProbeJava() {
     if (!vsEl.javaProbe) return Promise.resolve();
     vsEl.javaProbe.disabled = true;
-    setHint(vsEl.javaHint, '正在探测 Java…', '');
+    setHint(vsEl.javaHint, t('vs.java.probing'), '');
     const done = () => { vsEl.javaProbe.disabled = false; };
     if (typeof window.xylRpc !== 'function') {
       done();
-      setHint(vsEl.javaHint, 'xylRpc 未注入，无法探测', 'err');
+      setHint(vsEl.javaHint, t('vs.java.probeNoRpc'), 'err');
       return Promise.resolve();
     }
     return rpc('/xyl/java/candidates').then((res) => {
       const json = res.json || {};
       if (!json.ok) {
         const err = json.error || {};
-        setHint(vsEl.javaHint, '探测失败：' + (err.message || '未知错误'), 'err');
+        setHint(vsEl.javaHint, t('vs.java.probeFailed', { msg: err.message || t('common.unknown') }), 'err');
         return;
       }
       const d = json.data || {};
@@ -667,17 +957,18 @@
       }
       vsRenderJavaPick(usable);
       if (!usable.length) {
-        setHint(vsEl.javaHint,
-          '未找到可用的 Java（共探测 ' + all.length + ' 个候选），可手动填写路径', 'err');
+        setHint(vsEl.javaHint, t('vs.java.none', { n: all.length }), 'err');
       } else {
         setHint(vsEl.javaHint,
-          '探测到 ' + usable.length + ' 个可用 Java' +
-          (d.source ? '，自动命中 ' + d.source : '') + '；从下拉选一个即改为手动', 'ok');
+          t('vs.java.found', {
+            n: usable.length,
+            source: d.source ? t('vs.java.foundSource', { source: d.source }) : '',
+          }), 'ok');
       }
-      log('Java 探测：' + usable.length + ' 可用 / 共 ' + all.length + ' 个候选');
+      log(t('log.javaProbe', { n: usable.length, total: all.length }));
     }).catch((e) => {
       setHint(vsEl.javaHint,
-        '探测失败：' + (e && e.message ? e.message : '未知错误'), 'err');
+        t('vs.java.probeFailed', { msg: e && e.message ? e.message : t('common.unknown') }), 'err');
     }).then(done, done);
   }
 
@@ -688,14 +979,14 @@
     if (!v) return;
     vsEl.javaExe.value = v;
     vsJavaAuto = false;
-    setHint(vsEl.javaHint, '已手动指定 Java：' + v + '，保存后生效', '');
-    log('Java 路径改为手动：' + v);
+    setHint(vsEl.javaHint, t('vs.java.manualSet', { path: v }), '');
+    log(t('log.javaManual', { path: v }));
   }
 
   function vsRestoreAuto() {
     vsJavaAuto = true;
-    setHint(vsEl.javaHint, '已恢复自动探测，正在刷新命中的路径…', '');
-    log('Java 恢复自动探测');
+    setHint(vsEl.javaHint, t('vs.java.autoRestored'), '');
+    log(t('log.javaAuto'));
     vsProbeJava();
   }
 
@@ -704,11 +995,11 @@
     const w = parseInt(String(vsEl.resW ? vsEl.resW.value : ''), 10);
     const h = parseInt(String(vsEl.resH ? vsEl.resH.value : ''), 10);
     if (isNaN(w) || w < VS_W_MIN || w > VS_W_MAX) {
-      setHint(vsEl.hint, '宽度需在 ' + VS_W_MIN + ' ~ ' + VS_W_MAX + ' 之间', 'err');
+      setHint(vsEl.hint, t('vs.widthRange', { min: VS_W_MIN, max: VS_W_MAX }), 'err');
       return Promise.resolve();
     }
     if (isNaN(h) || h < VS_H_MIN || h > VS_H_MAX) {
-      setHint(vsEl.hint, '高度需在 ' + VS_H_MIN + ' ~ ' + VS_H_MAX + ' 之间', 'err');
+      setHint(vsEl.hint, t('vs.heightRange', { min: VS_H_MIN, max: VS_H_MAX }), 'err');
       return Promise.resolve();
     }
 
@@ -730,13 +1021,13 @@
     };
     if (selectedVersion) payload.versionId = selectedVersion;
 
-    setHint(vsEl.hint, '保存中…', '');
+    setHint(vsEl.hint, t('vs.saving'), '');
     if (vsEl.save) vsEl.save.disabled = true;
     const done = () => { if (vsEl.save) vsEl.save.disabled = false; };
 
     if (typeof window.xylRpc !== 'function') {
       done();
-      setHint(vsEl.hint, '后端尚未就绪，保存将失败（xylRpc 未注入）', 'err');
+      setHint(vsEl.hint, t('vs.notReadyNoRpc'), 'err');
       return Promise.resolve();
     }
 
@@ -747,19 +1038,18 @@
         setHint(vsEl.status, '');
         if (json.data && typeof json.data === 'object') vsFillForm(json.data);
         setHint(vsEl.hint,
-          '已保存（' + (vsJavaAuto ? 'Java 自动探测' : 'Java 手动路径') + '）', 'ok');
-        log('版本设置已保存：内存 ' + mem + ' MB，分辨率 ' + w + 'x' + h +
-            '，JVM 参数 ' + args.length + ' 条');
+          t('vs.saved', { mode: vsJavaAuto ? t('vs.saved.auto') : t('vs.saved.manual') }), 'ok');
+        log(t('log.vsSaved', { mem: mem, w: w, h: h, n: args.length }));
       } else {
         const err = json.error || {};
         const msg = err.message || String(res.raw || '').slice(0, 160);
-        setHint(vsEl.hint, '保存失败：' + msg, 'err');
+        setHint(vsEl.hint, t('vs.saveFailed', { msg: msg }), 'err');
         log('版本设置保存失败：' + msg);
       }
     }).catch((e) => {
       vsReady = false;
       setHint(vsEl.hint,
-        '后端尚未就绪，保存将失败（' + (e && e.message ? e.message : '未知错误') + '）', 'err');
+        t('vs.notReady', { msg: e && e.message ? e.message : t('common.unknown') }), 'err');
     }).then(done, done);
   }
 
@@ -795,9 +1085,22 @@
     if (el.reloadServerBase) {
       el.reloadServerBase.addEventListener('click', loadServerConfig);
     }
+    if (el.langSelect) {
+      el.langSelect.addEventListener('change', () => {
+        const lang = el.langSelect.value;
+        if (!I18N) return;
+        I18N.setLang(lang, () => {
+          refreshUiLanguage();
+          log(t('log.langChanged', { lang: I18N.getLang() }));
+        });
+      });
+    }
   }
 
   async function boot() {
+    await whenI18nReady();
+    refreshUiLanguage();
+
     log('页面已加载：' + location.href);
     log('视口 ' + window.innerWidth + 'x' + window.innerHeight +
         '，body 尺寸 ' + document.body.clientWidth + 'x' + document.body.clientHeight);
@@ -816,9 +1119,10 @@
       log('RPC 通道已就绪');
       syncWindowState(); // 首次进入时对齐最大化按钮图标
       await checkHealth();
+      await probeServerBase(); // 启动时探测当前服务端地址，非回环 http 立即给出明文警告
     } catch (e) {
-      setStatus(false, 'RPC 通道不可用');
-      log('初始化失败：' + e.message);
+      setStatus(false, t('status.rpcUnavailable'));
+      log(t('log.initFail', { msg: e.message }));
     }
   }
 

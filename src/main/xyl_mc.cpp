@@ -54,9 +54,20 @@ bool GetInt(void* obj, const char* key, long long& out) {
   return true;
 }
 
-// 判断某条 library / 参数项的 rules 是否允许在当前环境（Windows x64）使用。
+// 当前环境下某个 feature 是否启用。未列出的（包括未来新增的）一律 false。
+bool FeatureEnabled(const std::string& name, const RuleFeatures& f) {
+  if (name == "has_custom_resolution") return f.has_custom_resolution;
+  if (name == "is_demo_user") return f.is_demo_user;
+  if (name == "has_quick_plays_support") return f.has_quick_plays_support;
+  if (name == "is_quick_play_singleplayer") return f.is_quick_play_singleplayer;
+  if (name == "is_quick_play_multiplayer") return f.is_quick_play_multiplayer;
+  if (name == "is_quick_play_realms") return f.is_quick_play_realms;
+  return false;
+}
+
+// 判断某条 library / 参数项的 rules 是否允许在当前环境（Windows x64 + 上述 features）使用。
 // 官方语义：没有 rules 视为允许；有 rules 时默认拒绝，最后一条匹配的 rule 决定。
-bool RulesAllow(void* rules) {
+bool RulesAllow(void* rules, const RuleFeatures& features) {
   if (rules == nullptr) {
     return true;
   }
@@ -89,9 +100,30 @@ bool RulesAllow(void* rules) {
       }
     }
 
-    // features（demo / 自定义分辨率等）本项目一律不启用
-    if (match && xyjson_has(rule, "features")) {
-      match = false;
+    // features：逐项按当前环境求值（以前整体拒绝，导致 1.20.1 的
+    // --width/--height 被丢）。官方 manifest 只会写「要求为 true」的 feature
+    // 条件（未出现过 false 值），因此这里把 features 对象的每个 key 视为
+    // 「该 feature 必须启用」；任一不满足或未知 feature 即不匹配。
+    if (match) {
+      void* feats = xyjson_find(rule, "features");
+      if (feats != nullptr) {
+        if (xyjson_type(feats) != 5) {
+          match = false;
+        } else {
+          const int fcount = xyjson_size(feats);
+          for (int k = 0; k < fcount && match; ++k) {
+            char key[128] = {};
+            size_t key_len = 0;
+            if (!xyjson_key_at(feats, k, key, sizeof(key), &key_len)) {
+              match = false;
+              break;
+            }
+            if (!FeatureEnabled(std::string(key, key_len), features)) {
+              match = false;
+            }
+          }
+        }
+      }
     }
 
     if (match) {
@@ -105,7 +137,8 @@ bool RulesAllow(void* rules) {
 }
 
 // 展开 arguments.jvm / arguments.game（字符串或带 rules 的对象）
-void ParseArgumentList(void* list, std::vector<std::string>& out) {
+void ParseArgumentList(void* list, std::vector<std::string>& out,
+                       const RuleFeatures& features) {
   if (list == nullptr) {
     return;
   }
@@ -126,7 +159,7 @@ void ParseArgumentList(void* list, std::vector<std::string>& out) {
     if (type != 5) {  // 非对象
       continue;
     }
-    if (!RulesAllow(xyjson_find(item, "rules"))) {
+    if (!RulesAllow(xyjson_find(item, "rules"), features)) {
       continue;
     }
     void* value = xyjson_find(item, "value");
@@ -155,7 +188,8 @@ void ParseArgumentList(void* list, std::vector<std::string>& out) {
 
 bool ParseVersionJson(const std::string& json,
                       McVersion& out,
-                      std::string& error) {
+                      std::string& error,
+                      const RuleFeatures& features) {
   out = McVersion();
   error.clear();
 
@@ -228,7 +262,7 @@ bool ParseVersionJson(const std::string& json,
       if (lib == nullptr) {
         continue;
       }
-      if (!RulesAllow(xyjson_find(lib, "rules"))) {
+      if (!RulesAllow(xyjson_find(lib, "rules"), features)) {
         continue;
       }
       void* dls = xyjson_find(lib, "downloads");
@@ -257,8 +291,8 @@ bool ParseVersionJson(const std::string& json,
 
   void* args = xyjson_find(root, "arguments");
   if (args != nullptr) {
-    ParseArgumentList(xyjson_find(args, "jvm"), out.jvm_template);
-    ParseArgumentList(xyjson_find(args, "game"), out.game_template);
+    ParseArgumentList(xyjson_find(args, "jvm"), out.jvm_template, features);
+    ParseArgumentList(xyjson_find(args, "game"), out.game_template, features);
   }
   if (out.game_template.empty()) {
     return fail("version json 缺少 arguments.game（旧版 minecraftArguments 暂不支持）");

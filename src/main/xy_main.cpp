@@ -205,6 +205,16 @@ void RunParseSelfTest() {
   for (size_t i = 0; i < ver.game_template.size() && i < 10; ++i) {
     xyl::LogFormat("[test] game[%zu]=%s\n", i, ver.game_template[i].c_str());
   }
+  // A3 回归断言：1.20.1 的 has_custom_resolution 规则应放行，命令行必须含
+  // --width / --height（此前 rules.features 被整体拒绝导致两者被丢）。
+  bool has_width = false;
+  bool has_height = false;
+  for (size_t i = 0; i < ver.game_template.size(); ++i) {
+    if (ver.game_template[i] == "--width") has_width = true;
+    if (ver.game_template[i] == "--height") has_height = true;
+  }
+  xyl::LogFormat("[test] resolution args: --width=%d --height=%d\n",
+              has_width ? 1 : 0, has_height ? 1 : 0);
   for (size_t i = 0; i < ver.jvm_template.size(); ++i) {
     xyl::LogFormat("[test] jvm[%zu]=%s\n", i, ver.jvm_template[i].c_str());
   }

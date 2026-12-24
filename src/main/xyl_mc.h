@@ -41,10 +41,27 @@ struct McVersion {
   std::vector<std::string> game_template;
 };
 
+// rules.features 求值开关：描述当前启动器环境「启用了哪些 feature」。
+// 官方 version json 的 rule.features 只声明「要求为 true」的条件，因此这里按
+// 「声明的 feature 在本环境下是否启用」逐项求值（未列出的 feature 一律 false）。
+// has_custom_resolution 默认 true：BuildArguments 始终按 client.json 的宽高注入
+// --width/--height，因此自定义分辨率在本启动器里始终启用；需要关闭（例如纯经典
+// 分辨率）时由调用方显式传 false。
+struct RuleFeatures {
+  bool has_custom_resolution = true;
+  bool is_demo_user = false;
+  bool has_quick_plays_support = false;
+  bool is_quick_play_singleplayer = false;
+  bool is_quick_play_multiplayer = false;
+  bool is_quick_play_realms = false;
+};
+
 // 解析 version json。失败时返回 false 并写出 error。
+// features 用于按 rules.features 求值（默认自定义分辨率开启、其余 feature 关闭）。
 bool ParseVersionJson(const std::string& json,
                       McVersion& out,
-                      std::string& error);
+                      std::string& error,
+                      const RuleFeatures& features = RuleFeatures());
 
 // 把 ${key} 替换为 vars 中的值；未知占位符保持原样（利于暴露问题）。
 std::string SubstitutePlaceholders(

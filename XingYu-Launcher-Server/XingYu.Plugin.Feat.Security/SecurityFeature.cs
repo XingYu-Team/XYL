@@ -17,6 +17,21 @@ internal sealed class SecurityFeature
     private const string PasswordPath = "/api/v1/admin/password";
     private const string FactoryPassword = "adminpw-test";
 
+    /// <summary>T04 限流守卫覆盖的 4 条 POST 路径（与管线 RateLimitOptions.GuardedPaths 同步；SDK 未提供，故此处静态列出）。</summary>
+    private static readonly string[] GuardedPaths =
+    {
+        "/api/v1/auth/login",
+        "/api/v1/admin/login",
+        "/api/yggdrasil/authserver/authenticate",
+        "/api/v1/user/password",
+    };
+
+    /// <summary>失败计数规则（T04 新语义）：>=400 且 !=429 记一次失败；<400 清空该 IP 计数。</summary>
+    private const string FailureRule = "响应状态 >=400 且 !=429 计一次失败；<400 清空该 IP 计数；429 由限流器自身产生、不重复计数";
+
+    /// <summary>运行期改密的持久化提示（只改内存，不回写配置）。</summary>
+    private const string PasswordPersistMessage = "管理员密码已在本进程内修改并吊销全部管理员令牌；仅本进程生效，进程重启后恢复 server.json / admin.password 中配置的口令，请同步修改配置文件。";
+
     private readonly IPluginContext _ctx;
     internal SecurityFeature(IPluginContext ctx) => _ctx = ctx;
 
@@ -86,6 +101,9 @@ internal sealed class SecurityFeature
                 windowSec = limiter?.WindowSeconds ?? 0,
                 trackedIps = limiter?.ActiveBuckets ?? 0,
                 blockedNow = 0,
+                // additive：与 T04 新限流语义配套（4 条 POST 路径 + 失败计数规则）
+                paths = GuardedPaths,
+                failureRule = FailureRule,
             },
             // 宿主/限流服务未提供"最近拦截记录"查询接口（SDK IRateLimiter 仅有摘要）→ 降级为空
             blocked = Array.Empty<object>(),
@@ -177,6 +195,8 @@ internal sealed class SecurityFeature
             trackedIps = limiter.ActiveBuckets,
             blockedNow = 0,
             reset = true,
+            paths = GuardedPaths,
+            failureRule = FailureRule,
         });
     }
 
@@ -213,8 +233,15 @@ internal sealed class SecurityFeature
             await req.WriteErrorAsync("BAD_CREDENTIALS", "原密码错误", 401);
             return;
         }
-        _ctx.Log?.Info("管理员密码已在运行期修改，全部管理员令牌已吊销");
-        await req.WriteOkAsync(new { changed = true, revokedAdminTokens = true });
+        _ctx.Log?.Info("管理员密码已在运行期修改，全部管理员令牌已吊销（仅本进程生效，重启恢复配置）");
+        // additive：persistent=false 表示不回写配置；message 给调用方与页面展示的明确提示
+        await req.WriteOkAsync(new
+        {
+            changed = true,
+            revokedAdminTokens = true,
+            persistent = false,
+            message = PasswordPersistMessage,
+        });
     }
 
     // ------------------------------ 自检清单 ------------------------------
@@ -236,7 +263,7 @@ internal sealed class SecurityFeature
         else if (isHashed)
         {
             list.Add(new SecurityCheck("default-admin-password", "管理员密码不是出厂默认值", true, "ok",
-                "密码以 PBKDF2-SHA256 哈希存储，无法反查明文；只要不是用出厂值生成的哈希即可"));
+                "密码以 PBKDF2-SHA256 哈希存储，无法反查明文；只要不是用出厂值生成的哈希即可。运行期改密仅本进程生效（不回写 server.json / admin.password），重启恢复配置文件中的口令，请同步修改配置"));
         }
         else if (string.Equals(stored, FactoryPassword, StringComparison.Ordinal))
         {
@@ -246,7 +273,7 @@ internal sealed class SecurityFeature
         else
         {
             list.Add(new SecurityCheck("default-admin-password", "管理员密码不是出厂默认值", true, "ok",
-                "管理员密码已改为自定义值；运行期改密不回写文件，重启后仍以配置文件为准"));
+                "管理员密码已改为自定义值；运行期改密仅本进程生效（不回写 server.json / admin.password），重启后恢复配置文件中的口令，请同步修改配置"));
         }
 
         // ② 管理台是否启用
@@ -266,12 +293,13 @@ internal sealed class SecurityFeature
         if (limiter == null)
         {
             list.Add(new SecurityCheck("login-rate-limit", "登录失败限流已启用", false, "warn",
-                "限流服务不可用（IRateLimiter 未注册）：登录接口可被无限次暴力尝试"));
+                "限流服务不可用（IRateLimiter 未注册）：登录接口可被无限次暴力尝试。受保护路径（仅 POST）：" + string.Join("、", GuardedPaths) + "；" + FailureRule));
         }
         else
         {
             list.Add(new SecurityCheck("login-rate-limit", "登录失败限流已启用", true, "ok",
-                "已启用：同一 IP 在 " + limiter.WindowSeconds + " 秒内失败 " + limiter.MaxFailures + " 次后拦截（由 Web 管线执行）"));
+                "已启用：同一 IP 在 " + limiter.WindowSeconds + " 秒内失败 " + limiter.MaxFailures + " 次后拦截（由 Web 管线执行）；" +
+                "受保护路径（仅 POST）：" + string.Join("、", GuardedPaths) + "；" + FailureRule));
         }
 
         // ⑤ 管理员令牌 TTL
