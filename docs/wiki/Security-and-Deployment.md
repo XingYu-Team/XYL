@@ -11,7 +11,7 @@
 | **无出厂口令 + 首启随机口令** | ✅ | v2 不再含 `adminpw-test`；`server.json` 无管理员凭据时首启生成随机口令 → 写 `admin.password`（收紧权限）并**只在控制台一次性打印**（日志文件不含口令）。旧出厂值出现时启动 WARN |
 | 管理员密码**哈希存储** | ✅ | PBKDF2-SHA256 / 120k 轮 / 16 字节盐，`pbkdf2-sha256$...` 前缀；明文仅作兼容但启动会 WARN |
 | 密码独立文件 | ✅ | `adminPasswordFile` 指向只含密码/哈希的文件，配置里不再出现凭据 |
-| HTTPS 监听 | ✅ | 自研 Web 层 `SslStream` 直听第二个端口，**强制只提供 TLS 1.2**；`--gen-cert` 生成自签 PFX；启动后做真实握手自检（结果写入 `/admin/security` 的 `https-protocol`） |
+| HTTPS 监听 | ✅ | 自研 Web 层 `SslStream` 直听第二个端口，**强制只提供 TLS 1.2**；`--gen-cert` 生成自签 PFX；启动后做真实握手自检：**预热 300ms → 单次超时 10s → 失败隔 500ms 最多重试 1 次（共 2 次尝试）**，只有 TLS 1.2 握手成功才通过（fail-closed，不静默降级；结果写入 `/admin/security` 的 `tls`/`https-protocol`）。R3b 冷启动已验证第 1/2 次尝试即通过，E-05 关闭 |
 | **`X-Forwarded-For` 信任边界** | ✅ | 默认**完全忽略**该头；只有 `trustedProxies` 白名单里的对端发来的才采信 → 伪造该头无法绕过限流 |
 | 登录失败限流 | ✅ | 4 条受保护 POST 路径（`/api/v1/auth/login`、`/api/v1/admin/login`、`/api/yggdrasil/authserver/authenticate`、`/api/v1/user/password`，按 IP 共用桶）；失败判定 = 响应状态 >=400 且 !=429，成功清桶；达到阈值 → 429 + `Retry-After`（默认 5 次/60 秒，运行期可调：`MaxFailures` 1–100 / `WindowSeconds` 10–3600）。**桶状态与阈值都落盘 `ratelimit.json`**（PascalCase additive；重启先恢复阈值再裁桶/续桶；阈值缺省或越界回退 5/60、JSON 损坏回退默认并清桶，均记 WARN；G5b） |
 | 安全响应头 | ✅ | CSP / X-Frame-Options / nosniff / Referrer-Policy / Permissions-Policy；HTTPS 下加 HSTS（`securityHeaders` 开关） |
@@ -147,7 +147,7 @@ v2 是 **x64 self-contained** 目录发布（部署目录多出约 187 个 x64 �
 
 - API 错误文案默认 `zh-CN`；请求头 `X-XYL-Lang` 优先（当前支持 `zh-CN` / `en`，接受前缀归一），否则按 `Accept-Language` 的 q 值取首个受支持语言，否则 `zh-CN`；不受支持的 `X-XYL-Lang` 回落 `Accept-Language`。
 - **只本地化 `error.message`**（以及 429 的 Yggdrasil `errorMessage`）：`error.code`、HTTP 状态码、信封结构均不变；Yggdrasil 协议 `error` 字段保持英文。CORS `Access-Control-Allow-Headers` 仍冻结为 `Content-Type, Authorization`（**不**加 `X-XYL-Lang`）。
-- 覆盖：Web 管线 404/500/429、宿主内建（含插件操作与 401）、Platform 账号/皮肤路由、Feat.Admin 部分 401；**Feat.Security / Observe / Data / Tools / Content / Ops 的管理员 401 仍为中文**（N1 覆盖缺口，后续接 `ILocalizer`）。界面 i18n（用户显式切换语言）与 API 错误文案语言相互独立（[API](API)、设计 03 §1.1）。
+- 覆盖：Web 管线 404/500/429、宿主内建（含插件操作与 401）、Platform 账号/皮肤路由、Feat.Admin 部分 401，以及 **6 个插件的管理员 401**（R3b：Security/Observe/Data/Tools/Content → en `Admin token is missing, malformed, or expired`；Ops → en `Admin token required`；zh 文案不变，状态码/信封不变）。**未逐条审计**：插件内其它非管理员 401/403/503 等文案仍可能为中文（N1 后续扩面，以实现为准）。界面 i18n（用户显式切换语言）与 API 错误文案语言相互独立（[API](API)、设计 03 §1.1）。
 
 ---
 

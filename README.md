@@ -115,7 +115,7 @@ CEF 窗口 + xyl-app:// 加载 HTML/CSS/JS
   → 游戏 stdout 逐行回显到页面日志区
 ```
 
-> **服务端门禁（R3，2026-12-25）**：`XingYu-Launcher-Server/tests/` 已入树（旧 A1/A2 脚本副本 + `DIFFS.md` + `README.md` + `baseline/`）。推荐配置（HTTPS + 管理员口令哈希 + 自签证书、临时部署 17010/17011）下：先跑 **A2**（**HTTP 与 HTTPS 均 38 PASS / 0 FAIL**）再跑 **A1**（**465 PASS / 0 FAIL / 3 SKIP**；3 条为冻结的导航差异 D-01..D-03）。干净部署冷启动若先跑 A1，会因 E-04（缺真实账号 `Steve`）与 E-05（冷启动 HTTPS 自检 5s 超时）失败，已记 `tests/DIFFS.md` §6；运行方式见 `XingYu-Launcher-Server/tests/README.md`。
+> **服务端门禁（R3/R3b 终验，2026-12-25）**：`XingYu-Launcher-Server/tests/` 已入树（旧 A1/A2 脚本副本 + `DIFFS.md` + `README.md` + `baseline/`）。推荐配置（HTTPS + 管理员口令哈希 + 自签证书、临时部署 17010/17011）下，**R3b 终验冷启动一次完成（未 warmup）**：先跑 **A2**（**HTTP 与 HTTPS 均 38 PASS / 0 FAIL**）再跑 **A1**（**465 PASS / 0 FAIL / 3 SKIP**，exit 0；3 条为冻结的导航差异 D-01..D-03）。**E-05（冷启动 HTTPS 自检 5s 超时）已关闭**：自检改为预热 300ms + 单次 10s + 最多重试 1 次，仅 TLS 1.2 成功才通过（冷启动第 1/2 次尝试即通过）。**E-04（干净部署 A1 先跑缺 `Steve`）仍为顺序约定**：先 A2 后 A1（或先 seed 账号），已记 `tests/DIFFS.md` §6/§7。**6 插件管理员 401 已本地化**（`X-XYL-Lang: en`；zh 不变）。发布包 `XYL-Server-v0.2.0.zip` SHA-256 `4aa0138245b11c52d009c2eee13aa58ba4d85bb862446ec593ad75035eae5147` 与 `.sha256` 一致（A4 零例外）；`--gen-cert` 复测 2s 生成并 exit 0。运行方式见 `XingYu-Launcher-Server/tests/README.md` §8。
 
 ## 5. 界面：无边框窗口（自绘标题栏）
 
@@ -159,11 +159,12 @@ v2 服务端在 **`/api/yggdrasil/`** 前缀下实现 Yggdrasil 与 authlib-inje
 ## 7. 已知限制 / 未做
 
 - **属性签名**：`properties` 在玩家有皮肤时带 `textures`（皮肤上传 API 已实现，走 v2 `userskin` / `skins`）；但未实现属性数字签名（不带 `signature`，Yggdrasil 规范允许省略）。
-- **下载**：串行、**无断点续传 / 并发 / 取消**；失败整文件重试 3 次，半截文件会删除后重下；assets 复用按 `size` 判定，仅在体积未知时校验 sha1（严格模式可切）。
-- **版本列表**：一次性渲染全部条目（数量以运行时 Mojang 清单为准，约 900+，不写死），无搜索/虚拟滚动；1.13 之前（`minecraftArguments`）与 26.x（新 asset index + Java 21）未支持，选中后才失败（尚无预检/禁用标记）。
-- **UI**：下载 / 服务器 / 更多页仍是占位；界面支持 zh-CN / en（`ui/i18n`），少量日志与原生提示仍为中文；日志区无上限累积。
+- **下载**：**取消已支持**（启动后进度卡有「取消下载」→ `/xyl/launch/cancel`；native 在阶段边界与下载循环检查取消，半截文件由下载层错误路径清理，取消后可再次启动；不杀已启动的游戏进程）。仍为**串行、无断点续传 / 并发**；失败整文件重试 3 次；assets 复用按 `size` 判定，仅在体积未知时校验 sha1（严格模式可切）。
+- **版本列表与预检**：一次性渲染全部条目（数量以运行时 Mojang 清单为准，约 900+），无搜索/虚拟滚动。**预检已支持**：选中版本时 dry-run 解析版本 JSON（`GET /api/v1/meta/version/{id}`）——缺 `arguments.game` 的旧版（1.13 之前）与 26.x 判为不可用，版本项标 blocked、禁用「开始游戏」，结果按 id 缓存；1.20.1 等正常版本不受影响。旧版与 26.x 仍**未真正支持**（预检只避免点后才发现失败）。
+- **UI**：**下载 / 服务器**两页仍是占位；**更多页已实现诊断**（客户端/CEF 版本、服务端 health 版本、日志路径、打开日志目录、复制诊断信息、刷新）；设置页含服务端地址、主题（暗色/浅色/跟随系统）、字体缩放（90/100/115/130%）、界面语言（zh-CN/en，切换即时生效并记忆）。日志区**最多保留约 2000 行**（超出移除最旧、保留 1800 行）；状态点约 30s 静默刷新（单 timer 防叠跑）。**无障碍**已支持：skip link、`:focus-visible`、`aria-label`/`role`、`aria-live`、进度条 `role=progressbar`。少量日志/退出码/WinINet 证书错误仍为中文（CEF locale 固定 zh-CN）。
+- **HTTPS / A2 客户端网络**：服务端 TLS 1.2；自签证书需先让 Windows 信任（或改用受信任证书）。客户端 RPC 与下载统一走 **WinINet + 系统代理**（回环直连）；证书不受信任/握手失败会给出可读错误，**不提供关闭证书校验的开关**；非回环明文 `http://` 在保存/连接时有安全警告。
 - **版本号**：客户端 CMake 项目版本仍为 0.1.0，服务端为 0.2.0，尚无统一版本来源。
-- 进程多副本：单实例互斥按 exe 目录 + 用户名区分，但退出时按映像名清理同名的其他 `XYL.exe` 子进程（多副本并存时可能误杀，后续改用 Job Object）。
+- **多副本**：单实例互斥按 exe 目录 + 用户名区分；**多副本误杀已修（R2-B1）**——退出清理不再按映像名杀全部 `XYL.exe`，只终止从自身 PID 扩展出的后代中与当前 exe 同映像的进程（保留清理本副本 CEF 子进程，不误杀其它目录副本与 java 游戏进程）。
 - 旧客户端 / 旧服务端不兼容（见 §6）。
 
 ## 8. 关键环境事实（务必知道）
@@ -172,7 +173,7 @@ v2 服务端在 **`/api/yggdrasil/`** 前缀下实现 Yggdrasil 与 authlib-inje
 |---|---|
 | 系统 | Windows 7 SP1 (NT 6.1.7601) x64 |
 | winhttp.dll | 6.1.7600 — **不支持 TLS 1.2**；客户端 RPC/下载统一走 **WinINet**（系统代理；回环直连） |
-| HTTPS | v2 服务端支持（SslStream 钉 TLS 1.2；`--gen-cert` 自签，需系统信任；`allowLegacyTls=false` fail-closed） |
+| HTTPS | v2 服务端支持（SslStream 钉 TLS 1.2；`--gen-cert` 自签，需系统信任；`allowLegacyTls=false` fail-closed；启动后真实握手自检：预热 300ms/单次 10s/最多 2 次尝试，仅 TLS 1.2 成功才通过） |
 | CEF | 109.1.18（Chromium 109.0.5414.120），Release only |
 | 服务端 | .NET 10.0.404，self-contained win-x64；`XingYu-Launcher-Server/build/out/xyl_server.exe`（v0.2.0） |
 

@@ -55,10 +55,11 @@ Failed to load [...\hostfxr.dll], HRESULT: 0x800700C1
 
 ---
 
-### 冷启动时 HTTPS 自检偶尔失败（E-05）
+### 冷启动时 HTTPS 自检失败（E-05，已修复，R3b）
 
-- 现象：冷启动日志出现 `ERROR [web] HTTPS 自检失败：本机 SChannel 无法以 TLS 1.2 提供服务（The operation was canceled.）`（5s 自检超时）；`/admin/security` 的 `tls` / `https-protocol` 为 `err`，但外部 `https://…/api/v1/health` 200、`/api/v1/admin/cert` 证书正常。
-- 处理：warm 重启后自检通过（日志 `HTTPS 自检通过：本机可用 Tls12（…）`），security 项恢复 `ok`。当前自检为**单次 5s 超时**，重试/放宽超时待 Web.Server/App 侧修；验证/门禁请等就绪或 warm 重跑再判，不要据此判定证书/协议损坏（详见 `tests/DIFFS.md` §6 E-05）。
+- 旧现象（旧产物/≤R3）：冷启动日志 `ERROR [web] HTTPS 自检失败：本机 SChannel 无法以 TLS 1.2 提供服务（The operation was canceled.）`（5s 自检超时）；`/admin/security` 的 `tls` / `https-protocol` 为 `err`，但外部 `https://…/api/v1/health` 200、证书正常。
+- 现行行为（R3b 03:25 产物起）：自检 = **预热 300ms → 单次超时 10s → 失败隔 500ms 最多重试 1 次（共 2 次尝试）**；只有 TLS 1.2 握手成功才置 `Ok=true`（fail-closed，不静默降级；两次仍失败记 ERROR + `Ok=false`，`https-protocol` 仍 `err`）。冷启动日志：`HTTPS 自检通过：第 1/2 次尝试（单次超时 10000ms，预热 300ms，重试 0 次）：本机可用 Tls12（…）`，无需 warmup 重启；R3b 冷启动 A1 465/0/3、A2 38/0×2 一次通过。
+- 若仍失败：看日志是否两次尝试都失败（坏证书/协议不兼容，属真实故障，不要当环境问题）；旧构建可临时 warm 重启对照（`tests/DIFFS.md` §6/§7）。
 
 ## 客户端连不上 HTTPS 服务端 / 证书错误
 
@@ -194,7 +195,7 @@ Get-Process -Name xyl_server | Stop-Process -Force
 
 - 规则：默认 `zh-CN`；`X-XYL-Lang`（`zh-CN`/`en`，前缀归一）优先，否则 `Accept-Language`（按 q）取首个受支持语言，否则 `zh-CN`；不受支持的 `X-XYL-Lang` 会回落 `Accept-Language`。**只本地化 `error.message`**（及 429 的 Yggdrasil `errorMessage`）；`error.code`/状态码/信封不变；Yggdrasil 协议 `error` 保持英文协议串。
 - 已覆盖：Web 管线 404/500/429、宿主内建（含插件操作）、Platform 账号/皮肤路由、Feat.Admin 部分 401。
-- **仍中文（N1 覆盖缺口）**：`Feat.Security` / `Feat.Observe` / `Feat.Data` / `Feat.Tools` / `Feat.Content` / `Feat.Ops` 的管理员令牌 401（硬编码）；待接 `ILocalizer`（`Resolve<ILocalizer>()` + `req.Language`）。CORS 允许头仍冻结为 `Content-Type, Authorization`（不含 `X-XYL-Lang`）；跨域页面用 `Accept-Language` 或同源请求带自定义头。
+- **6 插件管理员 401 已本地化（R3b 终验）**：`Feat.Security` / `Feat.Observe` / `Feat.Data` / `Feat.Tools` / `Feat.Content` → en `Admin token is missing, malformed, or expired`（zh 不变）；`Feat.Ops` → en `Admin token required`（zh「需要管理员令牌」）；状态码 401 / 信封 `UNAUTHORIZED` 不变。**未逐条审计**：插件内其它非管理员 401/403/503 等文案仍可能为中文（N1 后续扩面，以实现为准）。CORS 允许头仍冻结为 `Content-Type, Authorization`（不含 `X-XYL-Lang`）；跨域页面用 `Accept-Language` 或同源请求带自定义头。
 - 详见 03 §1.1 与 `tests/baseline/r3-20261225-l10n.log`。
 
 ---

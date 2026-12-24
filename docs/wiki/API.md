@@ -153,3 +153,4 @@ X-Authlib-Injector-API-Location: /api/yggdrasil/
 
 - 登录失败限流：4 条 POST 路径（`/api/v1/auth/login`、`/api/v1/admin/login`、`/api/yggdrasil/authserver/authenticate`、`/api/v1/user/password`）按 IP 共用桶；响应状态 ≥400 且 ≠429 计失败，成功清桶；达到阈值 → 429 + `Retry-After`（`/api/v1/*` 信封 `RATE_LIMITED`，`/api/yggdrasil/*` 为原生 Yggdrasil 错误体）。
 - i18n：界面语言默认 `zh-CN`、显式切换；**不改变 API 契约**——路径、方法、状态码、信封结构、错误码 `code` 均不变，`error.message` 可本地化。
+- 错误文案语言协商（N1 Phase 0）：默认 `zh-CN`；`X-XYL-Lang`（zh-CN/en，前缀归一）→ `Accept-Language`（按 q）→ zh-CN；不受支持的 `X-XYL-Lang` 回落 `Accept-Language`。只本地化 `error.message`（与 429 的 Yggdrasil `errorMessage`），`error.code`/状态码/信封不变；Yggdrasil 协议 `error` 保持英文；CORS `Access-Control-Allow-Headers` 仍为 `Content-Type, Authorization`（不含 `X-XYL-Lang`）。已覆盖 Web 管线 404/500/429、宿主内建（含插件操作）、Platform 账号/皮肤路由、Feat.Admin 部分 401、6 插件管理员 401（Security/Observe/Data/Tools/Content、Ops；R3b 终验）；插件内其它非管理员 401/403/503 文案未逐条审计（以实现为准）。详见设计 03 §1.1。
