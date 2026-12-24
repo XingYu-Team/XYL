@@ -32,10 +32,14 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/out")
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded" CACHE STRING "MSVC runtime" FORCE)
 
 # 允许单独构建某一端，便于并行开发时互不阻塞。
-option(XYL_BUILD_SERVER "Build the XYL server" ON)
+# 旧 C++ 服务端（src/server，0.1.0）已 deprecated：v2 服务端在 XingYu-Launcher-Server/
+# （.NET 10，产物 XingYu-Launcher-Server/build/out/xyl_server.exe 0.2.0）。
+# 默认不再构建旧服务端；仅在显式 -DXYL_BUILD_SERVER=ON 时才构建（会打印 deprecation 警告）。
+option(XYL_BUILD_SERVER "Build the deprecated legacy C++ server (0.1.0); the v2 server is XingYu-Launcher-Server" OFF)
 option(XYL_BUILD_CLIENT "Build the XYL client (requires CEF)" ON)
 
 if(XYL_BUILD_SERVER)
+  message(WARNING "XYL_BUILD_SERVER=ON: building the deprecated legacy C++ server (0.1.0). The supported server is XingYu-Launcher-Server/build/out/xyl_server.exe (v0.2.0).")
   add_subdirectory(src/server)
 endif()
 if(XYL_BUILD_CLIENT)

@@ -32,6 +32,59 @@ const char kServerBaseDefault[] = "http://127.0.0.1:7010";
 // 统一走 API.OS：环境变量 XYL_SERVER > XYLData/Config/server.txt > 默认
 std::string ServerBase() { return XY::OS::ServerBase(); }
 
+// 服务端地址规范化（与 API.OS 的 NormalizeServerBase 同规则）：去首尾空白、去末尾 '/'，
+// 剥离 "/api/yggdrasil"（可带尾斜杠）后缀 —— 用于比较 "地址是否变化"。
+std::string NormalizeServerBase(const std::string& raw) {
+  std::string s = raw;
+  size_t begin = 0;
+  while (begin < s.size() && (s[begin] == ' ' || s[begin] == '\t' ||
+                              s[begin] == '\r' || s[begin] == '\n')) {
+    ++begin;
+  }
+  size_t end = s.size();
+  while (end > begin && (s[end - 1] == ' ' || s[end - 1] == '\t' ||
+                         s[end - 1] == '\r' || s[end - 1] == '\n')) {
+    --end;
+  }
+  s = s.substr(begin, end - begin);
+  while (!s.empty() && s.back() == '/') {
+    s.pop_back();
+  }
+  static const char kYggSuffix[] = "/api/yggdrasil";
+  const size_t suffix_len = sizeof(kYggSuffix) - 1;
+  for (;;) {
+    if (s.size() < suffix_len) {
+      break;
+    }
+    std::string tail = s.substr(s.size() - suffix_len);
+    for (size_t i = 0; i < tail.size(); ++i) {
+      if (tail[i] >= 'A' && tail[i] <= 'Z') {
+        tail[i] = static_cast<char>(tail[i] - 'A' + 'a');
+      }
+    }
+    if (tail != kYggSuffix) {
+      break;
+    }
+    s.erase(s.size() - suffix_len);
+    while (!s.empty() && s.back() == '/') {
+      s.pop_back();
+    }
+  }
+  return s;
+}
+
+// 比较键：与 ui/app.js 的 normalizeServerBaseForCompare 对齐（trim、去尾 '/'、
+// 去 /api/yggdrasil 后缀、整体小写）。仅用于判断切服，不用于保存。
+std::string ServerBaseCompareKey(const std::string& raw) {
+  std::string s = NormalizeServerBase(raw);
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] >= 'A' && s[i] <= 'Z') {
+      s[i] = static_cast<char>(s[i] - 'A' + 'a');
+    }
+  }
+  return s;
+}
+
 // 从 {"key":"value"} 里取字符串字段（本地命令体结构固定）
 std::string ExtractStringField(const std::string& json, const std::string& key) {
   const std::string marker = "\"" + key + "\":\"";
@@ -1388,9 +1441,9 @@ void RunLaunchWorker(std::string version_id, std::string username,
   if (base.empty() || base.back() != '/') {
     base += '/';
   }
-  // 不再自拼 "/api/yggdrasil/" 后缀：服务端已在 HTML 页面上返回 ALI
+  // 服务端地址在配置层已规范化为服务端根地址（用户粘贴的 "/api/yggdrasil" 后缀
+  // 会被剥离）；这里直接以 base + "/" 作为注入器地址。服务端 HTML 页面会返回 ALI
   // （X-Authlib-Injector-API-Location），injector 会自己发现真正的 API 地址。
-  // 这样用户填 "http://host:port/" 或 "http://host:port/api/yggdrasil/" 都能用。
   opt.auth_server_url = base;
   sink("认证服务器: " + opt.auth_server_url);
 
@@ -1442,6 +1495,8 @@ extern "C" int xyl_launch_command(const char* path, const char* body,
   if (p == "/xyl/config/set") {
     const std::string req = (body != nullptr) ? body : "";
     const std::string base = ExtractStringField(req, "serverBase");
+    // 旧值取规范化后的服务端根地址（环境变量/文件里的 "/api/yggdrasil" 后缀都已被剥离）。
+    const std::string old_base = ServerBaseCompareKey(XY::OS::ServerBase());
     // 两处失败一律走 RespondSettingsError（status 位 1 + ok:false + error.code）。
     // 原因见该函数上方的注释：respond 的第二参数是"通道成功"，
     // 传 0 会让页面 rpc() 的 onFailure 收到一句 Error 字符串，
@@ -1458,6 +1513,11 @@ extern "C" int xyl_launch_command(const char* path, const char* body,
     }
     // 成功回显的同样是被用户写入的值，转义不能漏
     const std::string saved = XY::OS::ServerBase();
+    // R2-A10：规范化后地址发生变化时，清空 RPC 层缓存的服务端 token / epoch，
+    // 后续 RPC 请求不再携带旧服务端的 bearer（页面会话由 UI 自行清理并提示重登）。
+    if (ServerBaseCompareKey(saved) != old_base) {
+      xycef_clear_rpc_token();
+    }
     const std::string json =
         "{\"ok\":true,\"data\":{\"serverBase\":\"" + JsonEscape(saved) + "\"}}";
     respond(respond_ctx, 1, json.c_str());

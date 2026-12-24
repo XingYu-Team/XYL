@@ -13,6 +13,7 @@
     avatar: $('avatar'),
     sideForm: $('sideForm'),
     sideUser: $('sideUser'),
+    logoutBtn: $('logoutBtn'),
     username: $('username'),
     password: $('password'),
     loginBtn: $('loginBtn'),
@@ -452,7 +453,7 @@
         onSuccess: (text) => {
           let json = null;
           try { json = JSON.parse(text); } catch (e) {
-            log('响应不是合法 JSON：' + String(text).slice(0, 200));
+            log(t('log.badJson', { text: String(text).slice(0, 200) }));
           }
           resolve({ json: json, raw: text });
         },
@@ -508,6 +509,43 @@
     setHero(t('hero.loggedInPick'), null);
 
     if (!versions.length) loadVersions();
+    if (el.logoutBtn) el.logoutBtn.disabled = false;
+  }
+
+  // 清理页面会话/用户态并回到登录表单（登出、切换服务端后共用；不做 token 持久化）。
+  function resetToLogin(message, kind) {
+    session = null;
+    dlHide();
+    el.sideForm.classList.remove('hidden');
+    el.sideUser.classList.add('hidden');
+    el.whoName.textContent = '—';
+    el.whoUuid.textContent = '—';
+    el.avatar.textContent = '?';
+    el.password.value = '';
+    el.startSub.textContent = t('game.startSub.notLoggedIn');
+    setHero(t('hero.needLoginSide'), false);
+    setHint(el.loginHint, message || '', kind || '');
+    if (el.logoutBtn) el.logoutBtn.disabled = false;
+    // 回到游戏页的开始子页，保证左侧登录表单可见
+    document.querySelectorAll('.nav-item').forEach((n) => {
+      n.classList.toggle('active', n.dataset.page === 'game');
+    });
+    document.querySelectorAll('.page').forEach((p) => {
+      p.classList.toggle('active', p.id === 'page-game');
+    });
+    showSubPage('start', null);
+  }
+
+  // 登出 / 切换账号：调用 /api/v1/auth/logout；失败也继续清理页面会话并回登录表单。
+  async function doLogout() {
+    if (el.logoutBtn) el.logoutBtn.disabled = true;
+    try {
+      await rpc('/api/v1/auth/logout', 'POST', {});
+    } catch (e) {
+      log(t('log.logoutFailed', { msg: e && e.message ? e.message : t('common.unknown') }));
+    }
+    resetToLogin(t('auth.loggedOut'), 'ok');
+    log(t('log.loggedOut'));
   }
 
   async function doLogin() {
@@ -734,6 +772,23 @@
     window.addEventListener('resize', () => { syncWindowState(); });
   }
 
+  // 地址比较：忽略首尾空白、末尾斜杠与大小写（scheme/host 大小写不敏感）。
+  function normalizeServerBaseForCompare(base) {
+    return String(base == null ? '' : base).trim().replace(/\/+$/, '').toLowerCase();
+  }
+
+  function sameServerBase(a, b) {
+    return normalizeServerBaseForCompare(a) === normalizeServerBaseForCompare(b);
+  }
+
+  // 用户把 Yggdrasil API 前缀当根地址填 → 明确提示只填根地址（如 http://host:port）。
+  function yggdrasilSuffixError(base) {
+    if (/\/api\/yggdrasil\/?$/i.test(String(base == null ? '' : base).trim())) {
+      return t('settings.yggdrasilSuffix');
+    }
+    return '';
+  }
+
   // ---------------- 服务端地址配置 ----------------
   async function loadServerConfig() {
     if (!el.serverBase) return;
@@ -744,7 +799,12 @@
         const d = json.data || {};
         const base = d.serverBase || '';
         el.serverBase.value = base;
-        setHint(el.serverBaseHint, t('settings.current', { v: base }), '');
+        const suffixErr = yggdrasilSuffixError(base);
+        if (suffixErr) {
+          setHint(el.serverBaseHint, suffixErr, 'err');
+        } else {
+          setHint(el.serverBaseHint, t('settings.current', { v: base }), '');
+        }
         refreshSecurityWarning(base);
         log(t('log.serverLoaded', { v: base }));
       } else {
@@ -763,6 +823,13 @@
       setHint(el.serverBaseHint, t('settings.badScheme'), 'err');
       return;
     }
+    // 只填根地址：带 /api/yggdrasil 前缀会让 RPC 拼出重复路径（native 侧也会去后缀，这里先拦截提示）。
+    const suffixErr = yggdrasilSuffixError(base);
+    if (suffixErr) {
+      setHint(el.serverBaseHint, suffixErr, 'err');
+      log(t('log.serverSuffix', { url: base }));
+      return;
+    }
     // 非回环 http://：保存前先给出明文警告（不拦截保存；返回后仍会再次提示）。
     const warn = plainHttpWarning(base);
     if (warn) {
@@ -774,6 +841,7 @@
       const json = res.json || {};
       if (json.ok) {
         const saved = (json.data && json.data.serverBase) || base;
+        const previousBase = currentServerBase;
         el.serverBase.value = saved;
         const savedWarn = refreshSecurityWarning(saved);
         const savedText = t('settings.saved', { v: saved });
@@ -781,6 +849,12 @@
           savedWarn ? savedText + ' ' + savedWarn : savedText,
           savedWarn ? 'err' : 'ok');
         log(t('log.serverSaved', { v: saved }));
+        // 切换到另一个服务端：清页面 session/用户态并回登录表单（native token 由 w04 配套清理）。
+        if (previousBase !== '' && !sameServerBase(previousBase, saved)) {
+          resetToLogin(t('settings.serverSwitched'), 'ok');
+          log(t('log.serverSwitched', { from: previousBase, to: saved }));
+          checkHealth();
+        }
       } else {
         const msg = (json.error && json.error.message) || res.raw;
         setHint(el.serverBaseHint, t('settings.saveFailed', { msg: msg }), 'err');
@@ -1044,7 +1118,7 @@
         const err = json.error || {};
         const msg = err.message || String(res.raw || '').slice(0, 160);
         setHint(vsEl.hint, t('vs.saveFailed', { msg: msg }), 'err');
-        log('版本设置保存失败：' + msg);
+        log(t('log.vsSaveFail', { msg: msg }));
       }
     }).catch((e) => {
       vsReady = false;
@@ -1085,6 +1159,9 @@
     if (el.reloadServerBase) {
       el.reloadServerBase.addEventListener('click', loadServerConfig);
     }
+    if (el.logoutBtn) {
+      el.logoutBtn.addEventListener('click', doLogout);
+    }
     if (el.langSelect) {
       el.langSelect.addEventListener('change', () => {
         const lang = el.langSelect.value;
@@ -1101,10 +1178,16 @@
     await whenI18nReady();
     refreshUiLanguage();
 
-    log('页面已加载：' + location.href);
-    log('视口 ' + window.innerWidth + 'x' + window.innerHeight +
-        '，body 尺寸 ' + document.body.clientWidth + 'x' + document.body.clientHeight);
-    log('xylRpc 可用=' + (typeof window.xylRpc === 'function'));
+    log(t('log.pageLoaded', { href: location.href }));
+    log(t('log.viewport', {
+      vw: window.innerWidth,
+      vh: window.innerHeight,
+      bw: document.body.clientWidth,
+      bh: document.body.clientHeight,
+    }));
+    log(t('log.rpcAvailable', {
+      available: typeof window.xylRpc === 'function' ? 'true' : 'false',
+    }));
     bind();
     initNavigation();
     initTitlebar();
@@ -1112,11 +1195,11 @@
 
     const navs = Array.from(document.querySelectorAll('.nav-item')).map((n) => n.textContent.trim());
     const sides = Array.from(document.querySelectorAll('.side-btn')).map((n) => n.textContent.trim());
-    log('主导航=' + navs.join('/') + '；左面板按钮=' + sides.join('/'));
+    log(t('log.navItems', { navs: navs.join('/'), sides: sides.join('/') }));
 
     try {
       await waitForRpc(5000);
-      log('RPC 通道已就绪');
+      log(t('log.rpcReady'));
       syncWindowState(); // 首次进入时对齐最大化按钮图标
       await checkHealth();
       await probeServerBase(); // 启动时探测当前服务端地址，非回环 http 立即给出明文警告

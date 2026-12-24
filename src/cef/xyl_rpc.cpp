@@ -3,8 +3,10 @@
 #include <windows.h>
 
 #include <atomic>
+#include <cstdint>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -217,9 +219,50 @@ bool FindNestedString(const std::string& json,
   return false;
 }
 
+// 服务端地址规范化（R2）：去首尾空白/末尾 '/'；若用户粘的是
+// ".../api/yggdrasil"（可带尾斜杠），剥离该后缀——RPC 要拿服务端根地址拼
+// "/api/v1/..."。即使 API.OS 的读取层已规范化，这里再做一次兜底（旧 API.OS.dll
+// 或环境变量注入的地址也能正确工作）。
+std::string NormalizeServerBase(const std::string& raw) {
+  std::string s = raw;
+  size_t begin = 0;
+  while (begin < s.size() && IsSpace(s[begin])) {
+    ++begin;
+  }
+  size_t end = s.size();
+  while (end > begin && IsSpace(s[end - 1])) {
+    --end;
+  }
+  s = s.substr(begin, end - begin);
+  while (!s.empty() && s.back() == '/') {
+    s.pop_back();
+  }
+  const std::string suffix = "/api/yggdrasil";
+  for (;;) {
+    if (s.size() < suffix.size()) {
+      break;
+    }
+    std::string tail = s.substr(s.size() - suffix.size());
+    for (size_t i = 0; i < tail.size(); ++i) {
+      if (tail[i] >= 'A' && tail[i] <= 'Z') {
+        tail[i] = static_cast<char>(tail[i] - 'A' + 'a');
+      }
+    }
+    if (tail != suffix) {
+      break;
+    }
+    s.erase(s.size() - suffix.size());
+    while (!s.empty() && s.back() == '/') {
+      s.pop_back();
+    }
+  }
+  return s;
+}
+
 std::string ServerBase() {
-  // 统一走 API.OS：环境变量 XYL_SERVER > XYLData/Config/server.txt > 默认
-  return XY::OS::ServerBase();
+  // 统一走 API.OS：环境变量 XYL_SERVER > XYLData/Config/server.txt > 默认。
+  // 返回值恒为服务端根地址（不含 /api/yggdrasil 后缀），RPC 再拼 /api/v1/...。
+  return NormalizeServerBase(XY::OS::ServerBase());
 }
 
 // 单次转发请求的共享状态。
@@ -231,14 +274,46 @@ struct PendingQuery {
 };
 
 // handler 与后台任务共享的内核状态（handler 析构后任务仍能安全访问）。
-// token 与 pending 只按 UI 线程所有权访问：OnQuery / OnQueryCanceled /
-// 完成任务的 Execute 都在 UI 线程，因此不需要加锁；后台线程只读 stopping
-// 与 PendingQuery::canceled 两个原子量。
+// pending 只按 UI 线程所有权访问：OnQuery / OnQueryCanceled / 完成任务的
+// Execute 都在 UI 线程；后台线程只读 stopping 与 PendingQuery::canceled。
+// token 与 token_epoch 由 token_mutex 保护：切换服务端时 ClearRpcToken()
+// 可能来自其它调用路径，且旧服务端的迟到响应不得回写/清掉新 token。
 struct RpcCore {
+  std::mutex token_mutex;
   std::string token;
+  std::uint64_t token_epoch = 0;  // ClearRpcToken 递增；请求在发起时记下 epoch
   std::map<int64, std::shared_ptr<PendingQuery>> pending;
   std::atomic<bool> stopping{false};
 };
+
+// 活跃 RpcCore 注册表：切换服务端地址时 ClearRpcToken() 要清掉所有会话的 token。
+// 只保存 weak_ptr，不影响 handler/在途任务的生命周期。
+std::mutex g_rpc_core_registry_mutex;
+std::vector<std::weak_ptr<RpcCore>> g_rpc_core_registry;
+
+void RegisterRpcCore(const std::shared_ptr<RpcCore>& core) {
+  std::lock_guard<std::mutex> lock(g_rpc_core_registry_mutex);
+  for (auto it = g_rpc_core_registry.begin(); it != g_rpc_core_registry.end();) {
+    if (it->expired()) {
+      it = g_rpc_core_registry.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  g_rpc_core_registry.push_back(core);
+}
+
+void UnregisterRpcCore(const RpcCore* core) {
+  std::lock_guard<std::mutex> lock(g_rpc_core_registry_mutex);
+  for (auto it = g_rpc_core_registry.begin(); it != g_rpc_core_registry.end();) {
+    auto locked = it->lock();
+    if (!locked || locked.get() == core) {
+      it = g_rpc_core_registry.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
 
 // 后台线程做完 HTTP 后，回到 UI 线程收尾：注销 pending、更新 token、
 // 并且只调用一次回调（CEF 契约：一个 Callback 只能 Success/Failure 一次）。
@@ -250,14 +325,16 @@ class RpcDoneTask : public CefTask {
               const std::string& path,
               int status,
               std::string body,
-              std::string error)
+              std::string error,
+              std::uint64_t token_epoch)
       : core_(std::move(core)),
         query_id_(query_id),
         query_(std::move(query)),
         path_(path),
         status_(status),
         body_(std::move(body)),
-        error_(std::move(error)) {}
+        error_(std::move(error)),
+        token_epoch_(token_epoch) {}
 
   ~RpcDoneTask() override {}
 
@@ -286,33 +363,46 @@ class RpcDoneTask : public CefTask {
       return;
     }
 
-    // 登录成功时记住 token（只在 UI 线程写），后续请求自动携带。
+    // 登录成功时记住 token；切换服务端（token_epoch 变化）后，旧服务端的
+    // 迟到响应不得回写或清掉新 token。
     std::string path = path_;
     const size_t query_pos = path.find('?');
     if (query_pos != std::string::npos) {
       path.erase(query_pos);
     }
-    if (path == "/api/v1/auth/login" && status_ == 200) {
-      std::string t;
-      if (FindNestedString(body_, "token", t) && !t.empty()) {
-        core_->token = t;
+    {
+      std::lock_guard<std::mutex> lock(core_->token_mutex);
+      if (token_epoch_ == core_->token_epoch) {
+        if (path == "/api/v1/auth/login" && status_ == 200) {
+          std::string t;
+          if (FindNestedString(body_, "token", t) && !t.empty()) {
+            core_->token = t;
+          }
+        }
+        // A1：Yggdrasil 登录/刷新成功后同样把 accessToken 同步到 RPC token，
+        // 后续 /api/v1/* 请求即可自动带 Authorization: Bearer（UI 用 /api/yggdrasil/... 登录）。
+        if (status_ == 200 &&
+            (path == "/api/yggdrasil/authserver/authenticate" ||
+             path == "/api/yggdrasil/authserver/refresh")) {
+          std::string t;
+          bool is_string = false;
+          if (FindField(body_, "accessToken", t, is_string) && is_string &&
+              !t.empty()) {
+            core_->token = t;
+          }
+        }
+        // 退出清理：/api/v1/auth/logout（旧路径，维持原语义：无论状态码都清本地 token）；
+        // Yggdrasil invalidate/signout/logout 仅在成功（2xx）时清。
+        const bool ygg_logout =
+            path == "/api/yggdrasil/authserver/invalidate" ||
+            path == "/api/yggdrasil/authserver/signout" ||
+            path == "/api/yggdrasil/authserver/logout";
+        const bool ygg_logout_ok =
+            ygg_logout && status_ >= 200 && status_ < 300;
+        if (path == "/api/v1/auth/logout" || ygg_logout_ok) {
+          core_->token.clear();
+        }
       }
-    }
-    // A1：Yggdrasil 登录/刷新成功后同样把 accessToken 同步到 RPC token，
-    // 后续 /api/v1/* 请求即可自动带 Authorization: Bearer（UI 用 /api/yggdrasil/... 登录）。
-    if (status_ == 200 &&
-        (path == "/api/yggdrasil/authserver/authenticate" ||
-         path == "/api/yggdrasil/authserver/refresh")) {
-      std::string t;
-      bool is_string = false;
-      if (FindField(body_, "accessToken", t, is_string) && is_string && !t.empty()) {
-        core_->token = t;
-      }
-    }
-    // 退出：/api/v1/auth/logout（旧路径）或 Yggdrasil invalidate（成功 204）都清掉本地 token。
-    if (path == "/api/v1/auth/logout" ||
-        (path == "/api/yggdrasil/authserver/invalidate" && status_ == 204)) {
-      core_->token.clear();
     }
 
     // 服务端原始响应正文原样交回页面，由页面按 { ok, data, error } 解析。
@@ -328,6 +418,7 @@ class RpcDoneTask : public CefTask {
   const int status_;
   const std::string body_;
   const std::string error_;
+  const std::uint64_t token_epoch_;
 
   IMPLEMENT_REFCOUNTING(RpcDoneTask);
 };
@@ -341,7 +432,8 @@ void RunHttpRequest(std::shared_ptr<RpcCore> core,
                     std::string url,
                     std::string method,
                     std::string body,
-                    std::vector<std::pair<std::string, std::string>> headers) {
+                    std::vector<std::pair<std::string, std::string>> headers,
+                    std::uint64_t token_epoch) {
   const HttpResult result =
       HttpRequest(url, method, body, headers, kHttpTimeoutMs);
 
@@ -351,8 +443,9 @@ void RunHttpRequest(std::shared_ptr<RpcCore> core,
     return;
   }
 
-  CefRefPtr<RpcDoneTask> task = new RpcDoneTask(
-      core, query_id, query, path, result.status, result.body, result.error);
+  CefRefPtr<RpcDoneTask> task =
+      new RpcDoneTask(core, query_id, query, path, result.status, result.body,
+                      result.error, token_epoch);
   if (!CefPostTask(TID_UI, task)) {
     // 消息循环已停止（CefShutdown 之后）：无法回到 UI 线程。
     // 此处既不调用回调（CEF 要求 UI 线程并且可能已取消），
@@ -364,6 +457,8 @@ void RunHttpRequest(std::shared_ptr<RpcCore> core,
 
 class RpcHandler : public CefMessageRouterBrowserSide::Handler {
  public:
+  RpcHandler() { RegisterRpcCore(core_); }
+
   bool OnQuery(CefRefPtr<CefBrowser> browser,
                CefRefPtr<CefFrame> frame,
                int64 query_id,
@@ -420,11 +515,21 @@ class RpcHandler : public CefMessageRouterBrowserSide::Handler {
     }
     url += path;
 
+    // A2/R2：在发起请求的同一时刻抓取 token 与 epoch；切换服务端后迟到响应按
+    // epoch 识别，不会回写或清掉新会话的 token。
+    std::string bearer_token;
+    std::uint64_t token_epoch = 0;
+    {
+      std::lock_guard<std::mutex> lock(core_->token_mutex);
+      bearer_token = core_->token;
+      token_epoch = core_->token_epoch;
+    }
+
     std::vector<std::pair<std::string, std::string>> headers;
     headers.emplace_back("Content-Type", "application/json; charset=utf-8");
     headers.emplace_back("Accept", "application/json");
-    if (!core_->token.empty()) {
-      headers.emplace_back("Authorization", "Bearer " + core_->token);
+    if (!bearer_token.empty()) {
+      headers.emplace_back("Authorization", "Bearer " + bearer_token);
     }
 
     if (method != "GET" && method != "HEAD" && body.empty()) {
@@ -438,7 +543,7 @@ class RpcHandler : public CefMessageRouterBrowserSide::Handler {
     core_->pending[query_id] = query;
 
     std::thread worker(RunHttpRequest, core_, query_id, query, path, url, method,
-                       body, headers);
+                       body, headers, token_epoch);
     worker.detach();
     return true;
   }
@@ -463,6 +568,7 @@ class RpcHandler : public CefMessageRouterBrowserSide::Handler {
 
  private:
   ~RpcHandler() override {
+    UnregisterRpcCore(core_.get());
     // 退出：让仍在跑的后台线程看到 stopping 后直接放弃，不再回 UI 线程。
     core_->stopping.store(true);
     for (auto& kv : core_->pending) {
@@ -477,6 +583,29 @@ class RpcHandler : public CefMessageRouterBrowserSide::Handler {
 
 }  // namespace
 
+// R2-A10：清空所有活跃 RPC 会话缓存的 token，并递增 epoch（切服后旧服务端的
+// 迟到响应不会回写/清掉新 token）。登出场景已由 RpcDoneTask 就地清理；
+// 该入口供 XY.Main 在 /xyl/config/set 检测到服务端地址变化后调用。
+void ClearRpcToken() {
+  std::vector<std::shared_ptr<RpcCore>> cores;
+  {
+    std::lock_guard<std::mutex> lock(g_rpc_core_registry_mutex);
+    for (auto it = g_rpc_core_registry.begin(); it != g_rpc_core_registry.end();) {
+      if (auto core = it->lock()) {
+        cores.push_back(core);
+        ++it;
+      } else {
+        it = g_rpc_core_registry.erase(it);
+      }
+    }
+  }
+  for (auto& core : cores) {
+    std::lock_guard<std::mutex> lock(core->token_mutex);
+    core->token.clear();
+    ++core->token_epoch;
+  }
+}
+
 CefMessageRouterConfig MakeRouterConfig() {
   CefMessageRouterConfig config;
   config.js_query_function = "xylRpc";
@@ -489,3 +618,9 @@ std::unique_ptr<CefMessageRouterBrowserSide::Handler> CreateRpcHandler() {
 }
 
 }  // namespace xyl
+
+// 纯 C 导出（声明见 xy_cef.h）：XY.Main 保存服务端地址后清 token，
+// 避免业务层为了调用而 include xyl_rpc.h（该头引入 CEF 类型）。
+extern "C" __declspec(dllexport) void xycef_clear_rpc_token() {
+  xyl::ClearRpcToken();
+}

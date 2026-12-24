@@ -56,6 +56,11 @@ typedef int (*XyCefLocalCommandFn)(const char* path, const char* body,
 XYCEF_API void xycef_set_local_command_handler(XyCefLocalCommandFn fn,
                                                void* user);
 
+// ---- RPC 会话 ----
+// 清空 RPC 层缓存的服务端 token（切换服务端地址后调用；登出由 RPC 层自行清理）。
+// 不影响页面 localStorage，页面会话与重登提示由 UI 负责。
+XYCEF_API void xycef_clear_rpc_token();
+
 // ---- 浏览器 ----
 // 在 CEF UI 线程调用；parent_hwnd 是主窗口句柄（用于 CefWindowInfo::SetAsChild）
 XYCEF_API bool xycef_create_main_browser(void* parent_hwnd, const char* url);

@@ -38,11 +38,14 @@ set(CEF_TARGET_OUT_DIR "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
 COPY_FILES(xyl_client "${CEF_BINARY_FILES}" "${CEF_BINARY_DIR_RELEASE}" "${CEF_TARGET_OUT_DIR}")
 COPY_FILES(xyl_client "${CEF_RESOURCE_FILES}" "${CEF_RESOURCE_DIR}" "${CEF_TARGET_OUT_DIR}")
 
-add_custom_command(TARGET xyl_client POST_BUILD
+# ui 前端资源：独立 ALL 目标，每次构建都同步；不能用 POST_BUILD —— 那只在 XYL.exe
+# 重新链接后才执行，只改 ui 时不会触发（R2-A3）。只改 ui 后 `cmake --build build` 即可生效。
+add_custom_target(xyl_ui_sync ALL
   COMMAND ${CMAKE_COMMAND} -E copy_directory
           "${CMAKE_CURRENT_SOURCE_DIR}/../../ui"
           "${CEF_TARGET_OUT_DIR}/ui"
-  COMMENT "复制 ui 前端资源到产物目录")
+  COMMENT "同步 ui 前端资源到产物目录"
+  VERBATIM)
 
 # authlib-injector：运行时通过 -javaagent 改写 authlib，指向自有 Yggdrasil 服务端。
 add_custom_command(TARGET xyl_client POST_BUILD

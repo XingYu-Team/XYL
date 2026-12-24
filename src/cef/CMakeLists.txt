@@ -23,6 +23,8 @@ add_subdirectory(${CEF_LIBCEF_DLL_WRAPPER_PATH} ${CMAKE_BINARY_DIR}/libcef_dll_w
 
 target_include_directories(XY.CEF.API PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/../client
+  # xyl_app.cpp includes xyl_host.h, which lives in src/main (B3: was a build.cmd INCLUDE workaround).
+  ${CMAKE_CURRENT_SOURCE_DIR}/../main
 )
 
 target_link_libraries(XY.CEF.API PRIVATE

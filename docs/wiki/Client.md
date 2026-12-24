@@ -11,7 +11,7 @@ C++17 + CEF 109。UI 是普通 HTML/CSS/JS，通过自定义协议 `xyl-app://` 
 | `XY.CEF.API.dll` | ~600 KB | **唯一**链接 `libcef_dll_wrapper` 的模块 |
 | `XY.Core.dll` | ~200 KB | `XY::String`、JSON 解析 |
 | `XY.Logger.dll` | ~285 KB | 分级日志、8MB 轮转 |
-| `API.OS.dll` | ~167 KB | 路径、配置、WinINet/WinHTTP、SHA1、文件 |
+| `API.OS.dll` | ~170 KB | 路径、配置、WinINet（RPC + 下载，系统代理）、SHA1、文件 |
 
 两条必须遵守的跨模块约定：
 
@@ -34,7 +34,7 @@ C++17 + CEF 109。UI 是普通 HTML/CSS/JS，通过自定义协议 `xyl-app://` 
 | `/xyl/java/candidates` | Java 候选链探测结果（只读缓存，不现场探测） |
 | `/xyl/launch` | 启动游戏 |
 
-**其余 `/api/*` 一律透传给服务端**，自动拼 `ServerBase()`，Bearer 令牌由 native 侧缓存。
+**其余 `/api/*`（含 `/api/v1/*` 与 `/api/yggdrasil/*`）一律透传给服务端**，自动拼 `ServerBase()`；Bearer 令牌由 native 侧缓存（Yggdrasil 登录/刷新成功后同步，logout/invalidate 清除）。RPC 与下载统一走 **WinINet**（回环直连、非回环走系统代理）。
 
 > **RPC 已异步化**：HTTP 请求在后台线程执行，结果通过 `CefPostTask(TID_UI)` 回到 UI 线程。
 > 早期版本是同步阻塞，服务端没起时窗口会假死最多 15 秒。
@@ -43,11 +43,12 @@ C++17 + CEF 109。UI 是普通 HTML/CSS/JS，通过自定义协议 `xyl-app://` 
 
 | 区 | 状态 |
 |---|---|
-| **游戏** | 可用。双模式登录（离线 `/api/v1/auth/login` ／ XungYuSkins `/authserver/authenticate`）、版本列表、`开始游戏`、日志区 |
+| **游戏** | 可用。登录走 `/api/yggdrasil/authserver/authenticate`（v2 前缀；未知用户名自动注册）、版本列表、`开始游戏`、下载进度卡（进度 + 失败重试 3 次）、日志区；非回环明文 HTTP 有安全提示 |
 | 游戏 → **版本设置** | 可用。内存滑条（512–16384）、Java 路径（自动探测下拉/恢复自动）、JVM 参数、分辨率 |
-| 下载 | **占位**（未实现） |
+| 下载 | **占位**（启动流水线的下载/校验已有进度卡与重试；独立"下载"页未实现） |
 | 服务器 | **占位**（未实现） |
-| 设置 | 半可用（服务端地址可用；"其他设置"占位） |
+| 设置 | 半可用（服务端地址可用，只填根地址、不要带 `/api/yggdrasil/`；"其他设置"占位） |
+| 界面语言 | zh-CN / en（`ui/i18n/`；少量日志与原生文案未本地化） |
 | 更多 | **占位**（未实现） |
 
 ## 启动流水线（做了哪些"不那么显然"的事）
@@ -71,8 +72,10 @@ C++17 + CEF 109。UI 是普通 HTML/CSS/JS，通过自定义协议 `xyl-app://` 
 
 ## 已知边界
 
-- 下载/服务器/更多 三区未实现；下载页需要打通 6 个 native 文件的进度回调链，属独立改动。
-- `xyl_launch.h` 里 `GameRoot` 的注释仍写 `<exe目录>/mc`，实际是 `.minecraft`（`.cpp` 内已注明，`.h` 待修）。
-- 版本列表一次渲染全部条目（900+ 条 DOM），无搜索与虚拟滚动。
+- 导航的"下载"/"服务器"/"更多"三区仍是占位；启动流水线中的下载/校验已有进度卡与 3 次重试，但没有断点续传/并发/取消。
+- 游戏根目录实际为 `<exe目录>/.minecraft`（`src/main/xyl_launch.h` 的 `GameRoot` 注释仍写旧的 `mc/`，以 `xyl_launch.cpp` 实现为准）。
+- 版本列表一次渲染全部条目（数量以运行时 Mojang 清单为准，约 900+ 条 DOM），无搜索与虚拟滚动；1.13 之前与 26.x 暂不支持（选中后才失败，尚无预检）。
 - 最大化按钮图标随状态在 `□`/`❐` 间切换，系统快捷键触发的情况靠 1.2s 轮询兜底（窗口不可见时仍在轮询）。
 - 日志区用 `textContent +=` 累积且无上限，长时间运行会撑大 DOM。
+- i18n 支持 zh-CN / en，但英文模式下仍有少量日志/原生中文文案（CEF locale 固定 zh-CN）。
+- 服务端必须是 v2（`XingYu-Launcher-Server`，Yggdrasil 前缀 `/api/yggdrasil/`）；旧 C++/C# 服务端与旧客户端不兼容（见根 README §6）。

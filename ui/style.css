@@ -176,6 +176,7 @@ button.block { width: 100%; }
 .side-user { text-align: center; margin-top: 2px; }
 .side-user-name { font-size: 15px; font-weight: 700; color: #cfe0ff; }
 .side-user-uuid { font-size: 11px; color: #5c6982; margin-top: 4px; word-break: break-all; }
+.side-logout { margin-top: 12px; width: 100%; padding: 6px 10px; font-size: 12px; }
 
 .side-spacer { flex: 1 1 auto; }
 

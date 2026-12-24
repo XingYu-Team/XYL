@@ -3,8 +3,11 @@ setlocal enabledelayedexpansion
 
 REM ==========================================================================
 REM  XYL build script (MSVC 2019 BuildTools + Ninja)
-REM  Usage:  build.cmd             build all
+REM  Usage:  build.cmd             build the client (XYL.exe + XY*.dll + ui/ + CEF runtime)
 REM          build.cmd clean       clean build dir, then rebuild
+REM  The deprecated legacy C++ server (src/server) is NOT built by default
+REM  (XYL_BUILD_SERVER=OFF). The supported v2 server is built separately:
+REM    XingYu-Launcher-Server\build-server.cmd -> XingYu-Launcher-Server\build\out\xyl_server.exe
 REM
 REM  NOTE: keep this file ASCII-only and CRLF. cmd.exe parses .cmd files in the
 REM        OEM code page (936 here); UTF-8 Chinese comments/echoes and bare LF
@@ -51,13 +54,6 @@ if errorlevel 1 (
   echo [*] Windows SDK not registered; using !SDKROOT! !SDKVER!
 )
 
-REM ---- include path workaround ---------------------------------------------
-REM src/cef/xyl_app.cpp includes "xyl_host.h", which currently lives in src/main
-REM and is not on src/cef/CMakeLists.txt's include path. Add src\main to
-REM INCLUDE so the client compiles without touching source; the client owner
-REM can move this into src/cef/CMakeLists.txt and drop this block later.
-set "INCLUDE=%~dp0src\main;%INCLUDE%"
-
 set "PATH=%NINJADIR%;%CMAKEDIR%;%PATH%"
 
 cd /d "%~dp0"
@@ -67,7 +63,7 @@ if /i "%~1"=="clean" (
 )
 
 echo [*] configuring (Ninja, Release)...
-cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -S . -B build
+cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DXYL_BUILD_SERVER=OFF -S . -B build
 if errorlevel 1 (
   echo [x] cmake configure failed
   exit /b 1

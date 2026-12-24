@@ -161,5 +161,20 @@
   "progress.files": "{received} / {total} 个",
   "progress.filesUnknown": "已处理 {received} 个",
   "progress.percent": "{percent}%",
-  "progress.percentUnknown": "—"
+  "progress.percentUnknown": "—",
+  "auth.logout": "登出 / 切换账号",
+  "auth.loggedOut": "已登出",
+  "settings.yggdrasilSuffix": "只填根地址（如 http://host:port），不要带 /api/yggdrasil 后缀",
+  "settings.serverSwitched": "已切换服务端，请重新登录",
+  "log.badJson": "响应不是合法 JSON：{text}",
+  "log.vsSaveFail": "版本设置保存失败：{msg}",
+  "log.pageLoaded": "页面已加载：{href}",
+  "log.viewport": "视口 {vw}x{vh}，body 尺寸 {bw}x{bh}",
+  "log.rpcAvailable": "xylRpc 可用={available}",
+  "log.navItems": "主导航={navs}；左面板按钮={sides}",
+  "log.rpcReady": "RPC 通道已就绪",
+  "log.logoutFailed": "登出请求失败（{msg}），已清理本地会话",
+  "log.loggedOut": "已登出",
+  "log.serverSuffix": "服务端地址包含 /api/yggdrasil 后缀，已拒绝保存：{url}",
+  "log.serverSwitched": "服务端已切换：{from} → {to}，已清除登录态"
 }

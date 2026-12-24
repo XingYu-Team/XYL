@@ -33,7 +33,7 @@
 依赖只允许**单向**，箭头表示"依赖"（左依赖右）。出现反向依赖视为设计错误。
 
 ```
-XYL.exe            →  XY.Main, XY.CEF.API, XY.Logger, API.OS
+XYL.exe            →  XY.Main                            （CEF 入口已由 XY.CEF.API 导出，exe 零 CEF 依赖；见 §9 偏差 2）
 XY.Main.dll        →  XY.CEF.API, XY.Core, XY.Logger, API.OS
 XY.CEF.API.dll     →  XY.Core, XY.Logger, API.OS          (不依赖 XY.Main)
 XY.Core.dll        →  XY.Logger, API.OS                   (不碰 Win32 之外的平台细节)
@@ -178,10 +178,12 @@ namespace XY::OS {
 ## 6. 构建约定（CMake）
 
 - 顶层仍是一套 CMake，新增 `/DXYL_BUILD_CLIENT=ON` 下的 6 个 target：
-  `xyl_client_exe`、`XY.Main`、`XY.CEF.API`、`XY.Core`、`XY.Logger`、`API.OS`
+  `xyl_client`（产物名 `XYL.exe`）、`XY.Main`、`XY.CEF.API`、`XY.Core`、`XY.Logger`、`API.OS`
 - 全部 `SHARED`（除 exe），统一 `/MT`、`/std:c++17`、`/utf-8`
 - **CEF 的 `libcef_dll_wrapper` 静态库只链接进 `XY.CEF.API`**，其余模块不链接 CEF
-- `XYL.exe` 链接 `XY.Main`（以及 CEF，因为它要调 `CefExecuteProcess`）
+- `XYL.exe` 只链接 `XY.Main`（`CefExecuteProcess`/`CefRunMessageLoop` 已收进 `XY.CEF.API` 导出，见 §9 偏差 2）
+- `ui/` 由独立 ALL 目标 `xyl_ui_sync` 每次构建同步到 `build/out/ui/`（不再挂在 exe 的 POST_BUILD 上）
+- 顶层 `option(XYL_BUILD_SERVER)` 默认 `OFF`：旧 C++ 服务端（`src/server/`）已 deprecated，不随默认构建产出（v2 服务端在 `XingYu-Launcher-Server/`）
 - 产物统一输出到 `build/out/`，DLL 与 exe 同级
 - 每个 DLL 的 .def 或 `__declspec(dllexport)` 二选一，**统一用 dllexport**
 
@@ -217,7 +219,7 @@ namespace XY::OS {
 
 ---
 
-## 9. 实现状态（2026-12-09）
+## 9. 实现状态（2026-12-09 拆分完成记录；体积随构建变化，现状见 README 与 docs/wiki/Client.md）
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
@@ -248,5 +250,5 @@ XY.Logger 276 KB / XY.Core 202 KB / API.OS 159 KB。
 
 ### 端到端验收
 
-`node .scratch/e2e-s4.mjs` → **10/10 PASS**（页面加载 / xylRpc / 登录 /
-准备 1.20.1 / 进程启动 / authHost 指向本地 / MC 进主菜单 / 无 401）。
+历史 `.scratch/e2e-s4.mjs` 脚本未纳入版本库（当前工作树已不存在），不再引用其 10/10 结果；
+当前构建、运行与兼容性现状以仓库根 `README.md` 与 `docs/wiki/Client.md` 为准。
