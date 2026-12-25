@@ -9,23 +9,78 @@
 <body>
 <div id="xyl-nav">{{> nav}}</div>
 <main>
-  <div class="card">
-    <h1>我的账号</h1>
-    <div id="info" class="muted">加载中…</div>
-    <div class="row mt"><button id="logout">退出登录</button><button id="reload">刷新</button></div>
-  </div>
-  <div class="card">
-    <h2>修改密码</h2>
-    <form id="pf">
-      <label for="op">原密码</label>
-      <input id="op" type="password" maxlength="64" autocomplete="current-password" required>
-      <label for="np">新密码（1-64 位）</label>
-      <input id="np" type="password" maxlength="64" autocomplete="new-password" required>
-      <label for="np2">确认新密码</label>
-      <input id="np2" type="password" maxlength="64" autocomplete="new-password" required>
-      <div class="mt"><button class="primary" type="submit">修改密码</button></div>
-    </form>
-    <div id="pmsg" class="msg"></div>
+  <div class="user-center">
+    <section class="card user-full user-id-card" aria-labelledby="userTitle">
+      <div class="user-id-row">
+        <div id="userAvatar" class="user-avatar" aria-hidden="true">?</div>
+        <div class="user-id-body">
+          <h1 id="userTitle">我的账号</h1>
+          <div id="info" class="muted">加载中…</div>
+          <div class="row mt">
+            <button id="copyUuid" class="ghost" type="button" aria-label="复制 UUID" disabled>复制 UUID</button>
+            <span id="copyHint" class="hint copy-hint" role="status" aria-live="polite"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" id="messagesCard" aria-labelledby="messagesTitle">
+      <div class="card-head">
+        <h2 id="messagesTitle">我的消息</h2>
+        <a class="link-more" href="/user/messages">查看全部</a>
+      </div>
+      <div id="messagesSummary" class="user-summary" role="status" aria-live="polite">加载中…</div>
+      <div id="messagesList" class="msg-list" aria-live="polite"></div>
+      <div class="row mt">
+        <button id="markAllRead" class="ghost" type="button" disabled>全部标为已读</button>
+      </div>
+      <p class="hint" id="messagesHint" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="card" id="skinCard" aria-labelledby="skinTitle">
+      <div class="card-head">
+        <h2 id="skinTitle">我的皮肤</h2>
+        <a class="link-more" href="/user/skin">管理皮肤</a>
+      </div>
+      <div id="skinPreview" class="skin-preview" role="status" aria-live="polite">加载中…</div>
+      <div id="skinSummary" class="kv user-summary" role="status" aria-live="polite"></div>
+      <p class="hint" id="skinHint" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="card" id="noticeCard" aria-labelledby="noticeTitle">
+      <div class="card-head">
+        <h2 id="noticeTitle">公告</h2>
+        <a class="link-more" href="/notice">全部公告</a>
+      </div>
+      <div id="noticeList" class="notice-list" role="status" aria-live="polite">加载中…</div>
+    </section>
+
+    <section class="card" id="statusCard" aria-labelledby="statusTitle">
+      <div class="card-head">
+        <h2 id="statusTitle">服务状态</h2>
+        <a class="link-more" href="/status">查看状态页</a>
+      </div>
+      <div id="statusSummary" class="kv user-summary" role="status" aria-live="polite">加载中…</div>
+    </section>
+
+    <section class="card user-full user-security" id="securityCard" aria-labelledby="securityTitle">
+      <h2 id="securityTitle">账号安全</h2>
+      <div class="row">
+        <button id="logout" type="button">退出登录</button>
+        <button id="reload" type="button">刷新</button>
+      </div>
+      <h2 class="mt">修改密码</h2>
+      <form id="pf">
+        <label for="op">原密码</label>
+        <input id="op" type="password" maxlength="64" autocomplete="current-password" required>
+        <label for="np">新密码（1-64 位）</label>
+        <input id="np" type="password" maxlength="64" autocomplete="new-password" required>
+        <label for="np2">确认新密码</label>
+        <input id="np2" type="password" maxlength="64" autocomplete="new-password" required>
+        <div class="mt"><button class="primary" type="submit">修改密码</button></div>
+      </form>
+      <div id="pmsg" class="msg" role="status" aria-live="polite"></div>
+    </section>
   </div>
 </main>
 <script src="/panel/asset/wwwroot/panel.js"></script>

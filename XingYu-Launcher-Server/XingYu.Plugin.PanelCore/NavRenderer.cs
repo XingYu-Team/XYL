@@ -121,16 +121,25 @@ internal static class NavRenderer
     public static string LoginNav() =>
         "<a href=\"/auth/login\" class=\"active\">登录</a><a href=\"/user\">我的账号</a>";
 
-    /// <summary>用户自助页导航（旧语义：我的账号 / 管理台）。</summary>
+    /// <summary>用户自助页导航（玩家个人中心：我的账号 / 我的消息 / 我的皮肤 / 公告 / 服务状态 / 管理台）。</summary>
     public static string UserNav(string activeHref)
     {
-        var sb = new StringBuilder(128);
-        sb.Append("<a href=\"/user\"");
-        if (activeHref == "/user") sb.Append(" class=\"active\"");
-        sb.Append(">我的账号</a>");
-        sb.Append("<a href=\"/admin\"");
-        if (activeHref == "/admin") sb.Append(" class=\"active\"");
-        sb.Append(">管理台</a>");
+        var links = new[]
+        {
+            ("/user", "我的账号"),
+            ("/user/messages", "我的消息"),
+            ("/user/skin", "我的皮肤"),
+            ("/notice", "公告"),
+            ("/status", "服务状态"),
+            ("/admin", "管理台"),
+        };
+        var sb = new StringBuilder(256);
+        foreach (var (href, label) in links)
+        {
+            sb.Append("<a href=\"").Append(href).Append('"');
+            if (activeHref == href) sb.Append(" class=\"active\"");
+            sb.Append('>').Append(label).Append("</a>");
+        }
         return sb.ToString();
     }
 

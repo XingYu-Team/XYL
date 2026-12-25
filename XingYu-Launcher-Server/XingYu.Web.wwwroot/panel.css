@@ -101,3 +101,38 @@ main:focus,main:focus-visible{outline:none}
 button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 header nav a:focus-visible,.nav-more-btn:focus-visible,.nav-more-panel a:focus-visible{outline:2px solid #58a6ff;outline-offset:2px;border-radius:4px}
 .nav-more-search:focus-visible{outline:2px solid rgba(31,111,235,.55);outline-offset:1px}
+
+/* ---- /user 玩家个人中心（R5 task-63）：头像 / 摘要卡网格 / 未读徽标 / 公告列表；沿用既有变量与视觉 ---- */
+.user-center{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));align-items:start}
+.user-center > .card{margin-bottom:0}
+.user-center .user-full{grid-column:1/-1}
+.user-id-row{display:flex;gap:16px;align-items:center}
+.user-avatar{flex:0 0 auto;width:72px;height:72px;border-radius:50%;overflow:hidden;background:var(--bg);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-size:28px;font-weight:700;color:var(--accent);text-transform:uppercase}
+.user-avatar-img{display:block;width:100%;height:100%;object-fit:cover;image-rendering:pixelated}
+.user-id-body{flex:1 1 auto;min-width:0}
+.user-id-body h1{margin-bottom:8px}
+.copy-hint{display:inline-block;margin:0 0 0 6px;min-height:0}
+.link-more{margin-left:auto;font-size:12px;color:var(--accent);text-decoration:none;white-space:nowrap}
+.link-more:hover{text-decoration:underline}
+.user-summary{font-size:13px}
+.msg-list{display:flex;flex-direction:column;gap:2px;margin-top:8px}
+.msg-item{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:7px 0;border-bottom:1px solid var(--line);font-size:13px}
+.msg-item:last-child{border-bottom:0}
+.msg-item-main{display:flex;align-items:center;gap:6px;min-width:0}
+.msg-item-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.msg-item-time,.notice-time{color:var(--muted);font-size:12px;white-space:nowrap}
+.empty-line{padding:10px 0;color:var(--muted);font-size:13px}
+.skin-preview{display:flex;align-items:center;justify-content:center;min-height:92px;margin-bottom:10px;background:var(--bg);border:1px solid var(--line);border-radius:8px}
+.skin-preview-img{width:96px;height:96px;object-fit:contain;image-rendering:pixelated}
+.skin-empty{color:var(--muted);font-size:13px}
+.notice-list{display:flex;flex-direction:column;gap:2px;margin-top:4px}
+.notice-item{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:7px 0;border-bottom:1px solid var(--line);font-size:13px}
+.notice-item:last-child{border-bottom:0}
+.notice-head{display:flex;align-items:center;gap:6px;min-width:0}
+.notice-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.user-security h2.mt{margin-top:18px}
+@media (max-width:640px){
+  .user-center{grid-template-columns:1fr}
+  .user-id-row{align-items:flex-start}
+  .user-id-body .row{gap:6px}
+}
