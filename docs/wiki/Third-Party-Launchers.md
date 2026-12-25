@@ -1,6 +1,6 @@
 # Third-Party Launchers（HMCL / PCL2 等第三方启动器接入）
 
-> ⚠️ **验证范围**：本页基于 XYL Server **v0.2.0** 的契约/源码与 **本地 API 手测**（见 §6）编写；**未在真实 HMCL / PCL2 客户端上实测**（`D:\Backup\PCL2CE` 仅确认存在，未启动并完成账户配置）。启动器菜单名称、按钮位置与认证实现随版本变化，**以启动器实际界面与日志为准**；标「未验证」的步骤请自行确认。
+> ⚠️ **验证范围**：本页基于 XYL Server **v0.2.0** 的契约/源码与 **本地 API 手测**（见 §6）编写；**未在真实 HMCL / PCL2 / PCL2CE 当前版本上重新实测**。`D:\Backup\PCL2CE` 有 2026-12-21 的 **PCL2CE 历史日志旁证**（曾以 Authlib-Injector 登录对接 `/api/yggdrasil/` 成功，见 §7），但**不是对 v0.2.0 当前服务的实测**；人工复测步骤与前置见 §7.3。启动器菜单名称、按钮位置与认证实现随版本变化，**以启动器实际界面与日志为准**；标「未验证」的步骤请自行确认。
 >
 > 服务端契约基线：`D:\Backup\Docs\XingYu-Launcher\server\03-api-contract.md`（Yggdrasil §1.3）、[API](API)、`docs/API.md`（v0.1 历史字段对照）；服务端部署见 [Server](Server) / [Security & Deployment](Security-and-Deployment)。
 
@@ -116,7 +116,7 @@
 
 ## 6. 接入验证清单（curl / 浏览器手测）
 
-> **本次实测范围（2026-12-25）**：本地临时部署 XYL Server **v0.2.0**（`build/out` 复制到临时目录；HTTP `127.0.0.1:17020`；未启用 HTTPS/管理员口令）；以 PowerShell 7 `Invoke-WebRequest` 等价执行下列 curl 检查（本机 Win7 无 `curl.exe`）。**未测试**：真实 HMCL/PCL2 客户端、真实 Minecraft + authlib-injector 注入启动、HTTPS 自签证书的 JVM 信任、有皮肤时的 200、注册关闭/封禁/维护/429（这些按契约与 A1/A2 既有记录，不在本次手测）。
+> **本次实测范围（2026-12-25）**：本地临时部署 XYL Server **v0.2.0**（`build/out` 复制到临时目录；HTTP `127.0.0.1:17020`；未启用 HTTPS/管理员口令）；以 PowerShell 7 `Invoke-WebRequest` 等价执行下列 curl 检查（本机 Win7 无 `curl.exe`）。**未测试**：真实 HMCL/PCL2/PCL2CE 客户端（当前版本）、真实 Minecraft + authlib-injector 注入启动、HTTPS 自签证书的 JVM 信任、有皮肤时的 200、注册关闭/封禁/维护/429（这些按契约与 A1/A2 既有记录，不在本次手测）。PCL2CE 仅有**历史日志旁证**（§7），非本次实测。
 >
 > 实测结果：`GET /` 200 且 ALI=`/api/yggdrasil/`；`GET /api/yggdrasil/` 200 且**无** ALI（meta 字段见 §2）；`POST authenticate` 首次自动注册 200（`availableProfiles` 1 项、`selectedProfile` 一致）；错密码 403 原生错误体；`profiles/minecraft` 200（仅存在名字）；`profile/{uuid}` 200 且 `properties:[]`；`/skins/{uuid}.png` 404（无皮肤）；`refresh` 200 新 token 且旧 token `validate` 403、新 token `validate` 204；`join` 204 → `hasJoined` 第一次 200、第二次 204（一次性）；根 `/authserver/authenticate` 404（v1 信封 `NOT_FOUND`）；`GET /api/v1/health` 200（`version 0.2.0`）。
 
@@ -162,7 +162,52 @@ curl -s -o /dev/null -w "%{http_code}\n" -X POST "$BASE/authserver/authenticate"
 4. 玩家皮肤在第三方启动器中显示（先确认 `GET /skins/{uuid}.png` 为 200）；
 5. 服务端重启后重新登录成功（令牌不落盘，属预期）。
 
-## 7. 相关文档
+## 7. PCL2CE 历史验证线索（非当前版本实测）
+
+> **结论先行**：本机留有 **2026-12-21** 的 PCL2CE 日志，显示其 **Authlib-Injector 登录**曾以 `/api/yggdrasil/authserver/validate` 对接本机 `127.0.0.1:7010` 并**验证成功**。这证明“PCL2CE 的 Authlib-Injector 登录路径 + `/api/yggdrasil/` 前缀 + 7010 端口”在过去某次部署上跑通过；**它不是对当前 v0.2.0 服务端的重新实测**，也不能替代 §6 的 API 手测与 §7.3 的人工复测。
+
+### 7.1 证据（原始日志，只读引用）
+
+- `D:\Backup\PCL2CE\PCL\Log5.txt`（2026-12-21 18:37:38–18:37:46；PCL2CE 日志，程序版本 **正式版 2.99.1.1 (419)**）：
+  - `18:37:39.343 … 当前选择的 Minecraft 文件夹：D:\Backup\XYL\build\out\.minecraft\`
+  - `18:37:39.591 … 当前选择的 Minecraft 版本：D:\Backup\XYL\build\out\.minecraft\versions\1.20.1\`
+  - `18:37:39.628 … 登录方式：Authlib-Injector`
+  - `18:37:39.648 … 发起网络请求（POST，http://127.0.0.1:7010/api/yggdrasil/authserver/validate），最大超时 10000`
+  - `18:37:39.806 … 验证登录成功（Validate, Auth）`
+  - `18:37:39.926 … 共有 1 个可用的 Java：Java 17 (17.0.21.1)：D:\Backup\XYL\build\out\testdata\jdk17\jdk-17.0.21.1-full\bin\`
+- `D:\Backup\PCL2CE\PCL\Log4.txt`（18:37:47–18:37:48）重复同一条链路：`登录方式：Authlib-Injector` → `POST http://127.0.0.1:7010/api/yggdrasil/authserver/validate` → `验证登录成功（Validate, Auth）`。
+- 配置位置：
+  - `D:\Backup\PCL2CE\PCL\Setup.ini`：`LoginPageType:4`（登录页类型 = Authlib-Injector）、`LaunchFolderSelect:D:\Backup\XYL\build\out\.minecraft\`（游戏目录切到 XYL 客户端的 `.minecraft`）。
+  - `D:\Backup\PCL2CE\.minecraft\PCL.ini`：PCL 的版本/实例缓存（`InstanceCache`、`Version` 等）；`launcher_profiles.json` 为 PCL 的 profiles 文件（不是 XYL 服务端数据）。
+
+> 证据边界：日志只显示 **validate 成功**（令牌有效即 200/204 语义；PCL 记录为“验证登录成功”），未显示登录（authenticate）请求、皮肤 200 或实际启动游戏；日志对应的是 **2026-12-21** 的运行，**不是 2026-12-25 的 v0.2.0 构建**。不能据此声称“v0.2.0 已与 PCL2CE 实测通过”。
+
+### 7.2 它能说明什么 / 不能说明什么
+
+- **能说明**：PCL2CE 的 Authlib-Injector 登录会访问 `/api/yggdrasil/authserver/validate`（而不是根 `/authserver/`），7010 端口 + XYL 的 `.minecraft` 目录配置可被 PCL2CE 接受；历史上该对接链路曾成功。
+- **不能说明**：当前 v0.2.0 产物的 `authenticate`/角色/皮肤/进服（join/hasJoined）在当前 PCL2CE 版本上的表现；也不能替代 §6 的 curl 清单。当前 v0.2.0 的真实登录仍按 **未实机复测** 处理（§6、页顶）。
+- 由于历史日志使用的服务端版本未记录，**不要**把它当作“v0.2.0 已验证”的证据；它只作为“协议层 + 启动器入口”曾打通的旁证。
+
+### 7.3 人工复测步骤（PCL2CE + XYL v0.2.0；需交互式桌面）
+
+**前置**
+
+1. XYL Server **v0.2.0** 已构建并运行在 `127.0.0.1:7010`（`XingYu-Launcher-Server\build\out\xyl_server.exe`；首次启动无管理员凭据会生成 `admin.password`，但**登录/验证不需要管理员口令**）。用 `GET http://127.0.0.1:7010/api/yggdrasil/` 确认 200 且 `implementationVersion=0.2.0`。
+2. 一个可用的 XYL 账号（`access.json` 为 `open` 时未知用户名会自动注册；否则先在 XYL 面板建号/加白名单）。
+3. PCL2CE（`D:\Backup\PCL2CE\PCL2_CE_Release_x64.exe` 或 `Plain Craft Launcher 2.exe`；交互式 GUI，自动化环境无法可靠点选）与 Java（验证登录/角色/profile 不需要 Java；**启动游戏**需要 Java 17，历史日志用的是 `D:\Backup\XYL\build\out\testdata\jdk17\jdk-17.0.21.1-full\bin\`）。
+4. 不要在 XYL 客户端同时启动并写同一 `.minecraft` 的游戏文件（PCL2CE 的 `Setup.ini` 目前指向 XYL 的 `build\out\.minecraft\`）；**仅验证登录/角色/profile/skin 可以不启动游戏**，不触发版本/存档写盘。
+
+**步骤**
+
+1. 启动 v0.2.0 服务端（§前置 1），再启动 PCL2CE（GUI）。
+2. 确认登录页类型为 **Authlib-Injector**（`PCL\Setup.ini` 的 `LoginPageType:4`；若界面有账户设置，选择“外置登录/Authlib-Injector”并填**服务端根地址** `http://127.0.0.1:7010/`，不要填 `/authserver/`）。
+3. 输入 XYL 用户名/密码 → 登录；观察 `D:\Backup\PCL2CE\PCL\Log*.txt` 应出现：`登录方式：Authlib-Injector`、`POST http://127.0.0.1:7010/api/yggdrasil/authserver/authenticate`（首次登录）与 `validate`、`验证登录成功`。若 PCL 缓存了旧账户，先退出/清除账户再登录以触发 `authenticate`。
+4. 角色/profile 核对：在 PCL 账户列表看到用户名与 UUID；服务端侧用 `POST /api/yggdrasil/authserver/authenticate` 得到的 `selectedProfile.id` 与之比对（或 `GET /api/yggdrasil/sessionserver/session/minecraft/profile/{uuid}` 200）。
+5. 皮肤（可选）：用 XYL 面板给该账号上传皮肤后，PCL 账户/角色处显示、`GET /skins/{uuid}.png` 200；PCL 自带“上传皮肤”不走 XYL（材质 PUT 未实现，见 §1）。
+6. 启动游戏（可选，需 Java 17 与 PCL 已安装该版本；会使用/写入 `LaunchFolderSelect` 指向的 `.minecraft`，建议先备份或把 `LaunchFolderSelect` 指到独立目录再试）。
+7. 记录结果到本页或 QA 记录：服务端版本/构建时间、PCL2CE 版本、登录/validate 日志行、`profile` 与 `skin` 结果。**在当前版本完成人工复测前，页顶“未实机复测”标注保持不变。**
+
+## 8. 相关文档
 
 - [API](API) —— `/api/v1/*`、`/api/yggdrasil/*` 端点与错误体；[Server](Server) —— `server.json`/端点/插件；[Security & Deployment](Security-and-Deployment) —— HTTPS/反代/限流；[Troubleshooting](Troubleshooting) —— 登录/皮肤/端口问题。
 - v2 契约基线：`D:\Backup\Docs\XingYu-Launcher\server\03-api-contract.md` §1.3/§1.4；`docs/API.md` 为 v0.1 历史字段对照（顶部有 v2 差异横幅）。

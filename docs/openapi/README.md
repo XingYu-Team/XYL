@@ -45,12 +45,33 @@
 
 ## 校验
 
+`validate.py` 依赖 **Python 3** + **PyYAML**（脚本 `import yaml`；缺失时会打印「需要 PyYAML：pip install pyyaml（当前环境缺失）」并以退出码 2 结束）。**本机 PATH 中没有 `python` / `python3` / `py`**（2026-12-25 实测），因此提供两条命令路径：
+
+**A. 用 DSH 自带 Python（本机推荐，已含 PyYAML 6.0.4，无需安装）**
+
 ```powershell
-python docs\openapi\validate.py
+# PowerShell（路径按本机实际安装位置；执行 `load_workspace_dependencies` 可取得 python 路径）
+& 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe' docs\openapi\validate.py
 ```
 
-- 依赖 PyYAML（本机用 DSH 自带 Python + PyYAML 6.0.4）。检查：YAML 可解析、OpenAPI 3.1、路径/操作计数（23/24）、operationId 唯一、Yggdrasil 10 操作、admin 路径仅 `features`、`$ref` 全部可解析、路径模板参数均有定义、JSON 响应带示例。
-- 2026-12-25 实测：**PASS**（23 paths / 24 operations，64 个 $ref 全部可解析，无缺失/未用组件——bearerAuth 由全局 security 引用）。外部 `openapi-spec-validator` 未安装，未运行；结构化校验由 `validate.py` + 人工核对 03/实现完成。
+```cmd
+REM cmd.exe 下同样可用
+"C:\Users\Administrator\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe" docs\openapi\validate.py
+```
+
+**B. 用 PATH 里的 Python（需 Python 3 + PyYAML；本机 PATH 无 python 时先装/加 PATH）**
+
+```powershell
+python -m pip install pyyaml   # 首次需要
+python docs\openapi\validate.py
+# 或 python3 / py -3（按系统实际命令）
+```
+
+**C. 指定 YAML 路径**：`validate.py [yaml 路径]`（默认校验同目录的 `xyl-v2.yaml`）。
+
+- 依赖说明：Python 3（脚本使用 `pathlib` 等标准库）+ PyYAML（本机 DSH 自带 Python 为 PyYAML 6.0.4）；**不依赖**第三方 OpenAPI 校验器（外部 `openapi-spec-validator` 未安装、未使用）。脚本只做机械校验，不判断字段语义；权威仍是 03。
+- 检查：YAML 可解析、OpenAPI 3.1、路径/操作计数（23/24）、operationId 唯一、Yggdrasil 10 操作、admin 路径仅 `features`、`$ref` 全部可解析、路径模板参数均有定义、JSON 响应带示例。
+- 2026-12-25 实测（用 DSH 自带 Python 重新运行）：**PASS** `openapi=3.1.0, info.version=0.2.0, paths=23, operations=24, yggdrasil=10, refs=64, admin_paths=['/api/v1/admin/features']`，exit 0。外部 `openapi-spec-validator` 未安装，未运行；结构化校验由 `validate.py` + 人工核对 03/实现完成。
 - **未做**：对真实服务器回放示例（契约测试/响应校验）；建议后续接入 Schemathesis/Dredd 类工具。
 
 ## 已知限制
