@@ -29,7 +29,7 @@ build.cmd                 客户端一键构建（自带 vcvars64 + Ninja/CMake 
 XingYu-Launcher-Server/   v2 服务端（.NET 10；build-server.cmd / package-server.cmd / plugins/ …）
 build-server-cs.cmd       旧 C# 服务端构建（deprecated）
 docs/
-  API.md                  服务端 ↔ 客户端协议契约（唯一权威）
+  API.md                  v0.1 历史契约（归档对照；v2 权威见 D:\Backup\Docs\XingYu-Launcher\server\03-api-contract.md）
   PITFALLS.md             本项目踩过的坑与根因（务必先读）
   CLIENT-LAYOUT.md        客户端模块拆分设计
 src/
@@ -81,6 +81,29 @@ build.cmd clean      :: 清理 build/ 后重建
 - 构建环境：VS2019 BuildTools（`vcvars64.bat`）+ Windows SDK 10.0.19041.0 + CMake/Ninja（随 VS 安装）。本机 SDK 未在注册表登记时 `build.cmd` 会自动兜底设置 SDK 路径（仅探测到 `where rc` 失败时生效）。
 - **v2 服务端构建**：`XingYu-Launcher-Server\build-server.cmd`（Release / win-x64 / self-contained）→ `XingYu-Launcher-Server\build\out\xyl_server.exe`；发布打包用 `XingYu-Launcher-Server\package-server.cmd` 生成 `XYL-Server-v0.2.0.zip` + `.sha256`（白名单/黑名单见服务端 06 §4）。细节见 `XingYu-Launcher-Server/README.md` 与 `XingYu-Launcher-Server/gaps/T01.md`。
 - 旧 `build-server-cs.cmd` / `src/server-cs/` 已 deprecated，不再维护、不推荐使用。
+
+## 2b. 命令行 / 自动化（只读 CLI）
+
+`XYL.exe` 提供只读 CLI：在日志初始化、CEF 子进程分流、单实例互斥与窗口创建**之前**解析并退出；不加载 CEF、不建窗口、不联网、不写运行数据（只读取 exe 路径与 `libcef.dll` 文件版本）。适合安装器探测、排障与自动化采集。
+
+```text
+XYL.exe --version       -> stdout: "XYL 0.1.0"（格式 XYL <version>），exit 0
+XYL.exe --help          -> stdout: 用法/命令/诊断字段/退出码说明，exit 0
+XYL.exe --diagnose      -> stdout: 单行 JSON（字段见下），exit 0
+XYL.exe --version extra -> stderr: "XYL: 未知参数: --version" + 简短用法，exit 2
+```
+
+`--diagnose` 单行 JSON 字段：
+
+```json
+{"clientVersion":"0.1.0","cefVersion":"109.1.18.0","logPath":"<exeDir>\\XYLData\\Config\\logs\\xyl.log","cefLogPath":"<exeDir>\\XYLData\\Config\\cef.log","dataDir":"<exeDir>\\XYLData","exeDir":"<exeDir>"}
+```
+
+- `clientVersion` 当前 `0.1.0`；`cefVersion` 取 `libcef.dll` 文件版本（读不到为 `unknown`）；`logPath`/`cefLogPath` 与运行期 `/xyl/diag/info` 对齐；`dataDir` = `<exeDir>\XYLData`、`exeDir` = 自身 exe 所在目录（不含末尾分隔符）。
+- 未知选项（`-` 或 `/` 开头，含 `--version extra` 这类多参数）→ stderr `XYL: 未知参数: <arg>` + 简短用法，**exit 2**；CEF 子进程的 `--type=...` 参数直接放行；**无参数或非选项参数（如拖入的文件路径）保持原 GUI 行为**。
+- 自动化示例（PowerShell）：`$d = & .\XYL.exe --diagnose | ConvertFrom-Json; $d.clientVersion; $d.logPath`。
+- 验证：2026-12-25 用本机 `build/out/XYL.exe` 手跑 `--version` / `--help` / `--diagnose` / `--version extra`，输出符合上述（诊断 JSON 实测值：`clientVersion=0.1.0`、`cefVersion=109.1.18.0`）；**未在真实交互式控制台窗口逐项验证**；GUI 子系统 exe 的退出码在 PowerShell 中未逐位取到（0/2 以实现与 R5 测试记录为准）。
+- 版本号现状：客户端 `0.1.0` 目前**硬编码在三处**——`src/main/xy_main.cpp`（CLI `--version`/`--diagnose` 的 `kClientVersion`）、`src/main/xyl_command.cpp`（`ClientVersionString()`）、`src/main/xyl_launch.cpp`（`launcher_version` 变量）；服务端为 `0.2.0`。**统一版本来源列为 backlog**（见 §7）。
 
 ## 3. 运行
 
@@ -163,7 +186,7 @@ v2 服务端在 **`/api/yggdrasil/`** 前缀下实现 Yggdrasil 与 authlib-inje
 - **版本列表与预检**：一次性渲染全部条目（数量以运行时 Mojang 清单为准，约 900+），无搜索/虚拟滚动。**预检已支持**：选中版本时 dry-run 解析版本 JSON（`GET /api/v1/meta/version/{id}`）——缺 `arguments.game` 的旧版（1.13 之前）与 26.x 判为不可用，版本项标 blocked、禁用「开始游戏」，结果按 id 缓存；1.20.1 等正常版本不受影响。旧版与 26.x 仍**未真正支持**（预检只避免点后才发现失败）。
 - **UI**：**下载 / 服务器**两页仍是占位；**更多页已实现诊断**（客户端/CEF 版本、服务端 health 版本、日志路径、打开日志目录、复制诊断信息、刷新）；设置页含服务端地址、主题（暗色/浅色/跟随系统）、字体缩放（90/100/115/130%）、界面语言（zh-CN/en，切换即时生效并记忆）。日志区**最多保留约 2000 行**（超出移除最旧、保留 1800 行）；状态点约 30s 静默刷新（单 timer 防叠跑）。**无障碍**已支持：skip link、`:focus-visible`、`aria-label`/`role`、`aria-live`、进度条 `role=progressbar`。少量日志/退出码/WinINet 证书错误仍为中文（CEF locale 固定 zh-CN）。
 - **HTTPS / A2 客户端网络**：服务端 TLS 1.2；自签证书需先让 Windows 信任（或改用受信任证书）。客户端 RPC 与下载统一走 **WinINet + 系统代理**（回环直连）；证书不受信任/握手失败会给出可读错误，**不提供关闭证书校验的开关**；非回环明文 `http://` 在保存/连接时有安全警告。
-- **版本号**：客户端 CMake 项目版本仍为 0.1.0，服务端为 0.2.0，尚无统一版本来源。
+- **版本号**：客户端 CMake 项目版本仍为 0.1.0，服务端为 0.2.0，尚无统一版本来源。**已知硬编码三处**：`src/main/xy_main.cpp`（CLI `kClientVersion`）、`src/main/xyl_command.cpp`（`ClientVersionString`）、`src/main/xyl_launch.cpp`（`launcher_version`）均为 `0.1.0`；统一版本来源（单一常量/构建注入）列为 backlog。
 - **多副本**：单实例互斥按 exe 目录 + 用户名区分；**多副本误杀已修（R2-B1）**——退出清理不再按映像名杀全部 `XYL.exe`，只终止从自身 PID 扩展出的后代中与当前 exe 同映像的进程（保留清理本副本 CEF 子进程，不误杀其它目录副本与 java 游戏进程）。
 - 旧客户端 / 旧服务端不兼容（见 §6）。
 

@@ -56,6 +56,8 @@ build\out\XYL.exe
 - **[Server](Server)** —— v2 服务端结构、插件/热重载、`server.json` 全部配置项
 - **[Panel Features](Panel-Features)** —— 37 个面板功能索引（按用途分组）
 - **[API](API)** —— 对外协议：`/api/v1/*`、`/api/yggdrasil/*` 与 v2 新增管理端点
+- **[Third-Party Launchers](Third-Party-Launchers)** —— HMCL / PCL2 等第三方启动器接入 Yggdrasil v2（外置登录/authlib-injector、基址与 ALI、皮肤、边界与 curl 验证清单）
+- **[Integrator Guide](Integrator-Guide)** —— 外部对接总览：公开/内部面边界、认证模型（玩家/管理员/OAuth2 评估）、错误/语言/CORS/限流、版本与弃用政策、变更同步规则
 - **[Security & Deployment](Security-and-Deployment)** —— 密码哈希、HTTPS、反向代理、限流、自检清单
 - **[Troubleshooting](Troubleshooting)** —— 常见故障与坑（含 Win7 特有）
 - **[Development](Development)** —— v2 插件/功能开发、测试约定、并行协作

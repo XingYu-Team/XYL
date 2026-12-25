@@ -4,6 +4,7 @@
 
 #include <windows.h>
 #include <tlhelp32.h>
+#include <winver.h>
 
 #include <cstdarg>
 #include <cstdio>
@@ -482,12 +483,305 @@ bool HostIsMaximized() {
   return g_main_hwnd != nullptr && IsZoomed(g_main_hwnd) != 0;
 }
 
+// ---------------------- 只读 CLI（R5：--version / --help / --diagnose） ----------------------
+// 铁律：
+//   · 在日志初始化、CEF 子进程分流、单实例互斥、窗口创建之前解析并退出；
+//   · 不加载/不初始化 CEF、不建窗口、不联网、不写运行数据（只读 exe 路径与 libcef.dll 文件版本）；
+//   · 无参数或非选项参数（如被拖入的文件路径）保持原 GUI 启动；
+//   · CEF 子进程（命令行含 --type=...）直接放行到原流程，不能当未知参数拒绝。
+namespace cli {
+
+const char kClientVersion[] = "0.1.0";
+
+// 取 exe 所在目录（不含末尾路径分隔符）；失败返回空串。
+std::wstring ExeDirPath() {
+  wchar_t buf[4096] = {};
+  const DWORD n = ::GetModuleFileNameW(nullptr, buf, 4096);
+  if (n == 0 || n >= 4096) {
+    return std::wstring();
+  }
+  std::wstring full(buf, n);
+  const size_t pos = full.find_last_of(L"\\/");
+  return pos == std::wstring::npos ? std::wstring() : full.substr(0, pos);
+}
+
+std::string Utf8FromWide(const std::wstring& w) {
+  if (w.empty()) {
+    return std::string();
+  }
+  const int n = ::WideCharToMultiByte(CP_UTF8, 0, w.c_str(),
+                                      static_cast<int>(w.size()), nullptr, 0,
+                                      nullptr, nullptr);
+  if (n <= 0) {
+    return std::string();
+  }
+  std::string out(static_cast<size_t>(n), '\0');
+  ::WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()),
+                        &out[0], n, nullptr, nullptr);
+  return out;
+}
+
+std::wstring WideFromUtf8(const std::string& s) {
+  if (s.empty()) {
+    return std::wstring();
+  }
+  const int n = ::MultiByteToWideChar(CP_UTF8, 0, s.c_str(),
+                                      static_cast<int>(s.size()), nullptr, 0);
+  if (n <= 0) {
+    return std::wstring();
+  }
+  std::wstring out(static_cast<size_t>(n), L'\0');
+  ::MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()),
+                        &out[0], n);
+  return out;
+}
+
+// 极简参数拆分：空格/Tab 分隔，双引号包裹；支持 \" 转义。只用于本 CLI 的少量开关。
+std::vector<std::wstring> SplitArgs(const wchar_t* cmdline) {
+  std::vector<std::wstring> out;
+  if (cmdline == nullptr) {
+    return out;
+  }
+  const wchar_t* p = cmdline;
+  while (*p != L'\0') {
+    while (*p == L' ' || *p == L'\t') {
+      ++p;
+    }
+    if (*p == L'\0') {
+      break;
+    }
+    std::wstring token;
+    bool in_quote = false;
+    while (*p != L'\0' && (in_quote || (*p != L' ' && *p != L'\t'))) {
+      if (*p == L'"') {
+        in_quote = !in_quote;
+        ++p;
+        continue;
+      }
+      if (*p == L'\\' && p[1] == L'"') {
+        token.push_back(L'"');
+        p += 2;
+        continue;
+      }
+      token.push_back(*p++);
+    }
+    out.push_back(token);
+  }
+  return out;
+}
+
+std::string JsonEscapeText(const std::string& in) {
+  std::string out;
+  out.reserve(in.size() + 8);
+  for (size_t i = 0; i < in.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(in[i]);
+    switch (c) {
+      case '\\': out += "\\\\"; break;
+      case '"': out += "\\\""; break;
+      case '\b': out += "\\b"; break;
+      case '\f': out += "\\f"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default:
+        if (c < 0x20) {
+          char buf[8] = {};
+          std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
+          out += buf;
+        } else {
+          out.push_back(static_cast<char>(c));
+        }
+    }
+  }
+  return out;
+}
+
+// 只读 libcef.dll 的文件版本（四段数字）；缺库/缺文件返回空串（调用方写 "unknown"）。
+// 动态取 version.dll 的导出，避免为 CLI 给 XY.Main 增加 version.lib 链接依赖。
+std::string ReadLibCefVersion(const std::wstring& exe_dir) {
+  if (exe_dir.empty()) {
+    return std::string();
+  }
+  const std::wstring path = exe_dir + L"\\libcef.dll";
+  HMODULE ver = ::LoadLibraryW(L"version.dll");
+  if (ver == nullptr) {
+    return std::string();
+  }
+  using SizeFn = DWORD(WINAPI*)(LPCWSTR, LPDWORD);
+  using InfoFn = BOOL(WINAPI*)(LPCWSTR, DWORD, DWORD, LPVOID);
+  using QueryFn = BOOL(WINAPI*)(LPCVOID, LPCWSTR, LPVOID*, PUINT);
+  const SizeFn p_size = reinterpret_cast<SizeFn>(
+      reinterpret_cast<void*>(::GetProcAddress(ver, "GetFileVersionInfoSizeW")));
+  const InfoFn p_info = reinterpret_cast<InfoFn>(
+      reinterpret_cast<void*>(::GetProcAddress(ver, "GetFileVersionInfoW")));
+  const QueryFn p_query = reinterpret_cast<QueryFn>(
+      reinterpret_cast<void*>(::GetProcAddress(ver, "VerQueryValueW")));
+  std::string result;
+  if (p_size != nullptr && p_info != nullptr && p_query != nullptr) {
+    DWORD dummy = 0;
+    const DWORD size = p_size(path.c_str(), &dummy);
+    if (size > 0) {
+      std::vector<unsigned char> buf(size, 0);
+      if (p_info(path.c_str(), 0, size, buf.data()) != FALSE) {
+        VS_FIXEDFILEINFO* info = nullptr;
+        UINT len = 0;
+        if (p_query(buf.data(), L"\\", reinterpret_cast<LPVOID*>(&info), &len) != FALSE &&
+            info != nullptr) {
+          result = std::to_string(static_cast<unsigned>(HIWORD(info->dwFileVersionMS))) +
+                   "." + std::to_string(static_cast<unsigned>(LOWORD(info->dwFileVersionMS))) +
+                   "." + std::to_string(static_cast<unsigned>(HIWORD(info->dwFileVersionLS))) +
+                   "." + std::to_string(static_cast<unsigned>(LOWORD(info->dwFileVersionLS)));
+        }
+      }
+    }
+  }
+  ::FreeLibrary(ver);
+  return result;
+}
+
+// 从 cmd/终端启动 GUI 子系统 exe 时没有控制台：仅在 stdout 无效时附加到父进程控制台
+// （不 AllocConsole、不新开窗口）；重定向到文件/管道时 stdout 有效，直接写。
+void EnsureParentConsole() {
+  HANDLE h = ::GetStdHandle(STD_OUTPUT_HANDLE);
+  if (h == nullptr || h == INVALID_HANDLE_VALUE) {
+    ::AttachConsole(ATTACH_PARENT_PROCESS);
+  }
+}
+
+void WriteHandle(HANDLE h, const std::string& text) {
+  if (h == nullptr || h == INVALID_HANDLE_VALUE || text.empty()) {
+    return;
+  }
+  const DWORD type = ::GetFileType(h);
+  if (type == FILE_TYPE_CHAR) {
+    const std::wstring w = WideFromUtf8(text);
+    DWORD written = 0;
+    if (!w.empty()) {
+      ::WriteConsoleW(h, w.c_str(), static_cast<DWORD>(w.size()), &written, nullptr);
+    }
+    return;
+  }
+  DWORD written = 0;
+  ::WriteFile(h, text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
+}
+
+void WriteOut(const std::string& text) {
+  WriteHandle(::GetStdHandle(STD_OUTPUT_HANDLE), text);
+}
+
+void WriteErr(const std::string& text) {
+  HANDLE h = ::GetStdHandle(STD_ERROR_HANDLE);
+  if (h == nullptr || h == INVALID_HANDLE_VALUE) {
+    h = ::GetStdHandle(STD_OUTPUT_HANDLE);  // 只有 stdout 被重定向时兜底
+  }
+  WriteHandle(h, text);
+}
+
+std::string BuildDiagnoseJson() {
+  const std::wstring exe_dir = ExeDirPath();
+  const std::wstring data_dir = exe_dir.empty() ? std::wstring() : (exe_dir + L"\\XYLData");
+  const std::wstring config_dir = data_dir.empty() ? std::wstring() : (data_dir + L"\\Config");
+  const std::wstring logs_dir = config_dir.empty() ? std::wstring() : (config_dir + L"\\logs");
+  const std::wstring log_path = logs_dir.empty() ? std::wstring() : (logs_dir + L"\\xyl.log");
+  const std::wstring cef_log_path = config_dir.empty() ? std::wstring() : (config_dir + L"\\cef.log");
+  std::string cef_version = ReadLibCefVersion(exe_dir);
+  if (cef_version.empty()) {
+    cef_version = "unknown";
+  }
+  std::string json = "{";
+  json += "\"clientVersion\":\"" + JsonEscapeText(kClientVersion) + "\"";
+  json += ",\"cefVersion\":\"" + JsonEscapeText(cef_version) + "\"";
+  json += ",\"logPath\":\"" + JsonEscapeText(Utf8FromWide(log_path)) + "\"";
+  json += ",\"cefLogPath\":\"" + JsonEscapeText(Utf8FromWide(cef_log_path)) + "\"";
+  json += ",\"dataDir\":\"" + JsonEscapeText(Utf8FromWide(data_dir)) + "\"";
+  json += ",\"exeDir\":\"" + JsonEscapeText(Utf8FromWide(exe_dir)) + "\"";
+  json += "}";
+  return json;
+}
+
+const char kUsageShort[] =
+    "用法: XYL.exe [--version | --help | --diagnose]\n"
+    "      无参数启动图形界面（GUI）。\n";
+
+std::string HelpText() {
+  std::string text = "XYL ";
+  text += kClientVersion;
+  text += " —— XYL 启动器\n\n";
+  text += "用法:\n";
+  text += "  XYL.exe                    启动图形界面（默认）\n";
+  text += "  XYL.exe --version          打印版本（格式: XYL <version>）\n";
+  text += "  XYL.exe --help             显示本帮助\n";
+  text += "  XYL.exe --diagnose         输出诊断 JSON（单行，stdout）\n\n";
+  text += "只读命令不启动 CEF / 不创建窗口 / 不联网 / 不写运行数据（仅读取 libcef.dll 文件版本）。\n";
+  text += "诊断字段: clientVersion, cefVersion, logPath, cefLogPath, dataDir, exeDir\n";
+  text += "（clientVersion/cefVersion/logPath/cefLogPath 与运行期 /xyl/diag/info 对齐）。\n\n";
+  text += "退出码: 0=成功；2=未知参数或用法错误。\n";
+  return text;
+}
+
+// 返回 true 表示已作为 CLI 处理（调用方应直接以 exit_code 退出）；false 表示继续原 GUI 流程。
+bool TryRun(int& exit_code) {
+  exit_code = 0;
+  const std::vector<std::wstring> argv = SplitArgs(::GetCommandLineW());
+  if (argv.size() <= 1) {
+    return false;  // 无参数：原 GUI
+  }
+  const std::vector<std::wstring> args(argv.begin() + 1, argv.end());
+
+  // CEF 子进程（--type=gpu-process 等）直接放行；它们由 libcef 带参数拉起。
+  for (size_t i = 0; i < args.size(); ++i) {
+    if (args[i].size() >= 7 &&
+        lstrcmpiW(args[i].substr(0, 7).c_str(), L"--type=") == 0) {
+      return false;
+    }
+  }
+
+  EnsureParentConsole();
+  if (args.size() == 1) {
+    const std::wstring& a = args[0];
+    if (lstrcmpiW(a.c_str(), L"--version") == 0) {
+      WriteOut(std::string("XYL ") + kClientVersion + "\n");
+      return true;
+    }
+    if (lstrcmpiW(a.c_str(), L"--help") == 0) {
+      WriteOut(HelpText());
+      return true;
+    }
+    if (lstrcmpiW(a.c_str(), L"--diagnose") == 0) {
+      WriteOut(BuildDiagnoseJson() + "\n");
+      return true;
+    }
+  }
+
+  // 未知选项：简短用法到 stderr，退出码 2。非选项参数（例如拖入的文件路径）按原行为忽略 → GUI。
+  for (size_t i = 0; i < args.size(); ++i) {
+    const std::wstring& a = args[i];
+    if (!a.empty() && (a[0] == L'-' || a[0] == L'/')) {
+      WriteErr("XYL: 未知参数: " + Utf8FromWide(a) + "\n");
+      WriteErr(kUsageShort);
+      exit_code = 2;
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace cli
+
 }  // namespace xyl
 
 // XY.Main.dll 的入口点：由 XYL.exe 的 wWinMain 调用。
 // 参数用 void* 传 HINSTANCE，避免跨 DLL 暴露 Windows 头。
 extern "C" XYMAIN_API int xylmain_run(void* hinstance_raw) {
   HINSTANCE hInstance = static_cast<HINSTANCE>(hinstance_raw);
+
+  // R5：只读 CLI 必须在日志初始化 / CEF / 单实例互斥 / 窗口之前；无参数时原样走 GUI。
+  {
+    int cli_exit = 0;
+    if (xyl::cli::TryRun(cli_exit)) {
+      return cli_exit;
+    }
+  }
 
   xyl::g_instance = hInstance;
 

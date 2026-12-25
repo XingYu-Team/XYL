@@ -1,0 +1,2023 @@
+openapi: 3.1.0
+info:
+  title: XYL Server v2 API — 客户端可见 / 对外稳定面
+  version: 0.2.0
+  description: |
+    XYL 服务端 v2（v0.2.0，源码根 XingYu-Launcher-Server/）的客户端可见 / 对外稳定面 OpenAPI 3.1 描述。
+    本文件是规范来源的**派生入口**：权威规范为设计文档 03-api-contract.md
+    （D:\Backup\Docs\XingYu-Launcher\server\03-api-contract.md），字段级细节以其正文与当前实现为准；
+    两者冲突时以 03 为准，并在同步时修正本文件。契约变更流程：先改 03（A 级变更需单独拍板；B 级字段只增不删），再同步本文件。
+
+    ## 覆盖范围
+    - **/api/v1 客户端面**：health、auth/login、auth/me、auth/logout、user/password、status、notice、
+      meta/versions、meta/version/{id}、user/skin（GET/POST）、user/skin/delete、admin/features
+      （03 §1.3 冻结表内的只读功能目录；唯一纳入本文件的 /api/v1/admin/* 路径，需管理员令牌）。
+    - **Yggdrasil**：/api/yggdrasil/* 的 10 个端点（原生 JSON，不套 v1 信封）。
+    - **皮肤纹理**：GET /skins/{uuid}.png（image/png）。
+    - 版本元数据（meta）由本服务代理 Mojang 并提供缓存；上游失败语义见各操作。
+
+    ## 范围外（明确不包含）
+    - **37 个功能的管理接口（/api/v1/admin/ 下，B 级兼容集）**：本文件除 /api/v1/admin/features 外不含任何
+      /api/v1/admin/* 路径。B 级管理面不承诺对外稳定；本文件不构成 admin API 对外稳定性的声明。
+    - 宿主/插件管理路由（/api/v1/admin/plugins*、/admin/plugins）、面板 HTML 页面（/admin、/user、/auth/login、
+      /status、/notice 等）、/panel/nav、/panel/asset/*、内部插件 SDK 与进程内接口。
+    - 内部管理能力与第三方插件接口不在本规范范围；本规范不描述 OAuth2（当前未实现）。
+
+    ## 基本约定（03 §1.1）
+    - 传输：HTTP/1.1；默认 127.0.0.1:7010（HTTP）与可选 7011（HTTPS，仅 TLS 1.2、fail-closed）。
+    - 编码：UTF-8 无 BOM；请求 Content-Type: application/json；响应 application/json; charset=utf-8。
+    - 认证：Authorization: Bearer <token>。**玩家令牌**（POST /api/v1/auth/login）与**管理员令牌**
+      （POST /api/v1/admin/login，仅用于 /api/v1/admin/*）是不同令牌；玩家令牌与 Yggdrasil authenticate 共享同一令牌表。
+    - /api/v1/* 统一信封：成功 {"ok":true,"data":…}；失败 {"ok":false,"error":{"code","message"}}。
+      基础错误码冻结：BAD_REQUEST(400)、BAD_CREDENTIALS(401)、UNAUTHORIZED(401)、NOT_FOUND(404)、
+      UPSTREAM_ERROR(502)、INTERNAL(500)；扩展码 append-only（见 components/schemas/V1ErrorCode）。
+    - /api/yggdrasil/*：原生 Yggdrasil JSON，不套信封；204 = 无正文/成功无结果；
+      错误体 {"error":"…","errorMessage":"…"}，error 字段为英文协议串。
+    - 响应头：成败都带 Content-Length 与 Connection: close；所有响应带 CORS 头
+      （Access-Control-Allow-Origin: *、-Headers: Content-Type, Authorization、-Methods: GET, POST, OPTIONS）；
+      OPTIONS 恒定 204 无正文（不在每个操作中重复列出）。
+    - ALI：所有 HTML 页面带 X-Authlib-Injector-API-Location: /api/yggdrasil/；JSON 响应不加（不在本规范的操作内）。
+
+    ## 语言协商（错误文案，N1；03 §1.1）
+    - 默认 zh-CN：无协商头时行为与旧文案一致。
+    - 优先级：X-XYL-Lang → Accept-Language（按 q 降序、同 q 保持原顺序，取首个受支持语言）→ zh-CN。
+      当前支持 zh-CN / en（zh* 归一 zh-CN、en* 归一 en）；不受支持的 X-XYL-Lang 不吞掉请求，继续回落。
+    - 只本地化用户可见的 error.message（Yggdrasil 仅 429 的 errorMessage）；
+      HTTP 状态码、error.code、信封结构、Yggdrasil 的 error 协议串均不随语言变化。
+    - CORS Access-Control-Allow-Headers 保持冻结值 Content-Type, Authorization（不追加 X-XYL-Lang）；
+      面板同源请求可直接使用该头，跨域页面可用 Accept-Language 或走 A 级变更评估。
+    - 覆盖范围以 03 §1.1「当前覆盖」为准；本文件示例均为默认 zh-CN（除非示例名标注 en）。
+
+    ## 登录限流（03 §1.1 / §2）
+    - 4 条 POST 路径按 IP 共用失败桶：/api/v1/auth/login、/api/v1/admin/login、
+      /api/yggdrasil/authserver/authenticate、/api/v1/user/password。
+    - 失败 = 响应状态 >= 400 且 != 429；成功（< 400）清桶；默认阈值 5 次 / 60 秒（运行期可调）。
+    - 超限：429 + Retry-After（整数秒）。/api/v1/* 与页面用 v1 信封（code=RATE_LIMITED）；
+      /api/yggdrasil/* 用 Yggdrasil 原生错误体（error=ForbiddenOperationException，errorMessage 可本地化）。
+  contact:
+    name: XYL 项目组
+  license:
+    name: LICENSE（见仓库 LICENSE 文件）
+    identifier: LicenseRef-XYL
+servers:
+  - url: http://127.0.0.1:7010
+    description: 默认 HTTP（默认仅监听回环地址；server.json 可改 bind/port）
+  - url: https://127.0.0.1:7011
+    description: 可选 HTTPS（server.json https.enabled=true；仅 TLS 1.2、fail-closed；--gen-cert 可生成自签证书）
+tags:
+  - name: health
+    description: 健康检查
+  - name: auth
+    description: 玩家账号与令牌（/api/v1/auth/*、/api/v1/user/password）
+  - name: public
+    description: 公开只读信息（status、notice）
+  - name: meta
+    description: 版本元数据（代理 Mojang + 本地缓存）
+  - name: skins
+    description: 皮肤自助（用户令牌）与皮肤纹理资源
+  - name: host
+    description: 宿主内建（仅 /api/v1/admin/features 纳入本规范；需管理员令牌）
+  - name: yggdrasil
+    description: Yggdrasil / authlib-injector 外置登录（原生 JSON，10 端点）
+security:
+  - bearerAuth: []
+x-contract-authority:
+  authoritative-doc: D:\Backup\Docs\XingYu-Launcher\server\03-api-contract.md
+  derived: true
+  sync: 修改 03 后同步本文件；本文件不反向作为契约来源
+  frozen-levels:
+    A: /api/v1 客户端面、/api/yggdrasil/* 10 端点、/skins/{uuid}.png（逐字节冻结）
+    B: /api/v1/admin/* 管理面（兼容集，不在本规范范围，不承诺对外稳定）
+paths:
+  /api/v1/health:
+    get:
+      tags: [health]
+      operationId: getHealth
+      summary: 健康检查
+      description: |
+        公开、免鉴权。返回服务名、版本与运行秒数；成功信封形状冻结（version 随发布变化）。
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/XXylLang'
+        - $ref: '#/components/parameters/AcceptLanguage'
+      responses:
+        "200":
+          description: 服务健康（统一信封）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/V1SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/HealthData'
+              examples:
+                health:
+                  summary: 健康
+                  value:
+                    ok: true
+                    data: { server: xyl, version: 0.2.0, uptimeSec: 12 }
+  /api/v1/auth/login:
+    post:
+      tags: [auth]
+      operationId: login
+      summary: 玩家登录（用户名不存在时自动注册）
+      description: |
+        离线服语义：用户名不存在则自动注册。校验 username 3-16 位 [A-Za-z0-9_]、password 1-64 位。
+        成功返回 64 位小写 hex 令牌；token 与 accessToken 同值，可用于 Yggdrasil --accessToken。
+        uuid 必须按 Java UUID.nameUUIDFromBytes("OfflinePlayer:"+username) 生成（离线 UUID，N2 冻结）。
+        受登录失败限流保护（429 + Retry-After）。5xx 见 V1Internal。
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/XXylLang'
+        - $ref: '#/components/parameters/AcceptLanguage'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            examples:
+              login:
+                summary: 登录请求
+                value: { username: Steve, password: hunter2 }
+      responses:
+        "200":
+          description: 登录成功（未知用户名已自动注册）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/V1SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/LoginData'
+              examples:
+                loginSuccess:
+                  summary: 登录成功
+                  value:
+                    ok: true
+                    data:
+                      token: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+                      uuid: 5627dd98-e6be-3c21-b8a8-e92344183641
+                      username: Steve
+                      accessToken: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+                      userType: legacy
+        "400":
+          $ref: '#/components/responses/V1BadRequest'
+        "401":
+          $ref: '#/components/responses/V1BadCredentials'
+        "429":
+          $ref: '#/components/responses/V1RateLimited'
+        "500":
+          $ref: '#/components/responses/V1Internal'
+  /api/v1/auth/me:
+    get:
+      tags: [auth]
+      operationId: getMe
+      security:
+        - bearerAuth: []
+      summary: 当前玩家身份
+      description: |
+        需要玩家令牌。返回当前令牌对应的 username、uuid 与签发时间 issuedAt（unix 秒）。
+        令牌缺失/格式错/失效 → 401 UNAUTHORIZED。
+      parameters:
+        - $ref: '#/components/parameters/XXylLang'
+        - $ref: '#/components/parameters/AcceptLanguage'
+      responses:
+        "200":
+          description: 当前身份
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/V1SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/MeData'
+              examples:
+                me:
+                  summary: Steve 的身份
+                  value:
+                    ok: true
+                    data: { username: Steve, uuid: 5627dd98-e6be-3c21-b8a8-e92344183641, issuedAt: 1798177000 }
+        "401":
+          $ref: '#/components/responses/V1Unauthorized'
+  /api/v1/auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      security:
+        - bearerAuth: []
+      summary: 注销当前玩家令牌
+      description: |
+        需要玩家令牌。吊销当前令牌并返回 loggedOut=true；令牌无效 → 401 UNAUTHORIZED。
+        与 Yggdrasil invalidate/signout 共用同一令牌表语义。
+      parameters:
+        - $ref: '#/components/parameters/XXylLang'
+        - $ref: '#/components/parameters/AcceptLanguage'
+      responses:
+        "200":
+          description: 已注销
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/V1SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/LogoutData'
+              examples:
+                loggedOut:
+                  summary: 注销成功
+                  value: { ok: true, data: { loggedOut: true } }
+        "401":
+          $ref: '#/components/responses/V1Unauthorized'
+  /api/v1/user/password:
+    post:
+      tags: [auth]
+      operationId: changePassword
+      security:
+        - bearerAuth: []
+      summary: 玩家自助改密
+      description: |
+        需要玩家令牌 + 旧密码校验；新密码 1-64 位。成功后该用户**全部令牌失效**（含当前令牌，需重新登录）。
+        受登录失败限流保护（429 + Retry-After）。
+        401 有两种 code：令牌无效为 UNAUTHORIZED；旧密码错误为 BAD_CREDENTIALS。
+      parameters:
+        - $ref: '#/components/parameters/XXylLang'
+        - $ref: '#/components/parameters/AcceptLanguage'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordChangeRequest'
+            examples:
+              change:
+                summary: 改密请求
+                value: { oldPassword: hunter2, newPassword: new-pw-1 }
+      responses:
+        "200":
+          description: 改密成功（全部玩家令牌已失效）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/V1SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/PasswordChangeData'
+              examples:
+                changed:
+                  summary: 改密成功
+                  value: { ok: true, data: { changed: true } }
+        "400":
+          $ref: '#/components/responses/V1BadRequest'
+        "401":
+          description: 令牌无效（UNAUTHORIZED）或旧密码错误（BAD_CREDENTIALS）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/V1ErrorEnvelope'
+              examples:
+                tokenInvalid:
+                  summary: 令牌无效
+                  value: { ok: false, error: { code: UNAUTHORIZED, message: "token 缺失、格式错或已失效" } }
+                badCredentials:
+                  summary: 旧密码错误
+                  value: { ok: false, error: { code: BAD_CREDENTIALS, message: "原密码错误" } }
+        "429":
+          $ref: '#/components/responses/V1RateLimited'
+        "500":
+          $ref: '#/components/responses/V1Internal'
+  /api/v1/status:
+    get:
+      tags: [public]
+      operationId: getStatus
+      summary: 公开服务状态
+      description: |
+        公开、免鉴权。只输出聚合数字与固定端点；不泄露 bind/端口/管理员开关/密码/令牌/文件路径/日志。
+        字段名与旧版/客户端约定一致；数值为聚合计数（部分计数当前可能恒为 0，以实现为准）。
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/XXylLang'
+        - $ref: '#/components/parameters/AcceptLanguage'
+      responses:
+        "200":
+          description: 状态快照
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/V1SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/StatusData'
+              examples:
+                status:
+                  summary: 公开状态
+                  value:
+                    ok: true
+                    data:
+                      name: XYL
+                      version: 0.2.0
+                      implementation: xyl-server
+                      uptimeSec: 12
+                      startedAt: 1798177000
+                      now: 1798177012
+                      users: 3
+                      online: 1
+                      versionsCached: 0
+                      requests60: 0
+                      requestsTotal: 0
+                      ali: /api/yggdrasil/
+                      endpoints:
+                        metadata: /api/yggdrasil/
+                        authenticate: /api/yggdrasil/authserver/authenticate
+                        sessions: /api/yggdrasil/sessionserver/session/minecraft/
+                        profiles: /api/yggdrasil/api/profiles/minecraft
+                        health: /api/v1/health
+                      injectorHint: "-javaagent:authlib-injector.jar=<本服务地址>"
+  /api/v1/notice:
+    get:
+      tags: [public]
+      operationId: getNotice
+      summary: 公开公告（仅启用中）
+      description: |
+        公开、免鉴权。只返回 enabled=true 的公告，按 createdAt 新 → 旧；最多 20 条（实现上限）。
+        正文为纯文本（入库已剥离控制/格式字符），客户端渲染时仍应做 HTML 转义。
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/XXylLang'
+        - $ref: '#/components/parameters/AcceptLanguage'
+      responses:
+        "200":
+          description: 公告列表
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/V1SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/NoticeListData'
+              examples:
+                notice:
+                  summary: 一条维护公告
+                  value:
+                    ok: true
+                    data:
+                      count: 1
+                      items:
+                        - id: n-20261224-1
+                          title: 停服维护
+                          body: 今晚 23:00 起维护约 30 分钟。
+                          level: maintenance
+                          createdAt: 1798176000
+                          updatedAt: 1798176900
+  /api/v1/meta/versions:
+    get:
+      tags: [meta]
+      operationId: getMetaVersions
+      summary: 版本清单（代理 Mojang + 缓存）
+      description: |
+        公开、免鉴权。代理 piston-meta.mojang.com/mc/game/version_manifest_v2.json 并缓存；
+        每个版本条目的 url 被重写为本服务的 /api/v1/meta/version/{id}；versions 顺序保持上游（新 → 旧）；
+        其余上游字段（如 sha1、complianceLevel 等）原样保留（additive，客户端应忽略未知字段）。
+        上游失败 → 502 UPSTREAM_ERROR。
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/XXylLang'
+        - $ref: '#/components/parameters/AcceptLanguage'
+      responses:
+        "200":
+          description: 重写 url 后的版本清单
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/V1SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/MetaVersionsData'
+              examples:
+                versions:
+                  summary: 版本清单（示例）
+                  value:
+                    ok: true
+                    data:
+                      latest: { release: "1.20.1", snapshot: "23w31a" }
+                      versions:
+                        - id: "1.20.1"
+                          type: release
+                          url: "http://127.0.0.1:7010/api/v1/meta/version/1.20.1"
+                          time: "2023-06-12T12:00:00+00:00"
+                          releaseTime: "2023-06-12T12:00:00+00:00"
+        "502":
+          $ref: '#/components/responses/V1UpstreamError'
+  /api/v1/meta/version/{id}:
+    get:
+      tags: [meta]
+      operationId: getMetaVersion
+      summary: 单版本详情（上游 version json 原文，套 v1 信封）
+      description: |
+        公开、免鉴权。返回上游 version json 原文并包在 {ok:true,data:…} 信封中（data 即上游版本对象，
+        关键字段如 id、mainClass、assetIndex.id、assets、libraries[]、downloads.client.url/sha1/size、
+        javaVersion.majorVersion、arguments 或旧版 minecraftArguments）。
+        按 id 永久缓存于 cache/version_{id}.json（坏缓存隔离）；版本不存在或 id 非法 → 404 NOT_FOUND；
+        上游失败或上游返回非 JSON → 502 UPSTREAM_ERROR。
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/XXylLang'
+        - $ref: '#/components/parameters/AcceptLanguage'
+        - $ref: '#/components/parameters/VersionId'
+      responses:
+        "200":
+          description: 版本详情
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/V1SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/MetaVersionDetail'
+              examples:
+                version:
+                  summary: 1.20.1 版本详情（字段为上游原文示例）
+                  value:
+                    ok: true
+                    data:
+                      id: "1.20.1"
+                      type: release
+                      mainClass: net.minecraft.client.main.Main
+                      assetIndex: { id: "5" }
+                      assets: "5"
+                      libraries: []
+                      downloads:
+                        client:
+                          url: "https://piston-data.mojang.com/v1/objects/.../client.jar"
+                          sha1: "0000000000000000000000000000000000000000"
+                          size: 12345678
+                      javaVersion: { majorVersion: 17 }
+        "404":
+          $ref: '#/components/responses/V1VersionNotFound'
+        "502":
+          $ref: '#/components/responses/V1UpstreamError'
+  /api/v1/user/skin:
+    get:
+      tags: [skins]
+      operationId: getUserSkin
+      security:
+        - bearerAuth: []
+      summary: 查询自己的皮肤状态
+      description: |
+        需要**用户（玩家）令牌**；用户名只从令牌推导。返回自助上传开关、当前模型/更新时间/URL、
+        今日已上传次数与每日上限。无皮肤时 model 与 updatedAt 为 null、url 为空串；开关关闭时仍可查询。
+      parameters:
+        - $ref: '#/components/parameters/XXylLang'
+        - $ref: '#/components/parameters/AcceptLanguage'
+      responses:
+        "200":
+          description: 皮肤状态
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/V1SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/UserSkinStatusData'
+              examples:
+                withSkin:
+                  summary: 已有皮肤
+                  value:
+                    ok: true
+                    data:
+                      enabled: true
+                      username: Steve
+                      model: classic
+                      updatedAt: 1798177000
+                      url: /skins/5627dd98e6be3c21b8a8e92344183641.png
+                      uploadedToday: 1
+                      maxPerDay: 3
+                noSkin:
+                  summary: 无皮肤
+                  value:
+                    ok: true
+                    data:
+                      enabled: false
+                      username: Steve
+                      model: null
+                      updatedAt: null
+                      url: ""
+                      uploadedToday: 0
+                      maxPerDay: 3
+        "401":
+          $ref: '#/components/responses/V1UserUnauthorized'
+    post:
+      tags: [skins]
+      operationId: uploadUserSkin
+      security:
+        - bearerAuth: []
+      summary: 上传自己的皮肤（PNG base64）
+      description: |
+        需要**用户（玩家）令牌**；请求体里不接受 username 字段（用户名只从令牌推导）。
+        体 {model:"classic"|"slim", pngBase64:"…"}；请求体（JSON）上限 1MB；PNG 需通过 magic、尺寸
+        64x64 或 64x32、体积 <= 256KB 校验；可带 data: 前缀（服务端剥掉）。
+        默认关闭：skinupload.json 未配置时返回 403 FEATURE_DISABLED；删除不受开关限制。
+        每日上限可配（默认 3），超限 429 TOO_MANY_UPLOADS。成功返回 uploaded/model/bytes。
+      parameters:
+        - $ref: '#/components/parameters/XXylLang'
+        - $ref: '#/components/parameters/AcceptLanguage'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserSkinUploadRequest'
+            examples:
+              upload:
+                summary: 上传 classic 皮肤
+                value:
+                  model: classic
+                  pngBase64: "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAACXBIWXMAAAsTAAALEwEAmpwY..."
+      responses:
+        "200":
+          description: 上传成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/V1SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/UserSkinUploadData'
+              examples:
+                uploaded:
+                  summary: 上传成功
+                  value: { ok: true, data: { uploaded: true, model: classic, bytes: 344 } }
+        "400":
+          $ref: '#/components/responses/V1BadRequest'
+        "401":
+          $ref: '#/components/responses/V1UserUnauthorized'
+        "403":
+          $ref: '#/components/responses/V1FeatureDisabled'
+        "413":
+          $ref: '#/components/responses/V1PayloadTooLarge'
+        "429":
+          $ref: '#/components/responses/V1TooManyUploads'
+        "500":
+          $ref: '#/components/responses/V1Internal'
+  /api/v1/user/skin/delete:
+    post:
+      tags: [skins]
+      operationId: deleteUserSkin
+      security:
+        - bearerAuth: []
+      summary: 删除自己的皮肤
+      description: |
+        需要**用户（玩家）令牌**；删除不受自助上传开关限制。响应 deleted 表示是否确实删除了已有皮肤
+        （无皮肤时为 false，仍为 200）。无请求体要求（请求体被忽略）。
+      parameters:
+        - $ref: '#/components/parameters/XXylLang'
+        - $ref: '#/components/parameters/AcceptLanguage'
+      responses:
+        "200":
+          description: 删除结果
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/V1SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/UserSkinDeleteData'
+              examples:
+                deleted:
+                  summary: 已删除
+                  value: { ok: true, data: { deleted: true } }
+        "401":
+          $ref: '#/components/responses/V1UserUnauthorized'
+  /api/v1/admin/features:
+    get:
+      tags: [host]
+      operationId: getAdminFeatures
+      security:
+        - bearerAuth: []
+      summary: 已装配功能清单（需管理员令牌）
+      description: |
+        **需管理员令牌（Bearer）**。03 §1.3 冻结表内的只读功能目录，是**本文件唯一纳入的 /api/v1/admin/* 路径**。
+        返回已装配功能 id/title 与只读字段 tier/depends/version（additive）；插件停用/缺失时其功能不列入，
+        故 count 可能小于 37。其余 /api/v1/admin/* 管理接口（37 个功能的管理面）不在本规范范围，不承诺对外稳定。
+      parameters:
+        - $ref: '#/components/parameters/XXylLang'
+        - $ref: '#/components/parameters/AcceptLanguage'
+      responses:
+        "200":
+          description: 功能清单
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/V1SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AdminFeaturesData'
+              examples:
+                features:
+                  summary: 已装配功能（节选）
+                  value:
+                    ok: true
+                    data:
+                      count: 37
+                      features:
+                        - id: dashboard
+                          title: 仪表盘
+                          tier: 3
+                          depends: [platform, panelcore]
+                          version: 0.2.0
+        "401":
+          $ref: '#/components/responses/V1AdminUnauthorized'
+  /api/yggdrasil/:
+    get:
+      tags: [yggdrasil]
+      operationId: getYggMetadata
+      summary: Yggdrasil 元数据（API 地址指示目标）
+      description: |
+        公开、免鉴权；原生 JSON（不套 v1 信封）。返回 meta 与 skinDomains。
+        /api/yggdrasil（无尾斜杠）是本端点的等价别名，二者同响应。
+        feature.non_email_login=true：允许用角色名（非邮箱）登录，本项目必须为 true。
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/XXylLang'
+        - $ref: '#/components/parameters/AcceptLanguage'
+      responses:
+        "200":
+          description: Yggdrasil 元数据
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/YggMetadata'
+              examples:
+                metadata:
+                  summary: 元数据
+                  value:
+                    meta:
+                      serverName: XYL
+                      implementationName: xyl-server
+                      implementationVersion: 0.2.0
+                      feature.non_email_login: true
+                    skinDomains: ["*"]
+        "405":
+          $ref: '#/components/responses/YggMethodNotAllowed'
+  /api/yggdrasil/authserver/authenticate:
+    post:
+      tags: [yggdrasil]
+      operationId: yggAuthenticate
+      summary: 玩家认证（离线自动注册；与 /api/v1/auth/login 共享令牌表）
+      description: |
+        原生 Yggdrasil JSON。用户名不存在自动注册；密码错 → 403 Invalid credentials.；
+        请求体非法/缺字段 → 400 IllegalArgumentException；错误方法 → 405 MethodNotAllowedException。
+        响应含 accessToken、clientToken（未传则服务端生成 32 位小写 hex）、selectedProfile 与 availableProfiles；
+        requestUser=true 时额外含 user{id,properties:[]}。
+        受登录失败限流保护（按 IP 共用桶）：429 使用 Yggdrasil 原生错误体 + Retry-After，errorMessage 随语言协商本地化。
+        5xx 见 YggInternal（InternalServerError）。
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/XXylLang'
+        - $ref: '#/components/parameters/AcceptLanguage'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/YggAuthenticateRequest'
+            examples:
+              authenticate:
+                summary: 认证 Steve
+                value: { username: Steve, password: hunter2, clientToken: ct-fixed-1, requestUser: true }
+      responses:
+        "200":
+          description: 认证成功（原生 Yggdrasil 令牌响应）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/YggAuthResponse'
+              examples:
+                authenticate:
+                  summary: 认证成功（requestUser=false 时无 user 字段）
+                  value:
+                    accessToken: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+                    clientToken: ct-fixed-1
+                    availableProfiles:
+                      - id: 5627dd98e6be3c21b8a8e92344183641
+                        name: Steve
+                    selectedProfile:
+                      id: 5627dd98e6be3c21b8a8e92344183641
+                      name: Steve
+        "400":
+          $ref: '#/components/responses/YggBadRequest'
+        "403":
+          $ref: '#/components/responses/YggForbidden'
+        "405":
+          $ref: '#/components/responses/YggMethodNotAllowed'
+        "429":
+          $ref: '#/components/responses/YggRateLimited'
+        "500":
+          $ref: '#/components/responses/YggInternal'
+  /api/yggdrasil/authserver/refresh:
+    post:
+      tags: [yggdrasil]
+      operationId: yggRefresh
+      summary: 刷新令牌（旧 accessToken 吊销，新令牌签发）
+      description: |
+        原生 JSON。请求 accessToken 必须有效；成功返回新 accessToken、clientToken、selectedProfile
+        （不含 availableProfiles；requestUser=true 时含 user）；旧 accessToken 被吊销。
+        无效令牌 → 403 Invalid token.；缺 accessToken/非法 JSON → 400 IllegalArgumentException。
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/XXylLang'
+        - $ref: '#/components/parameters/AcceptLanguage'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/YggRefreshRequest'
+            examples:
+              refresh:
+                summary: 刷新
+                value: { accessToken: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef, clientToken: ct-fixed-1 }
+      responses:
+        "200":
+          description: 刷新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/YggRefreshResponse'
+              examples:
+                refresh:
+                  summary: 刷新成功
+                  value:
+                    accessToken: fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
+                    clientToken: ct-fixed-1
+                    selectedProfile:
+                      id: 5627dd98e6be3c21b8a8e92344183641
+                      name: Steve
+        "400":
+          $ref: '#/components/responses/YggBadRequest'
+        "403":
+          $ref: '#/components/responses/YggForbidden'
+        "405":
+          $ref: '#/components/responses/YggMethodNotAllowed'
+  /api/yggdrasil/authserver/validate:
+    post:
+      tags: [yggdrasil]
+      operationId: yggValidate
+      summary: 校验令牌
+      description: |
+        原生 JSON。令牌有效 → 204（无正文）；无效 → 403 Invalid token.；
+        缺 accessToken/非法 JSON → 400 IllegalArgumentException。
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/XXylLang'
+        - $ref: '#/components/parameters/AcceptLanguage'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/YggValidateRequest'
+            examples:
+              validate:
+                summary: 校验
+                value: { accessToken: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef }
+      responses:
+        "204":
+          description: 令牌有效（无正文）
+        "400":
+          $ref: '#/components/responses/YggBadRequest'
+        "403":
+          $ref: '#/components/responses/YggForbidden'
+        "405":
+          $ref: '#/components/responses/YggMethodNotAllowed'
+  /api/yggdrasil/authserver/invalidate:
+    post:
+      tags: [yggdrasil]
+      operationId: yggInvalidate
+      summary: 吊销令牌（恒 204）
+      description: |
+        原生 JSON。规范：恒 204，无论令牌是否存在；请求体非法也不报错。
+        若能从 JSON 对象取到非空 accessToken 则吊销之。错误方法 → 405。
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/XXylLang'
+        - $ref: '#/components/parameters/AcceptLanguage'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/YggInvalidateRequest'
+            examples:
+              invalidate:
+                summary: 吊销
+                value: { accessToken: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef }
+      responses:
+        "204":
+          description: 恒成功（无正文）
+        "405":
+          $ref: '#/components/responses/YggMethodNotAllowed'
+  /api/yggdrasil/authserver/signout:
+    post:
+      tags: [yggdrasil]
+      operationId: yggSignout
+      summary: 按用户名/密码登出（吊销该用户全部令牌）
+      description: |
+        原生 JSON。校验用户名/密码；成功 → 204（吊销该用户全部令牌）；
+        凭据错误 → 403 Invalid credentials.；缺字段/非法 JSON → 400 IllegalArgumentException。
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/XXylLang'
+        - $ref: '#/components/parameters/AcceptLanguage'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/YggSignoutRequest'
+            examples:
+              signout:
+                summary: 登出
+                value: { username: Steve, password: hunter2 }
+      responses:
+        "204":
+          description: 已登出（无正文）
+        "400":
+          $ref: '#/components/responses/YggBadRequest'
+        "403":
+          $ref: '#/components/responses/YggForbidden'
+        "405":
+          $ref: '#/components/responses/YggMethodNotAllowed'
+  /api/yggdrasil/sessionserver/session/minecraft/profile/{uuid}:
+    get:
+      tags: [yggdrasil]
+      operationId: yggProfile
+      summary: 角色 profile（含皮肤 textures 属性）
+      description: |
+        原生 JSON。角色不存在 → **204（不是 404）**；uuid 支持无横线 32 位小写 hex、带横线 8-4-4-4-12
+        （大小写不敏感，服务端去横线比对）；带多余路径段按角色不存在处理（204）。
+        有皮肤时 properties[0]={name:"textures", value: base64(textures JSON)}；无皮肤时 properties 为 []。
+        textures JSON 解码后含 timestamp、profileId、profileName、textures.SKIN.url（指向本服务 /skins/{uuid}.png）；
+        slim 模型额外含 metadata.model="slim"；不输出 signature 字段（规范允许省略）。错误方法 → 405。
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/XXylLang'
+        - $ref: '#/components/parameters/AcceptLanguage'
+        - $ref: '#/components/parameters/Uuid'
+      responses:
+        "200":
+          description: 角色 profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/YggProfile'
+              examples:
+                withSkin:
+                  summary: 有皮肤的玩家
+                  value:
+                    id: 5627dd98e6be3c21b8a8e92344183641
+                    name: Steve
+                    properties:
+                      - name: textures
+                        value: "eyJ0aW1lc3RhbXAiOjE3OTgyNDI4OTE0MjYsInByb2ZpbGVJZCI6IjU2MjdkZDk4ZTZiZTNjMjFiOGE4ZTkyMzQ0MTgzNjQxIiwicHJvZmlsZU5hbWUiOiJTdGV2ZSIsInRleHR1cmVzIjp7IlNLSU4iOnsidXJsIjoiaHR0cDovLzEyNy4wLjAuMTo3MDEwL3NraW5zLzU2MjdkZDk4ZTZiZTNjMjFiOGE4ZTkyMzQ0MTgzNjQxLnBuZyJ9fX0="
+                noSkin:
+                  summary: 无皮肤的玩家（properties 为空数组）
+                  value:
+                    id: 5627dd98e6be3c21b8a8e92344183641
+                    name: Steve
+                    properties: []
+        "204":
+          description: 角色不存在（无正文；不是 404）
+        "405":
+          $ref: '#/components/responses/YggMethodNotAllowed'
+  /api/yggdrasil/sessionserver/session/minecraft/join:
+    post:
+      tags: [yggdrasil]
+      operationId: yggJoin
+      summary: 加入服务器（登记 session，30 秒有效）
+      description: |
+        原生 JSON。请求 accessToken / selectedProfile（须与令牌所属角色 UUID 一致）/ serverId 均必填；
+        有效 → 204，登记 (serverId → 角色) 供 hasJoined 一次性消费，TTL 30 秒。
+        令牌无效或 selectedProfile 与令牌不匹配 → 403 Invalid token.；缺字段 → 400 IllegalArgumentException。
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/XXylLang'
+        - $ref: '#/components/parameters/AcceptLanguage'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/YggJoinRequest'
+            examples:
+              join:
+                summary: 加入
+                value:
+                  accessToken: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+                  selectedProfile: 5627dd98e6be3c21b8a8e92344183641
+                  serverId: srv-selftest-1
+      responses:
+        "204":
+          description: 已登记（无正文）
+        "400":
+          $ref: '#/components/responses/YggBadRequest'
+        "403":
+          $ref: '#/components/responses/YggForbidden'
+        "405":
+          $ref: '#/components/responses/YggMethodNotAllowed'
+  /api/yggdrasil/sessionserver/session/minecraft/hasJoined:
+    get:
+      tags: [yggdrasil]
+      operationId: yggHasJoined
+      summary: 服务器校验玩家是否已 join（一次性消费）
+      description: |
+        原生 JSON。查询参数 username / serverId 匹配且未过期 → 200 返回 profile（含皮肤纹理属性）；
+        无匹配、过期、不匹配、参数缺失、重复使用（一次性消费）→ **204**（无正文）。
+        ip 参数仅按规范接收，本服务不做绑定校验。错误方法 → 405。
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/XXylLang'
+        - $ref: '#/components/parameters/AcceptLanguage'
+        - $ref: '#/components/parameters/HasJoinedUsername'
+        - $ref: '#/components/parameters/HasJoinedServerId'
+        - $ref: '#/components/parameters/HasJoinedIp'
+      responses:
+        "200":
+          description: 已加入该服务器
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/YggProfile'
+              examples:
+                joined:
+                  summary: Steve 已 join
+                  value:
+                    id: 5627dd98e6be3c21b8a8e92344183641
+                    name: Steve
+                    properties: []
+        "204":
+          description: 无结果（未 join/已过期/参数缺失/不匹配；无正文）
+        "405":
+          $ref: '#/components/responses/YggMethodNotAllowed'
+  /api/yggdrasil/api/profiles/minecraft:
+    post:
+      tags: [yggdrasil]
+      operationId: yggProfiles
+      summary: 按名字批量查角色（仅返回已存在者）
+      description: |
+        原生 JSON。请求体必须是字符串数组（最多 10 个名字）；只返回在账号库中已存在的角色，
+        每项 {id: 无横线小写 UUID, name}；不存在的名字省略。非数组/超过 10 个 → 400 IllegalArgumentException。
+        错误方法 → 405。
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/XXylLang'
+        - $ref: '#/components/parameters/AcceptLanguage'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              maxItems: 10
+              items:
+                type: string
+              description: 角色名数组（最多 10 个）。
+            examples:
+              names:
+                summary: 查询三个名字
+                value: [Steve, Alex, NoSuchUser]
+      responses:
+        "200":
+          description: 已存在角色的 profile 列表（按输入顺序；仅含已存在者）
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/YggProfileRef'
+              examples:
+                profiles:
+                  summary: 仅 Steve 已存在
+                  value:
+                    - id: 5627dd98e6be3c21b8a8e92344183641
+                      name: Steve
+        "400":
+          $ref: '#/components/responses/YggBadRequest'
+        "405":
+          $ref: '#/components/responses/YggMethodNotAllowed'
+  /skins/{uuid}.png:
+    get:
+      tags: [skins]
+      operationId: getSkinPng
+      summary: 皮肤纹理 PNG
+      description: |
+        公开、免鉴权。返回该角色皮肤 PNG（200 image/png，带 Cache-Control: public, max-age=60）；
+        无此皮肤 → 404 且为 v1 错误信封（JSON）。uuid 建议使用 textures JSON 中给出的无横线 32 位 hex，
+        带横线也可（服务端去横线小写比对）。仅 GET 命中；其它方法落 404。
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Uuid'
+      responses:
+        "200":
+          description: 皮肤 PNG
+          headers:
+            Cache-Control:
+              description: 固定为 public, max-age=60
+              schema:
+                type: string
+                example: "public, max-age=60"
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+        "404":
+          $ref: '#/components/responses/V1SkinNotFound'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque
+      description: |
+        Authorization: Bearer <token>。玩家令牌（POST /api/v1/auth/login 或 Yggdrasil authenticate）为 64 位小写 hex；
+        管理员令牌（POST /api/v1/admin/login）是另一套令牌（TTL adminTokenMinutes，默认 120，仅内存、重启失效）。
+        令牌共享：/api/v1/auth/login 与 Yggdrasil authenticate 共用同一张玩家令牌表，吊销语义一致。
+        本规范中：需要玩家令牌的操作标此安全方案；/api/v1/admin/features 需管理员令牌；其余公开操作为 security: []。
+  parameters:
+    XXylLang:
+      name: X-XYL-Lang
+      in: header
+      required: false
+      description: |
+        可选：错误文案语言（N1）。当前支持 zh-CN 与 en（zh* 归一 zh-CN、en* 归一 en）。
+        优先级：X-XYL-Lang → Accept-Language → 默认 zh-CN。不受支持的取值（如 fr）不会中断请求，
+        继续回落 Accept-Language，再回落 zh-CN。只影响 error.message（Yggdrasil 仅 429 的 errorMessage），
+        不改变 HTTP 状态码、error.code、信封结构。CORS 的 Access-Control-Allow-Headers 未追加本头
+        （仍为 Content-Type, Authorization）；跨域页面请用 Accept-Language 或评估 A 级变更。
+      schema:
+        type: string
+        example: en
+    AcceptLanguage:
+      name: Accept-Language
+      in: header
+      required: false
+      description: |
+        可选：标准 Accept-Language。按 q 值降序（同 q 保持原顺序）取首个受支持语言（zh*/en* 前缀归一）；
+        无受支持语言时回落 zh-CN。作用范围同 X-XYL-Lang。
+      schema:
+        type: string
+        example: "en-US,en;q=0.9"
+    VersionId:
+      name: id
+      in: path
+      required: true
+      description: Mojang 版本 id（如 1.20.1、23w31a）。非法 id 或不存在 → 404 NOT_FOUND。
+      schema:
+        type: string
+        example: "1.20.1"
+    Uuid:
+      name: uuid
+      in: path
+      required: true
+      description: |
+        角色 UUID。规范形式为无横线 32 位小写 hex（如 textures JSON 的 profileId / /skins 文件名）；
+        带横线 8-4-4-4-12 与大小写差异均可（服务端去横线小写比对）。
+      schema:
+        type: string
+        pattern: '^(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$'
+        example: 5627dd98e6be3c21b8a8e92344183641
+    HasJoinedUsername:
+      name: username
+      in: query
+      required: false
+      description: 角色名。协议要求与 serverId 一同提供；本实现缺参时直接返回 204（不 400）。
+      schema:
+        type: string
+        example: Steve
+    HasJoinedServerId:
+      name: serverId
+      in: query
+      required: false
+      description: join 时登记的 serverId；一次性消费（hasJoined 成功后即失效）；TTL 30 秒。缺参按无结果 204 处理。
+      schema:
+        type: string
+        example: srv-selftest-1
+    HasJoinedIp:
+      name: ip
+      in: query
+      required: false
+      description: 客户端 IP；按规范接收，本服务不做绑定校验。
+      schema:
+        type: string
+        example: 127.0.0.1
+  headers:
+    RetryAfter:
+      description: 建议等待秒数（整数，单位秒）。
+      schema:
+        type: integer
+        minimum: 1
+        example: 60
+  responses:
+    V1BadRequest:
+      description: BAD_REQUEST（400）：请求体不是合法 JSON 对象或缺必需字段（message 可本地化；示例为登录缺字段，各端点具体 message 以 03/实现为准）。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/V1ErrorEnvelope'
+          examples:
+            zhCN:
+              summary: 缺字段（默认 zh-CN）
+              value:
+                ok: false
+                error:
+                  code: BAD_REQUEST
+                  message: "缺少字符串字段 username 或 password"
+    V1BadCredentials:
+      description: BAD_CREDENTIALS（401）：用户名或密码错误（message 可本地化）。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/V1ErrorEnvelope'
+          examples:
+            zhCN:
+              summary: 凭据错误（默认 zh-CN）
+              value:
+                ok: false
+                error:
+                  code: BAD_CREDENTIALS
+                  message: "用户名或密码错误"
+            en:
+              summary: "凭据错误（X-XYL-Lang: en）"
+              value:
+                ok: false
+                error:
+                  code: BAD_CREDENTIALS
+                  message: "Invalid username or password"
+    V1Unauthorized:
+      description: UNAUTHORIZED（401）：玩家令牌缺失、格式错或已失效（message 可本地化）。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/V1ErrorEnvelope'
+          examples:
+            zhCN:
+              summary: 令牌无效（默认 zh-CN）
+              value:
+                ok: false
+                error:
+                  code: UNAUTHORIZED
+                  message: "token 缺失、格式错或已失效"
+            en:
+              summary: "令牌无效（X-XYL-Lang: en）"
+              value:
+                ok: false
+                error:
+                  code: UNAUTHORIZED
+                  message: "Token is missing, malformed, or invalid"
+    V1UserUnauthorized:
+      description: UNAUTHORIZED（401）：用户令牌缺失、格式错或已失效（皮肤自助端点文案）。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/V1ErrorEnvelope'
+          examples:
+            zhCN:
+              summary: 用户令牌无效
+              value:
+                ok: false
+                error:
+                  code: UNAUTHORIZED
+                  message: "用户令牌缺失、格式错或已失效，请重新登录"
+    V1AdminUnauthorized:
+      description: UNAUTHORIZED（401）：管理员令牌缺失、格式错或已过期（仅 /api/v1/admin/features）。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/V1ErrorEnvelope'
+          examples:
+            zhCN:
+              summary: 管理员令牌无效（默认 zh-CN）
+              value:
+                ok: false
+                error:
+                  code: UNAUTHORIZED
+                  message: "管理员令牌缺失、格式错或已过期"
+            en:
+              summary: "管理员令牌无效（X-XYL-Lang: en）"
+              value:
+                ok: false
+                error:
+                  code: UNAUTHORIZED
+                  message: "Admin token is missing, malformed, or expired"
+    V1RateLimited:
+      description: |
+        RATE_LIMITED（429）：登录/改密失败次数超限（4 条 POST 路径按 IP 共用失败桶）；带 Retry-After；
+        message 随语言协商本地化，code 与状态码不变。
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/V1ErrorEnvelope'
+          examples:
+            zhCN:
+              summary: 默认 zh-CN
+              value:
+                ok: false
+                error:
+                  code: RATE_LIMITED
+                  message: "登录失败次数过多，请 60 秒后再试"
+            en:
+              summary: "X-XYL-Lang: en"
+              value:
+                ok: false
+                error:
+                  code: RATE_LIMITED
+                  message: "Too many failed login attempts. Please try again in 60 seconds."
+    V1UpstreamError:
+      description: UPSTREAM_ERROR（502）：访问 Mojang 元数据失败（或上游返回非合法 JSON）。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/V1ErrorEnvelope'
+          examples:
+            upstream:
+              summary: 上游失败
+              value:
+                ok: false
+                error:
+                  code: UPSTREAM_ERROR
+                  message: "拉取上游版本清单失败"
+    V1Internal:
+      description: INTERNAL（500）：服务端内部错误（未处理异常兜底等）。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/V1ErrorEnvelope'
+          examples:
+            internal:
+              summary: 内部错误
+              value:
+                ok: false
+                error:
+                  code: INTERNAL
+                  message: "服务端内部错误"
+    V1VersionNotFound:
+      description: NOT_FOUND（404）：版本不存在或 id 非法（如 GET /api/v1/meta/version/not-a-version）。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/V1ErrorEnvelope'
+          examples:
+            versionNotFound:
+              summary: 版本不存在
+              value:
+                ok: false
+                error:
+                  code: NOT_FOUND
+                  message: "版本不存在: not-a-version"
+    V1SkinNotFound:
+      description: NOT_FOUND（404）：/skins/{uuid}.png 无此皮肤（v1 错误信封，JSON；不是图片）。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/V1ErrorEnvelope'
+          examples:
+            zhCN:
+              summary: 默认 zh-CN
+              value:
+                ok: false
+                error:
+                  code: NOT_FOUND
+                  message: "路径不存在: GET /skins/00000000000000000000000000000000.png"
+            en:
+              summary: "X-XYL-Lang: en"
+              value:
+                ok: false
+                error:
+                  code: NOT_FOUND
+                  message: "Path not found: GET /skins/00000000000000000000000000000000.png"
+    V1FeatureDisabled:
+      description: FEATURE_DISABLED（403）：皮肤自助上传默认关闭（skinupload.json 未配置）。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/V1ErrorEnvelope'
+          examples:
+            disabled:
+              summary: 上传未开启
+              value:
+                ok: false
+                error:
+                  code: FEATURE_DISABLED
+                  message: "自助上传已关闭，请联系服主"
+    V1PayloadTooLarge:
+      description: PAYLOAD_TOO_LARGE（413）：上传请求体超过 1MB（皮肤 PNG 本身另限 256KB）。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/V1ErrorEnvelope'
+          examples:
+            tooLarge:
+              summary: 请求体过大
+              value:
+                ok: false
+                error:
+                  code: PAYLOAD_TOO_LARGE
+                  message: "请求体超过 1048576 字节上限（1MB）；皮肤 PNG 本身上限 262144 字节（256KB）"
+    V1TooManyUploads:
+      description: TOO_MANY_UPLOADS（429）：今日上传次数超限（默认每日 3 次；非登录限流，不带 Retry-After）。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/V1ErrorEnvelope'
+          examples:
+            tooMany:
+              summary: 今日次数用尽
+              value:
+                ok: false
+                error:
+                  code: TOO_MANY_UPLOADS
+                  message: "今天已上传 3 次，上限 3 次，请明天再试"
+    YggBadRequest:
+      description: IllegalArgumentException（400）：请求体不是合法 JSON、缺必需字段、或数组参数不合法。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/YggError'
+          examples:
+            badJson:
+              summary: 非法 JSON / 缺字段
+              value: { error: IllegalArgumentException, errorMessage: "请求体不是合法 JSON 对象" }
+    YggForbidden:
+      description: ForbiddenOperationException（403）：令牌无效或凭据错误（error 为英文协议串；errorMessage 见示例）。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/YggError'
+          examples:
+            invalidToken:
+              summary: 令牌无效
+              value: { error: ForbiddenOperationException, errorMessage: "Invalid token." }
+            invalidCredentials:
+              summary: 凭据错误
+              value: { error: ForbiddenOperationException, errorMessage: "Invalid credentials. Invalid username or password." }
+    YggMethodNotAllowed:
+      description: MethodNotAllowedException（405）：已知 Yggdrasil 端点使用了不支持的方法。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/YggError'
+          examples:
+            method:
+              summary: 方法不允许
+              value: { error: MethodNotAllowedException, errorMessage: "不支持的请求方法: GET" }
+    YggRateLimited:
+      description: |
+        ForbiddenOperationException（429）：Yggdrasil authenticate 登录失败次数超限（与 /api/v1 登录路径按 IP 共用桶）。
+        带 Retry-After；error 保持英文协议串，仅 errorMessage 随语言协商本地化。
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/YggError'
+          examples:
+            zhCN:
+              summary: 默认 zh-CN
+              value: { error: ForbiddenOperationException, errorMessage: "登录失败次数过多，请 60 秒后再试" }
+            en:
+              summary: "X-XYL-Lang: en"
+              value: { error: ForbiddenOperationException, errorMessage: "Too many failed login attempts. Please try again in 60 seconds." }
+    YggInternal:
+      description: InternalServerError（500）：服务端内部错误（原生 Yggdrasil 错误体）。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/YggError'
+          examples:
+            internal:
+              summary: 内部错误
+              value: { error: InternalServerError, errorMessage: "服务端内部错误" }
+  schemas:
+    V1SuccessEnvelope:
+      type: object
+      required: [ok, data]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        data: {}
+      description: |
+        /api/v1/* 统一成功信封：{"ok":true,"data":…}。具体 data 形状由各操作以 allOf 约束。
+    V1ErrorEnvelope:
+      type: object
+      required: [ok, error]
+      properties:
+        ok:
+          type: boolean
+          const: false
+        error:
+          $ref: '#/components/schemas/V1Error'
+      description: /api/v1/* 统一失败信封：{"ok":false,"error":{"code","message"}}。
+    V1Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          $ref: '#/components/schemas/V1ErrorCode'
+        message:
+          type: string
+          description: 人类可读说明；默认 zh-CN，可按 X-XYL-Lang/Accept-Language 本地化为 en；客户端应只依赖 code。
+    V1ErrorCode:
+      type: string
+      description: |
+        /api/v1/* 错误码。基础码冻结：BAD_REQUEST(400)、BAD_CREDENTIALS(401)、UNAUTHORIZED(401)、
+        NOT_FOUND(404)、UPSTREAM_ERROR(502)、INTERNAL(500)。其余为 append-only 扩展码，旧码语义不可变。
+        完整定义见 03 §1.1 与 XingYu.SDK/Envelope.cs 的 ErrorCodes。
+      enum:
+        - BAD_REQUEST
+        - BAD_CREDENTIALS
+        - UNAUTHORIZED
+        - NOT_FOUND
+        - UPSTREAM_ERROR
+        - INTERNAL
+        - FORBIDDEN
+        - ACCOUNT_BANNED
+        - ACCOUNT_BLOCKED
+        - REGISTRATION_CLOSED
+        - FEATURE_DISABLED
+        - USER_EXISTS
+        - ALREADY_EXISTS
+        - CONFIRM_MISMATCH
+        - PAYLOAD_TOO_LARGE
+        - TOO_LARGE
+        - TOO_MANY_ENTRIES
+        - RATE_LIMITED
+        - TOO_MANY_UPLOADS
+        - LIMIT_REACHED
+        - BUSY
+        - CONFLICT
+        - AMBIGUOUS
+        - CONFIRMATION_REQUIRED
+        - STORE_FAILED
+        - MAINTENANCE
+        - NOT_SUPPORTED
+        - METHOD_NOT_ALLOWED
+      examples: [BAD_REQUEST, UNAUTHORIZED, RATE_LIMITED]
+    HealthData:
+      type: object
+      required: [server, version, uptimeSec]
+      properties:
+        server:
+          type: string
+          const: xyl
+        version:
+          type: string
+          description: 服务端版本（随发布变化；示例 0.2.0）。
+          example: 0.2.0
+        uptimeSec:
+          type: integer
+          format: int64
+          minimum: 0
+          description: 自进程启动以来的秒数。
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+          minLength: 3
+          maxLength: 16
+          pattern: '^[A-Za-z0-9_]+$'
+          description: 角色名（3-16 位，仅字母、数字、下划线）；与角色 UUID 绑定，不可改名。
+          example: Steve
+        password:
+          type: string
+          minLength: 1
+          maxLength: 64
+          format: password
+          example: hunter2
+    LoginData:
+      type: object
+      required: [token, uuid, username, accessToken, userType]
+      properties:
+        token:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: 玩家令牌（64 位小写 hex）。
+        uuid:
+          type: string
+          format: uuid
+          description: 离线 UUID（MD5(OfflinePlayer:name) 后置位；带横线小写）。
+          example: 5627dd98-e6be-3c21-b8a8-e92344183641
+        username:
+          type: string
+          example: Steve
+        accessToken:
+          type: string
+          description: 与 token 同值，便于直接作为 Yggdrasil --accessToken。
+        userType:
+          type: string
+          const: legacy
+    MeData:
+      type: object
+      required: [username, uuid, issuedAt]
+      properties:
+        username:
+          type: string
+          example: Steve
+        uuid:
+          type: string
+          format: uuid
+        issuedAt:
+          type: integer
+          format: int64
+          description: 令牌签发时间（unix 秒）。
+    LogoutData:
+      type: object
+      required: [loggedOut]
+      properties:
+        loggedOut:
+          type: boolean
+          const: true
+    PasswordChangeRequest:
+      type: object
+      required: [oldPassword, newPassword]
+      properties:
+        oldPassword:
+          type: string
+          minLength: 1
+          maxLength: 64
+          format: password
+        newPassword:
+          type: string
+          minLength: 1
+          maxLength: 64
+          format: password
+          description: 新密码 1-64 位；成功后该用户全部令牌失效。
+    PasswordChangeData:
+      type: object
+      required: [changed]
+      properties:
+        changed:
+          type: boolean
+          const: true
+    StatusData:
+      type: object
+      description: 公开状态快照（聚合数字与固定端点；不含 bind/端口/管理员开关等敏感信息）。
+      required: [name, version, implementation, uptimeSec, startedAt, now, users, online, versionsCached, requests60, requestsTotal, ali, endpoints, injectorHint]
+      properties:
+        name:
+          type: string
+          const: XYL
+        version:
+          type: string
+          example: 0.2.0
+        implementation:
+          type: string
+          const: xyl-server
+        uptimeSec:
+          type: integer
+          format: int64
+        startedAt:
+          type: integer
+          format: int64
+          description: 进程启动时刻（unix 秒）。
+        now:
+          type: integer
+          format: int64
+          description: 服务端当前时刻（unix 秒）。
+        users:
+          type: integer
+          description: 账号总数（聚合）。
+        online:
+          type: integer
+          description: 当前有活跃令牌的账号数（聚合）。
+        versionsCached:
+          type: integer
+          description: 版本缓存计数（当前可能恒为 0）。
+        requests60:
+          type: integer
+          description: 最近 60 秒请求数（当前可能恒为 0）。
+        requestsTotal:
+          type: integer
+          description: 累计请求数（当前可能恒为 0）。
+        ali:
+          type: string
+          const: /api/yggdrasil/
+        endpoints:
+          $ref: '#/components/schemas/StatusEndpoints'
+        injectorHint:
+          type: string
+          example: "-javaagent:authlib-injector.jar=<本服务地址>"
+    StatusEndpoints:
+      type: object
+      required: [metadata, authenticate, sessions, profiles, health]
+      properties:
+        metadata:
+          type: string
+          const: /api/yggdrasil/
+        authenticate:
+          type: string
+          const: /api/yggdrasil/authserver/authenticate
+        sessions:
+          type: string
+          const: /api/yggdrasil/sessionserver/session/minecraft/
+        profiles:
+          type: string
+          const: /api/yggdrasil/api/profiles/minecraft
+        health:
+          type: string
+          const: /api/v1/health
+    NoticeListData:
+      type: object
+      required: [count, items]
+      properties:
+        count:
+          type: integer
+          description: 启用中的公告条数。
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Notice'
+    Notice:
+      type: object
+      required: [id, title, body, level, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        body:
+          type: string
+          description: 纯文本正文（可含换行）；客户端渲染时应转义。
+        level:
+          type: string
+          enum: [info, warn, maintenance]
+        createdAt:
+          type: integer
+          format: int64
+          description: 创建时间（unix 秒）。
+        updatedAt:
+          type: integer
+          format: int64
+          description: 更新时间（unix 秒）。
+    MetaVersionsData:
+      type: object
+      description: |
+        上游 version_manifest_v2.json 的 data（url 已重写指向本服务）；其余上游字段原样保留（additive）。
+      required: [latest, versions]
+      additionalProperties: true
+      properties:
+        latest:
+          type: object
+          description: 上游 latest 对象（release/snapshot 字段）。
+          properties:
+            release:
+              type: string
+            snapshot:
+              type: string
+          additionalProperties: true
+        versions:
+          type: array
+          items:
+            $ref: '#/components/schemas/MetaVersionEntry'
+    MetaVersionEntry:
+      type: object
+      description: 单个版本条目（url 重写为 /api/v1/meta/version/{id}；其余字段来自上游，可能含 sha1、complianceLevel 等）。
+      required: [id, type, url, time, releaseTime]
+      additionalProperties: true
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+        url:
+          type: string
+          format: uri
+          description: 本服务上的版本详情 URL（由上游 url 重写）。
+        time:
+          type: string
+        releaseTime:
+          type: string
+    MetaVersionDetail:
+      type: object
+      description: |
+        上游 version json 原文（未删改字段）；客户端会用到 id、mainClass、assetIndex.id、assets、libraries[]、
+        downloads.client.url/sha1/size、javaVersion.majorVersion、arguments（或旧版 minecraftArguments）等。
+      additionalProperties: true
+    UserSkinStatusData:
+      type: object
+      required: [enabled, username, model, updatedAt, url, uploadedToday, maxPerDay]
+      properties:
+        enabled:
+          type: boolean
+          description: 自助上传开关（默认关闭）。
+        username:
+          type: string
+          description: 当前令牌所属玩家（请求体不接受 username）。
+        model:
+          type: [string, "null"]
+          enum: [classic, slim, null]
+          description: 当前模型；无皮肤时为 null。
+        updatedAt:
+          type: [integer, "null"]
+          format: int64
+          description: 皮肤更新时间（unix 秒）；无皮肤时为 null。
+        url:
+          type: string
+          description: 皮肤 URL（相对路径）；无皮肤时为空串。
+        uploadedToday:
+          type: integer
+          minimum: 0
+        maxPerDay:
+          type: integer
+          minimum: 0
+    UserSkinUploadRequest:
+      type: object
+      required: [model, pngBase64]
+      properties:
+        model:
+          type: string
+          enum: [classic, slim]
+        pngBase64:
+          type: string
+          description: "PNG 的 base64（可带 data: 前缀，服务端会剥掉）；解码后 <= 256KB，尺寸 64x64 或 64x32。"
+        username:
+          type: string
+          deprecated: true
+          description: 不接受；用户名只从 Bearer 令牌推导（出现也会被忽略）。
+    UserSkinUploadData:
+      type: object
+      required: [uploaded, model, bytes]
+      properties:
+        uploaded:
+          type: boolean
+          const: true
+        model:
+          type: string
+          enum: [classic, slim]
+        bytes:
+          type: integer
+          description: PNG 字节数。
+    UserSkinDeleteData:
+      type: object
+      required: [deleted]
+      properties:
+        deleted:
+          type: boolean
+          description: 是否确实删除了已有皮肤（无皮肤时 false，仍为 200）。
+    AdminFeaturesData:
+      type: object
+      required: [count, features]
+      properties:
+        count:
+          type: integer
+          description: 当前已装配功能数（插件停用/缺失时小于 37）。
+        features:
+          type: array
+          items:
+            $ref: '#/components/schemas/FeatureInfo'
+    FeatureInfo:
+      type: object
+      required: [id, title, tier, depends, version]
+      properties:
+        id:
+          type: string
+          example: dashboard
+        title:
+          type: string
+          example: 仪表盘
+        tier:
+          type: integer
+          enum: [1, 2, 3]
+        depends:
+          type: array
+          items:
+            type: string
+          example: [platform, panelcore]
+        version:
+          type: string
+          example: 0.2.0
+    YggMetadata:
+      type: object
+      required: [meta, skinDomains]
+      properties:
+        meta:
+          type: object
+          required: [serverName, implementationName, implementationVersion, "feature.non_email_login"]
+          properties:
+            serverName:
+              type: string
+              const: XYL
+            implementationName:
+              type: string
+              const: xyl-server
+            implementationVersion:
+              type: string
+              example: 0.2.0
+            "feature.non_email_login":
+              type: boolean
+              const: true
+              description: 允许角色名（非邮箱）登录；本项目必须为 true。
+        skinDomains:
+          type: array
+          items:
+            type: string
+          description: 皮肤域名白名单；当前恒为 ["*"]。
+          example: ["*"]
+    YggError:
+      type: object
+      required: [error, errorMessage]
+      properties:
+        error:
+          type: string
+          enum: [ForbiddenOperationException, IllegalArgumentException, MethodNotAllowedException, InternalServerError]
+          description: 英文协议错误串，不随语言变化。
+        errorMessage:
+          type: string
+          description: |
+            人类可读信息。协议/参数类文案当前为固定中文（不本地化）；仅登录限流 429 的 errorMessage
+            随 X-XYL-Lang/Accept-Language 本地化（zh-CN/en）。客户端应只依赖 error 与 HTTP 状态码。
+    YggProfile:
+      type: object
+      required: [id, name, properties]
+      properties:
+        id:
+          type: string
+          pattern: '^[0-9a-f]{32}$'
+          description: 无横线小写 UUID。
+        name:
+          type: string
+        properties:
+          type: array
+          items:
+            $ref: '#/components/schemas/YggProfileProperty'
+          description: 有皮肤时含一条 textures 属性；无皮肤时为 []（不引入回归）。
+    YggProfileProperty:
+      type: object
+      required: [name, value]
+      properties:
+        name:
+          type: string
+          const: textures
+        value:
+          type: string
+          description: |
+            base64(textures JSON)。解码后含 timestamp、profileId（无横线）、profileName、
+            textures.SKIN.url（指向本服务 /skins/{uuid}.png）；slim 模型额外含 metadata.model="slim"；
+            不输出 signature 字段（Yggdrasil 规范允许省略）。
+    YggProfileRef:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+          pattern: '^[0-9a-f]{32}$'
+        name:
+          type: string
+    YggUser:
+      type: object
+      required: [id, properties]
+      properties:
+        id:
+          type: string
+          pattern: '^[0-9a-f]{32}$'
+        properties:
+          type: array
+          items:
+            type: object
+          description: 当前恒为空数组。
+    YggAuthenticateRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+          example: Steve
+        password:
+          type: string
+          format: password
+          example: hunter2
+        clientToken:
+          type: string
+          minLength: 1
+          description: 可选；不传则由服务端生成 32 位小写 hex。
+        requestUser:
+          type: boolean
+          default: false
+          description: true 时响应额外含 user{id,properties:[]}。
+    YggAuthResponse:
+      type: object
+      required: [accessToken, clientToken, selectedProfile]
+      properties:
+        accessToken:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: 玩家令牌（与 /api/v1/auth 令牌表共享）。
+        clientToken:
+          type: string
+        availableProfiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/YggProfileRef'
+          description: authenticate 响应包含（单角色，即当前账号）；refresh 不包含。
+        selectedProfile:
+          $ref: '#/components/schemas/YggProfileRef'
+        user:
+          $ref: '#/components/schemas/YggUser'
+    YggRefreshRequest:
+      type: object
+      required: [accessToken]
+      properties:
+        accessToken:
+          type: string
+          minLength: 1
+        clientToken:
+          type: string
+          minLength: 1
+          description: 可选；不传则由服务端生成新值。
+        requestUser:
+          type: boolean
+          default: false
+    YggRefreshResponse:
+      type: object
+      required: [accessToken, clientToken, selectedProfile]
+      properties:
+        accessToken:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: 新令牌（旧 accessToken 已吊销）。
+        clientToken:
+          type: string
+        selectedProfile:
+          $ref: '#/components/schemas/YggProfileRef'
+        user:
+          $ref: '#/components/schemas/YggUser'
+    YggValidateRequest:
+      type: object
+      required: [accessToken]
+      properties:
+        accessToken:
+          type: string
+          minLength: 1
+    YggInvalidateRequest:
+      type: object
+      properties:
+        accessToken:
+          type: string
+          description: 可选；非空则吊销。请求体非法也不会报错（恒 204）。
+    YggSignoutRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+          example: Steve
+        password:
+          type: string
+          format: password
+    YggJoinRequest:
+      type: object
+      required: [accessToken, selectedProfile, serverId]
+      properties:
+        accessToken:
+          type: string
+          minLength: 1
+        selectedProfile:
+          type: string
+          description: 角色 UUID（无横线；须与令牌所属角色一致，否则 403 Invalid token.）。
+        serverId:
+          type: string
+          minLength: 1
+          description: 服务器标识（hasJoined 用同一个值；30 秒内一次性消费）。

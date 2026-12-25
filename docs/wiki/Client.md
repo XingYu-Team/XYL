@@ -72,6 +72,23 @@ C++17 + CEF 109。UI 是普通 HTML/CSS/JS，通过自定义协议 `xyl-app://` 
 9. **下载取消**：`/xyl/launch/cancel`；native 在阶段边界与下载循环检查取消标志（`RunLaunchWorker`/`EnsureGameFiles`），半截文件由下载层错误路径清理；取消后 UI 立即收起进度并允许再次启动，不杀已启动的游戏进程。
 10. **诊断与日志上限**：`GET /xyl/diag/info`（客户端/CEF 版本、日志路径、health）、`/xyl/open-log-dir`、复制诊断信息；日志区最多保留约 2000 行（超出移除最旧、保留 1800 行）；状态点约 30s 静默刷新（单 timer、防叠跑、页面卸载清理）。
 
+## 只读 CLI（自动化/排障）
+
+`XYL.exe` 在日志初始化、CEF 子进程分流、单实例互斥与窗口创建**之前**解析只读命令并退出：**不加载 CEF、不建窗口、不联网、不写运行数据**（只读取 exe 路径与 `libcef.dll` 文件版本）；无参数/非选项参数（如拖入的文件路径）保持原 GUI 行为；CEF 子进程的 `--type=...` 参数直接放行。
+
+| 命令 | stdout | 退出码 |
+|---|---|---|
+| `XYL.exe --version` | `XYL 0.1.0`（`XYL <version>`） | 0 |
+| `XYL.exe --help` | 用法/命令/诊断字段/退出码说明 | 0 |
+| `XYL.exe --diagnose` | **单行 JSON**（字段见下） | 0 |
+| `XYL.exe --version extra` 或任意未知选项 | stderr：`XYL: 未知参数: <arg>` + 简短用法 | **2** |
+
+`--diagnose` JSON 字段：`clientVersion`（`0.1.0`）、`cefVersion`（`libcef.dll` 文件版本；读不到为 `unknown`）、`logPath`（`<exeDir>\XYLData\Config\logs\xyl.log`）、`cefLogPath`（`<exeDir>\XYLData\Config\cef.log`）、`dataDir`（`<exeDir>\XYLData`）、`exeDir`；`clientVersion/cefVersion/logPath/cefLogPath` 与运行期 `/xyl/diag/info` 对齐。
+
+- 例：`XYL.exe --diagnose` → `{"clientVersion":"0.1.0","cefVersion":"109.1.18.0","logPath":"D:\\Backup\\XYL\\build\\out\\XYLData\\Config\\logs\\xyl.log","cefLogPath":"D:\\Backup\\XYL\\build\\out\\XYLData\\Config\\cef.log","dataDir":"D:\\Backup\\XYL\\build\\out\\XYLData","exeDir":"D:\\Backup\\XYL\\build\\out"}`（实测值，字段顺序固定；路径随 exe 位置变化）。
+- 自动化：`$d = & .\XYL.exe --diagnose | ConvertFrom-Json`（PowerShell）。
+- 验证（2026-12-25，`build/out/XYL.exe` 手跑）：`--version`/`--help`/`--diagnose`/`--version extra` 输出符合上述；未知参数 stderr 报错。**未在真实交互式控制台窗口逐项验证**；GUI 子系统 exe 的退出码在 PowerShell 中未逐位取到（0/2 以实现与 R5 测试为准）。
+
 ## 已知边界
 
 - 导航的"下载"/"服务器"两区仍是占位；**更多页已实现诊断**（版本/日志路径/打开日志目录/复制诊断信息/刷新）；不含诊断 zip 导出、CEF 主框架加载失败重试页/渲染进程崩溃处理、顶层异常兜底、窗口尺寸/位置持久化（backlog）。
@@ -84,4 +101,5 @@ C++17 + CEF 109。UI 是普通 HTML/CSS/JS，通过自定义协议 `xyl-app://` 
 - **外观与无障碍**：主题 暗色/浅色/跟随系统、字体缩放 90/100/115/130%（`localStorage` 记忆）；skip link、`:focus-visible`、按钮/导航/进度条 `aria-label`/`role`/`aria-live`、日志区 `role=log`。主题皮肤系统/自定义 CSS 不做。
 - **多副本**：单实例互斥按 exe 目录 + 用户名区分；退出清理**已修（R2-B1）**——不再按映像名杀全部 `XYL.exe`，只终止从自身 PID 扩展出的后代中与当前 exe 同映像的进程（保留清理本副本 CEF 子进程，不误杀其它目录副本与 java 游戏进程）。
 - **HTTPS / A2**：RPC 与下载统一走 WinINet（回环直连、非回环走系统代理）；证书由 WinINet 校验，自签证书需先导入系统信任，证书不受信任/握手失败显示可读错误，**不提供关闭校验的开关**；非回环明文 `http://` 在保存/连接时有安全警告。
+- **版本号**：客户端 `0.1.0`（CMake 项目版本）与服务端 `0.2.0` 尚未统一；客户端版本硬编码在三处：`src/main/xy_main.cpp`（CLI `kClientVersion`）、`src/main/xyl_command.cpp`（`ClientVersionString`）、`src/main/xyl_launch.cpp`（`launcher_version`）；**统一版本来源（单一常量/构建注入）为 backlog**（`--version`/`--diagnose` 使用前者，`/xyl/diag/info` 使用 `ClientVersionString`）。
 - 服务端必须是 v2（`XingYu-Launcher-Server`，Yggdrasil 前缀 `/api/yggdrasil/`）；旧 C++/C# 服务端与旧客户端不兼容（见根 README §6）。

@@ -6,7 +6,8 @@
 | 位置 | 面向谁 | 内容 |
 |---|---|---|
 | `docs/wiki/` | 使用者 / 新加入的开发者 | 上手、架构、功能索引、运维、排障 |
-| `docs/API.md` | 实现者 | 字段级协议契约（最权威） |
+| `docs/API.md` | 实现者/对照 | **v0.1 历史**字段契约（归档；顶部有 v2 差异横幅） |
+| `D:\Backup\Docs\XingYu-Launcher\server\03-api-contract.md` | 实现者/集成方 | **v2 契约权威**（A/B 级；配套 00–07 设计基线） |
 | `docs/PANEL.md` | 实现者 | 面板模块机制与新增功能模板 |
 | `docs/SECURITY.md` | 部署者 | 安全能力、反代示例、残余风险 |
 | `docs/PITFALLS.md` | 排障 | 历史踩坑记录 |
@@ -22,6 +23,8 @@
 | `Server.md` | Server（服务端） |
 | `Panel-Features.md` | Panel Features（37 个功能） |
 | `API.md` | API |
+| `Third-Party-Launchers.md` | Third-Party Launchers（HMCL/PCL2 等接入） |
+| `Integrator-Guide.md` | Integrator Guide（外部对接/认证模型/版本政策） |
 | `Security-and-Deployment.md` | Security & Deployment |
 | `Troubleshooting.md` | Troubleshooting |
 | `Development.md` | Development |

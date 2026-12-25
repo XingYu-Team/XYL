@@ -7,8 +7,8 @@
 | `/api/v1/*` | 统一信封 `{"ok":true,"data":...}` / `{"ok":false,"error":{"code","message"}}` |
 | `/api/yggdrasil/*` | **Yggdrasil 原生 JSON，不套信封**；`204` 表示"无结果/成功无正文" |
 
-- 字段级契约：仓库 [`docs/API.md`](../API.md)（客户端契约口径）与设计基线 `D:\Backup\Docs\XingYu-Launcher\server\03-api-contract.md`（v2 实现/字段最终出处）。
-- 本页只给索引与最容易踩的约定。
+- **字段级契约（v2 权威）**：设计基线 `D:\Backup\Docs\XingYu-Launcher\server\03-api-contract.md`（A/B 级最终出处）；OpenAPI 描述见 [`docs/openapi/xyl-v2.yaml`](../openapi/xyl-v2.yaml)（v2，如与 03 冲突以 03 为准）。仓库 `docs/API.md` 为 **v0.1 历史契约**（已归档，仅作旧字段对照，顶部有 v2 差异横幅）。
+- 本页只给索引与最容易踩的约定。**第三方启动器（HMCL/PCL2 等）接入步骤见 [Third-Party Launchers](Third-Party-Launchers)**（Yggdrasil 基址/ALI/authlib-injector、令牌/皮肤/错误、不可行边界与 curl 验证清单）；**外部对接总览（公开/内部面、认证模型与 OAuth2 评估、CORS/限流、版本政策）见 [Integrator Guide](Integrator-Guide)**。
 - **前缀注意**：v2 只有 `/api/yggdrasil/*` 前缀，**不提供**旧客户端的根路径 `/authserver/*`、`/sessionserver/*`、`/api/profiles/minecraft`；新旧客户端/服务端不交叉兼容。
 
 ---

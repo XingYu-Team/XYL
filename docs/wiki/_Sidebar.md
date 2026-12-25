@@ -11,6 +11,8 @@
 **功能与接口**
 - [Panel Features（37 个功能）](Panel-Features)
 - [API 契约](API)
+- [第三方启动器接入](Third-Party-Launchers)
+- [对外对接指南](Integrator-Guide)
 
 **运维**
 - [Security & Deployment](Security-and-Deployment)

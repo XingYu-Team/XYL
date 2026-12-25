@@ -68,3 +68,11 @@ v2 的功能页（`/admin/logs` 等）不再由服务端输出导航 HTML，而�
 - **E-04 仍为顺序约定**：干净部署仍需先 A2（创建 `Steve`）再 A1；本轮按此顺序，A1 section 33 的 `快照用户列表含真实账号` / `恢复已存在的账号被拒 400` 均 PASS。断言未改。
 - **N1 缺口关闭**（6 插件管理员 401，`X-XYL-Lang: en`）：feat.security / observe / data / tools / content → `Admin token is missing, malformed, or expired`；feat.ops → `Admin token required`；默认/zh-CN 保持原中文（`管理员令牌缺失、格式错或已过期` / `需要管理员令牌`）；状态码 401、信封 `{ok:false,error:{code:"UNAUTHORIZED",...}}` 不变。原始输出 `baseline/r3b-20261225-l10n.log`。
 - 结论：R3 终验门禁通过（A2 38/0×2、A1 465/0/3、E-05 消除、6 插件 401 本地化）。未覆盖项仍为导航 DOM 断言与 A1/A2 之外的专项（限流跨重启、审计 trailing legacy、N3 等）。
+
+## 8. R5 复跑（2026-12-25 10:58 构建，/user 个人中心扩展）
+
+- **无新增冻结差异**：D-01..D-03 仍 SKIP 3。冷启动、A2 先于 A1：A2 HTTP **38/0**、A2 HTTPS（`-AllowSelfSigned`）**38/0**、A1 **465/0/3**（exit 0）；无 FAIL 原文。
+- **`/user` 扩展未破坏 A1 旧断言**：`/admin 导航含 href="/user"`、`/user/skin` 页面与 skin API、`/user/messages` 页面、导航 `/user/skin` 链接等原断言均沿用并通过；本轮未改测试脚本/断言。
+- **`/user` 抽检**（非 A1 断言，原始输出 `baseline/r5-20261225-user-check.log`）：匿名与已登录 `GET /user` 均 200 HTML（17/17 新元素；引用 panel.css/panel.js/user.js；ALI 头）；`/panel/asset/wwwroot/user.js` 200（application/javascript）、`panel.css` 200（text/css）；登录用户 `auth/me` 及 `messages`/`user/skin`/`notice`/`status` 均 200。
+- 配置说明：`build/out` 复制前已有其他任务的 10:59 `/user` 冒烟运行态（`admin.password`/`users.json`(uismoke)/`audit.jsonl`/server log）；本任务只写临时部署，在临时副本中清理这些运行态文件后按 clean 部署复跑，`build/out` 未被本任务写入。冷启动 HTTPS 自检首次通过（10s/300ms/0 重试）。
+- 仍未覆盖：真实浏览器执行 `user.js`（登录跳转/DOM 交互）、旧 Chromium、D-01..D-03 的 DOM 断言升级、A1/A2 外专项。

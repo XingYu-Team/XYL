@@ -10,7 +10,7 @@
 | `panel_selftest.mjs` | 旧 `src/server-cs/panel_selftest.mjs` 的**可运行副本**；仅按 DIFFS 把 D-01/D-02/D-03 三条导航断言标记 `SKIP`（原断言文本保留注释），其余断言未改 |
 | `panel_selftest.orig.mjs` | 旧 `panel_selftest.mjs` 逐字节副本（审计对照，不参与运行） |
 | `yggdrasil_selftest.ps1` | 旧 `src/server-cs/yggdrasil_selftest.ps1` 副本；更新文件头注释 + 新增 `-AllowSelfSigned` 传输开关（HTTPS 自签证书用，断言未改；见 §3/§6） |
-| `baseline/*.log` | 基线（2026-12-24）、R2 复跑（01:0x）、R3 复跑（02:24，含 N1 抽检）与 R3b 终验（03:25）的原始输出留档（见 §4/§6/§7/§8） |
+| `baseline/*.log` | 基线（2026-12-24）、R2 复跑（01:0x）、R3 复跑（02:24，含 N1 抽检）、R3b 终验（03:25）与 R5 复跑（10:58，/user 扩展）的原始输出留档（见 §4/§6/§7/§8/§9） |
 | `DIFFS.md` / `README.md` | 差异冻结清单 / 本说明 |
 
 SHA-256（审计对照）：
@@ -162,3 +162,24 @@ Stop-Process -Id $p.Id -Force
 - 证据：`baseline/r3b-20261225-l10n.log`、`r3b-20261225-server-cold.log`、`r3b-20261225-panel.log`、`r3b-20261225-ygg-*.log`。
 - **E-04 仍为顺序约定**：干净部署仍须先 A2（创建 `Steve`）再 A1；本轮按此顺序，A1 section 33 两条断言 PASS。断言未改。
 - 仍未覆盖：导航 D-01..D-03 的 DOM 断言升级；A1/A2 之外的专项（限流阈值跨重启、审计 trailing legacy、N3 等）。门禁只读断言通过不等于写路径/交互全通过。
+
+## 9. R5 复跑（2026-12-25 10:58 构建，/user 个人中心扩展）
+
+- 被测：`build/out`（v0.2.0；`xyl_server.dll` SHA-256 `3B2AEED8594CE8D2A791717C31E5D95F90270A1AF7654446A90F5D202EFDB1A9`，mtime 10:58:13）；发布包 `build/package/XYL-Server-v0.2.0.zip` SHA-256 `71a7c2e82f3720adcdbeba659c20e4d91d54a116845851bba480643f64394b16`，与 `.sha256` 文件一致。
+- 状态说明：`build/out` 在复制前已被其他任务做过 `/user` 冒烟（存在 10:59 的 `admin.password`、`users.json`（uismoke）、`audit.jsonl`、`server-20261225.log`）。本任务**只写临时部署**：复制到 `%TEMP%\xyl-r5-rerun` 后删除这些运行态文件恢复 clean 部署；`build/out` 未被本任务写入（其 10:59 运行态保留原样）。
+- 临时部署：`%TEMP%\xyl-r5-rerun`（285 文件）；17010/17011；HTTPS + 哈希口令 + 自签 `cert.pfx`；**冷启动一次完成**（未 warmup）；顺序 **A2 → A1**。
+- 结果：
+
+| 顺序 | 脚本 | PASS | FAIL | SKIP | 退出码 | 留档 |
+|---|---|---|---|---|---|---|
+| A2 HTTP 17010 | yggdrasil | 38 | 0 | 0 | 0 | `baseline/r5-20261225-ygg-http.log` |
+| A2 HTTPS 17011 + `-AllowSelfSigned` | yggdrasil | 38 | 0 | 0 | 0 | `baseline/r5-20261225-ygg-https.log` |
+| A1（A2 后、cold 同实例） | panel | 465 | 0 | 3 | 0 | `baseline/r5-20261225-panel.log` |
+
+- 冷启动 HTTPS 自检首次通过（`第 1/2 次尝试（单次超时 10000ms，预热 300ms，重试 0 次）...Tls12`）；`security` 的 `tls`/`https-protocol` 均 ok；无 warmup。证据 `baseline/r5-20261225-server-cold.log`。
+- `/user` 扩展抽检（`baseline/r5-20261225-user-check.log`）：
+  - 匿名 `GET /user`：**200** `text/html; charset=utf-8`（4002 字节），17/17 关键元素齐全（`user-center`、`userAvatar`、`userTitle`、`info`、`copyUuid`、`messagesCard`、`skinCard`、`noticeCard`、`statusCard`、`securityCard`、`logout`、`reload`、`pf`、`op`、`np`、`np2`、`pmsg`），引用 `/panel/asset/wwwroot/panel.css`、`panel.js`、`user.js`，ALI=`/api/yggdrasil/`。
+  - `GET /panel/asset/wwwroot/user.js`：**200** `application/javascript`（17984 字节，含 `/api/v1/auth/me`、`XYL.userGet`）；`GET /panel/asset/wwwroot/panel.css`：**200** `text/css`（10083 字节，含 `.user-center`/`.user-avatar`）。
+  - 已登录（`Steve/pw123`，A2 自动注册）：`GET /user` 仍 **200**、17/17 元素；`GET /api/v1/auth/me` 200（username=Steve）；`/api/v1/messages`、`/api/v1/user/skin`、`/api/v1/notice`、`/api/v1/status` 均 200。
+- 无失败原文；SKIP 3 仍为 D-01..D-03；A1 中 `/user` 相关旧断言（`/admin 导航含 href="/user"`、`/user/skin` 页面与 API、`/user/messages` 页面等）未因扩展破坏；未改任何测试脚本/断言。E-04 顺序约定仍适用（本轮按 A2→A1）。
+- 未覆盖：真实浏览器执行 `user.js`（登录跳转、DOM 交互）、旧 Chromium 兼容、导航 D-01..D-03 的 DOM 断言升级、A1/A2 外专项（限流跨重启、审计 trailing legacy、N3）。本轮仅验证服务端 HTML/静态资源/关键 API 可获取。

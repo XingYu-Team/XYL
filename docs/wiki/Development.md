@@ -1,7 +1,7 @@
 # Development
 
 > 面向 **v2 服务端**（`XingYu-Launcher-Server/`，v0.2.0）：最小宿主 + 自研 Web 层 + **运行时插件**。
-> 设计基线：`D:\Backup\Docs\XingYu-Launcher\server\00-goals.md … 07-migration.md`（01 架构/03 契约/05 面板/06 部署为常用）；契约代码：`XingYu.SDK/`；实现约定见 `AGENT-RULES.md`。
+> 设计基线：`D:\Backup\Docs\XingYu-Launcher\server\00-goals.md … 07-migration.md`（01 架构/03 契约/05 面板/06 部署为常用）；**v2 契约权威是 `03-api-contract.md`**（仓库 `docs/API.md` 为 v0.1 历史对照，不再作为 v2 唯一权威）；契约代码：`XingYu.SDK/`；实现约定见 `AGENT-RULES.md`。
 > 旧 C# 服务端的"一个 `FeatureXxx.cs` 反射装配"流程已废弃，仅保留在 [HANDOFF](../HANDOFF.md)（历史归档）。
 
 ## 加一个面板功能的完整流程（v2）
@@ -61,7 +61,7 @@ build\out\xyl_server.exe
 
 - 管理接口：无令牌 401 信封；`Bearer <管理员令牌>` 200。
 - `GET /api/v1/admin/features` 37 条里出现新功能；`/admin/plugins` 中插件 `status=loaded`。
-- 旧 A1（`panel_selftest.mjs`）整套回归尚未在 v2 上复跑；差异清单见 07 §4（D6 功能页导航客户端渲染、D7 新增插件入口、D8 `/auth/login` 为玩家登录），执行时逐条登记，不允许静默跳过。
+- 旧 A1（`panel_selftest.mjs`）门禁已入树 `XingYu-Launcher-Server/tests/` 并跑出基线（R3b：A1 465/0/3、A2 HTTP/HTTPS 各 38/0；先 A2 后 A1）；差异冻结见 `tests/DIFFS.md` 与 07 §4（D6 功能页导航客户端渲染、D7 插件入口、D8 `/auth/login` 玩家登录、D9 测试入树、D10 R3 复跑）；详见本页「测试约定」。
 
 ---
 
@@ -136,4 +136,6 @@ build\out\xyl_server.exe
 - 只有 `XY.CEF.API` 链接 `libcef_dll_wrapper`；exe 是 CEF-free 的。
 - **所有 CEF 的 browser/frame 调用必须在 UI 线程**。从 raw 线程调用请走 `CefPostTask(TID_UI)`。
 - 改 `ui/` 后构建会由 `xyl_ui_sync` 同步到 `build\out\ui`（每次 `cmake --build`）；改 DOM 的 id/class 时同步更新 `src/cef/xyl_client.cpp` 的 `kAutoTestJs`。
+- 客户端只读 CLI（`--version`/`--help`/`--diagnose`，退出码 0/2）见 [Client](Client)「只读 CLI」；不要在 CLI 路径引入 CEF/窗口/网络/写运行数据。
+- **版本号硬编码（backlog）**：客户端 `0.1.0` 硬编码在三处——`src/main/xy_main.cpp`（CLI `kClientVersion`）、`src/main/xyl_command.cpp`（`ClientVersionString`）、`src/main/xyl_launch.cpp`（`launcher_version`）；服务端为 `0.2.0`。统一版本来源（单一常量/构建注入）列为后续项；新增客户端版本输出请复用其中一处，不要新增第四处。
 - 客户端模块与命令见 [Client](Client) 与 `docs/CLIENT-LAYOUT.md`（T01 已更新）。
