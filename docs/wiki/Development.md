@@ -133,9 +133,10 @@ build\out\xyl_server.exe
 ## 客户端开发
 
 - **不要跨 DLL 传 `std::string`/STL 容器**（`/MT` 静态 CRT）。跨模块用 `XY::String` 或调用方缓冲区。
-- 只有 `XY.CEF.API` 链接 `libcef_dll_wrapper`；exe 是 CEF-free 的。
+- 只有 `XingYu.CEF.API` 链接 `libcef_dll_wrapper`；`XYL.exe` 不静态链接任何 XYL DLL、本身 CEF-free（运行时 `LoadLibraryExW` `XYLData\bin\XingYu.Main.dll`，CEF 子进程 `--type=` 同链）。产物名/路径：`XYLData/bin/XingYu.Main.dll`、`XingYu.CEF.API.dll`、`XingYu.Logger.dll`、`XingYu.Core.dll`、`API.OS.dll`；根目录只有 `XYL.exe`（设计权威 `docs/CLIENT-LAYOUT.md` v2 §1/§2.2/§6）。
 - **所有 CEF 的 browser/frame 调用必须在 UI 线程**。从 raw 线程调用请走 `CefPostTask(TID_UI)`。
-- 改 `ui/` 后构建会由 `xyl_ui_sync` 同步到 `build\out\ui`（每次 `cmake --build`）；改 DOM 的 id/class 时同步更新 `src/cef/xyl_client.cpp` 的 `kAutoTestJs`。
+- 改 `ui/` 后构建会由 `xyl_ui_sync` 同步到 `build\out\XYLData\WebUI`（每次 `cmake --build`；scheme 根为 `XYLData/WebUI`，host 仍 `ui`）；改 DOM 的 id/class 时同步更新 `src/cef/xyl_client.cpp` 的 `kAutoTestJs`。
+- 新增客户端路径/产物：DLL 与 CEF 运行时只进 `XYLData/bin`，前端只进 `XYLData/WebUI`，工具 jar 进 `XYLData/Tools`；路径统一走 `API.OS`（`XY::OS::BinDir()/WebUIDir()/ToolsDir()/ConfigDir()/ChromiumDataDir()`），不要自己拼 exe 路径。旧布局（`XY.*.dll` 在 exe 同级）不再使用；旧根目录产物由构建清理 target 处理（`build.cmd clean` 是旧布局升级的标准路径）。
 - 客户端只读 CLI（`--version`/`--help`/`--diagnose`，退出码 0/2）见 [Client](Client)「只读 CLI」；不要在 CLI 路径引入 CEF/窗口/网络/写运行数据。
 - **版本号硬编码（backlog）**：客户端 `0.1.0` 硬编码在三处——`src/main/xy_main.cpp`（CLI `kClientVersion`）、`src/main/xyl_command.cpp`（`ClientVersionString`）、`src/main/xyl_launch.cpp`（`launcher_version`）；服务端为 `0.2.0`。统一版本来源（单一常量/构建注入）列为后续项；新增客户端版本输出请复用其中一处，不要新增第四处。
 - 客户端模块与命令见 [Client](Client) 与 `docs/CLIENT-LAYOUT.md`（T01 已更新）。

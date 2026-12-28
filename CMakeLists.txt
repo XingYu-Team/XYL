@@ -24,8 +24,23 @@ set(USE_SANDBOX OFF CACHE BOOL "Enable CEF sandbox" FORCE)
 set(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} "${CEF_ROOT}/cmake")
 find_package(CEF REQUIRED)
 
-# 所有可执行文件统一输出到 build/out，CEF 运行时文件也复制到此处。
-set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/out")
+# ---- 目标产物布局（整备-A） ----
+#   build/out/XYL.exe                 薄壳（根目录唯一构建产物；.minecraft 仍在 exe 同级）
+#   build/out/XYLData/bin/            5 个客户端 DLL + *.dll.manifest + CEF 运行时 + locales/
+#   build/out/XYLData/WebUI/          ui/ 同步
+#   build/out/XYLData/Tools/          authlib-injector.jar
+#   build/out/XYLData/Plugins/        预留空目录（本轮不产出占位 DLL）
+set(XYL_OUT_DIR "${CMAKE_BINARY_DIR}/out")
+set(XYL_DATA_DIR "${XYL_OUT_DIR}/XYLData")
+set(XYL_BIN_DIR "${XYL_DATA_DIR}/bin")
+set(XYL_WEBUI_DIR "${XYL_DATA_DIR}/WebUI")
+set(XYL_TOOLS_DIR "${XYL_DATA_DIR}/Tools")
+set(XYL_PLUGINS_DIR "${XYL_DATA_DIR}/Plugins")
+
+# 可执行文件（XYL.exe）留在 out 根；各 DLL 在自己的 CMakeLists 里把
+# RUNTIME_OUTPUT_DIRECTORY 覆写为 XYL_BIN_DIR。
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${XYL_OUT_DIR}")
+file(MAKE_DIRECTORY "${XYL_BIN_DIR}" "${XYL_WEBUI_DIR}" "${XYL_TOOLS_DIR}" "${XYL_PLUGINS_DIR}")
 
 # CEF 的 wrapper 与 libcef 全量使用静态 CRT（/MT），本项目必须保持一致，
 # 否则跨静态库边界传递 STL 对象会出现运行期崩溃。
@@ -43,6 +58,37 @@ if(XYL_BUILD_SERVER)
   add_subdirectory(src/server)
 endif()
 if(XYL_BUILD_CLIENT)
+  # 每次构建都确保布局目录存在（out 被清理后也能自动重建）。
+  add_custom_target(xyl_layout_dirs ALL
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+            "${XYL_BIN_DIR}" "${XYL_WEBUI_DIR}" "${XYL_TOOLS_DIR}" "${XYL_PLUGINS_DIR}"
+    COMMENT "创建 XYLData 布局目录（bin/WebUI/Tools/Plugins）"
+    VERBATIM)
+
+  # 构建期清理 out 根目录的旧布局产物（白名单；每次构建执行）。
+  # 目的：防止旧的根目录 libcef.dll / XY.*.dll 抢先被 LoadLibrary 加载。
+  # 只删这里列出的精确路径；绝不碰 .minecraft、XYLData/（含 Config、ChromiumData）、
+  # cache、server.log、users.json 等运行态数据。
+  add_custom_target(xyl_old_layout_cleanup ALL
+    COMMAND ${CMAKE_COMMAND} -E rm -f
+            "${XYL_OUT_DIR}/XY.Main.dll" "${XYL_OUT_DIR}/XY.Main.dll.manifest"
+            "${XYL_OUT_DIR}/XY.CEF.API.dll" "${XYL_OUT_DIR}/XY.CEF.API.dll.manifest"
+            "${XYL_OUT_DIR}/XY.Logger.dll" "${XYL_OUT_DIR}/XY.Logger.dll.manifest"
+            "${XYL_OUT_DIR}/XY.Core.dll" "${XYL_OUT_DIR}/XY.Core.dll.manifest"
+            "${XYL_OUT_DIR}/API.OS.dll" "${XYL_OUT_DIR}/API.OS.dll.manifest"
+            "${XYL_OUT_DIR}/libcef.dll" "${XYL_OUT_DIR}/chrome_elf.dll"
+            "${XYL_OUT_DIR}/chrome_100_percent.pak" "${XYL_OUT_DIR}/chrome_200_percent.pak"
+            "${XYL_OUT_DIR}/resources.pak" "${XYL_OUT_DIR}/icudtl.dat"
+            "${XYL_OUT_DIR}/d3dcompiler_47.dll" "${XYL_OUT_DIR}/libEGL.dll"
+            "${XYL_OUT_DIR}/libGLESv2.dll" "${XYL_OUT_DIR}/snapshot_blob.bin"
+            "${XYL_OUT_DIR}/v8_context_snapshot.bin" "${XYL_OUT_DIR}/vk_swiftshader.dll"
+            "${XYL_OUT_DIR}/vk_swiftshader_icd.json" "${XYL_OUT_DIR}/vulkan-1.dll"
+            "${XYL_OUT_DIR}/authlib-injector.jar"
+    COMMAND ${CMAKE_COMMAND} -E rm -rf
+            "${XYL_OUT_DIR}/locales" "${XYL_OUT_DIR}/ui"
+    COMMENT "清理 out 根目录旧布局产物（白名单）"
+    VERBATIM)
+
   # 拆分后的模块：按依赖顺序
   add_subdirectory(src/api)
   add_subdirectory(src/logger)

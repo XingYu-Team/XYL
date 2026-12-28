@@ -55,10 +55,41 @@ inline std::string ConfigDir() {
   return std::string(buf.data(), len);
 }
 
+// Chromium 数据目录：<exe>/XYLData/Chromium（旧 ChromiumData 会 best-effort 改名迁移）
 inline std::string ChromiumDataDir() {
   std::vector<char> buf(4096, '\0');
   std::size_t len = 0;
   if (!xyos_chromium_data_dir(buf.data(), buf.size(), &len)) {
+    return std::string();
+  }
+  return std::string(buf.data(), len);
+}
+
+// 运行库目录：<exe>/XYLData/bin（XingYu.*.dll + CEF 运行时）
+inline std::string BinDir() {
+  std::vector<char> buf(4096, '\0');
+  std::size_t len = 0;
+  if (!xyos_bin_dir(buf.data(), buf.size(), &len)) {
+    return std::string();
+  }
+  return std::string(buf.data(), len);
+}
+
+// 前端静态资源目录：<exe>/XYLData/WebUI
+inline std::string WebUIDir() {
+  std::vector<char> buf(4096, '\0');
+  std::size_t len = 0;
+  if (!xyos_webui_dir(buf.data(), buf.size(), &len)) {
+    return std::string();
+  }
+  return std::string(buf.data(), len);
+}
+
+// 外部工具目录：<exe>/XYLData/Tools（authlib-injector.jar 等）
+inline std::string ToolsDir() {
+  std::vector<char> buf(4096, '\0');
+  std::size_t len = 0;
+  if (!xyos_tools_dir(buf.data(), buf.size(), &len)) {
     return std::string();
   }
   return std::string(buf.data(), len);

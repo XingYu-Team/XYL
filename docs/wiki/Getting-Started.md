@@ -57,19 +57,24 @@ xyl_server 就绪，监听 127.0.0.1:7010
 build.cmd
 ```
 
-产物在 `build\out\`：
+产物在 `build\out\`（**v2 新布局**，设计权威见 `docs/CLIENT-LAYOUT.md`）：
 
-| 产物 | 作用 |
+| 产物（相对 `build\out\`） | 作用 |
 |---|---|
-| `XYL.exe` | 入口壳，不含 CEF |
-| `XY.Main.dll` | 窗口、`/xyl/*` 命令、启动流程、版本解析 |
-| `XY.CEF.API.dll` | 唯一链接 `libcef_dll_wrapper` 的模块 |
-| `XY.Core.dll` | JSON、`XY::String` |
-| `XY.Logger.dll` | 分级日志 + 轮转 |
-| `API.OS.dll` | 路径/配置/网络/哈希等系统能力 |
-| `ui\` | 面板 UI（`xyl_ui_sync` 目标每次构建同步 `ui/` → `build\out\ui\`） |
+| `XYL.exe`（根目录唯一产物） | 薄壳，不含 CEF；运行时加载 `XYLData\bin\XingYu.Main.dll`（CEF 子进程 `--type=` 同链） |
+| `XYLData\bin\XingYu.Main.dll` | 窗口、`/xyl/*` 命令、启动流程、版本解析、只读 CLI |
+| `XYLData\bin\XingYu.CEF.API.dll` | 唯一链接 `libcef_dll_wrapper` 的模块 |
+| `XYLData\bin\XingYu.Core.dll` | JSON、`XY::String` |
+| `XYLData\bin\XingYu.Logger.dll` | 分级日志 + 轮转 |
+| `XYLData\bin\API.OS.dll` | 路径/配置/网络/哈希等系统能力（名字不变，位置移到 bin） |
+| `XYLData\bin\` 其余 | CEF 运行时（`libcef.dll`、`*.pak`、`icudtl.dat`、`locales\` 等）+ `*.dll.manifest` |
+| `XYLData\WebUI\` | 前端（`xyl_ui_sync` 同步 `ui/` → `XYLData/WebUI`；scheme 根，host 仍 `ui`） |
+| `XYLData\Tools\authlib-injector.jar` | 内置认证注入 jar |
+| `XYLData\Plugins\` | 预留空目录（不实现插件系统、不产占位 DLL） |
+| `XYLData\Config\`、`XYLData\Chromium\`、`.minecraft\` | 配置/日志、CEF 数据（原 ChromiumData）、游戏根（保持在 exe 同级） |
 
-> **改了 `ui/` 记得重新构建**：`ui/` 由独立 ALL 目标 `xyl_ui_sync` 复制到 `build\out\ui`（每次 `cmake --build` 都会同步；只改 ui 无需重新链接 `XYL.exe`，但不要指望不构建就生效）。
+> **改了 `ui/` 记得重新构建**：`ui/` 由独立 ALL 目标 `xyl_ui_sync` 复制到 `build\out\XYLData\WebUI`（每次 `cmake --build` 都会同步；只改 ui 无需重新链接 `XYL.exe`，但不要指望不构建就生效）。
+> **旧布局升级**（≤v0.1.0：`XY.*.dll`/CEF 运行时/`ui/` 在 exe 同级）：用 `build.cmd clean` 重建；构建期会白名单清理旧根目录产物，`ChromiumData` 自动 best-effort 改名为 `Chromium`，`.minecraft` 不动（详见 `docs/CLIENT-LAYOUT.md` §8）。
 
 ## 目录布局
 
@@ -99,9 +104,15 @@ XYL/                        源码
 └─ users.json / skins.json / backups/ / cache/ / audit.jsonl / plugins-state.json …（04 §2）
 
 <客户端 exe 目录>/
-├─ XYLData/Config/          client.json / server.txt / logs/
-├─ XYLData/ChromiumData/    CEF profile
-└─ .minecraft/              游戏根（versions / assets / libraries / instances）
+├─ XYL.exe                  根目录唯一构建产物（薄壳）
+├─ XYLData/
+│  ├─ Config/               client.json / server.txt / logs/（xyl.log、cef.log）
+│  ├─ bin/                  XingYu.*.dll、API.OS.dll、*.manifest、CEF 运行时（libcef.dll/locales/…）
+│  ├─ WebUI/                前端（ui/ 同步产物）
+│  ├─ Tools/                authlib-injector.jar
+│  ├─ Plugins/              预留空目录
+│  └─ Chromium/             CEF user-data-dir（原 ChromiumData，best-effort 重命名）
+└─ .minecraft/              游戏根（versions / assets / libraries / instances；保持在 exe 同级）
 ```
 
 ## 首次跑通的最短路径

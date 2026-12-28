@@ -17,11 +17,11 @@ Yggdrasil / authlib-injector 服务端，附带一个 37 个功能的内置 Web 
 
 | 部分 | 技术栈 | 产物 |
 |---|---|---|
-| 启动器 | C++17 + CEF 109，UI 用 HTML/CSS/JS 承载在自定义协议 `xyl-app://` 下 | `XYL.exe` + 5 个 DLL |
+| 启动器 | C++17 + CEF 109，UI 用 HTML/CSS/JS 承载在自定义协议 `xyl-app://` 下 | `build\out\XYL.exe`（根目录唯一产物）+ `XYLData/`（`bin/` 5 个 DLL + CEF 运行时、`WebUI/`、`Tools/`、`Config/`、`Chromium/`、`Plugins/` 预留） |
 | 服务端（v2） | .NET 10，自研 Web 层（TCP + SslStream，TLS 1.2）+ 运行时插件（9 包） | `XingYu-Launcher-Server\build\out\xyl_server.exe` + `XingYu.*.dll` + `wwwroot/` + `plugins/` |
 | 管理面板 | 插件化面板（PanelCore + 7 个特性插件），零外部依赖、离线可用；导航由 `panel.js` 读 `/panel/nav` 渲染 | `/admin`、`/admin/plugins`、`/admin/*` 等 37 功能页面 |
 
-两端的连接方式：启动器把 `authlib-injector.jar` 以 `-javaagent` 形式注入 Minecraft，
+两端的连接方式：启动器把内置的 `XYLData\Tools\authlib-injector.jar` 以 `-javaagent` 形式注入 Minecraft，
 指向你的服务端；服务端对外提供 `/api/yggdrasil/*` 的 Yggdrasil 协议端点（**没有**根路径 `/authserver/*`）。
 
 ---
@@ -44,6 +44,7 @@ build\out\XYL.exe
 - 服务端默认 `127.0.0.1:7010`（HTTP）；HTTPS 7011 可选：`xyl_server.exe --gen-cert cert.pfx "<口令>" localhost 127.0.0.1` 后配 `server.json` 的 `https` 节（TLS 1.2 fail-closed）。
 - v2 产物是 **self-contained**（含 .NET 运行时），**不需要 `DOTNET_ROOT`**；只有构建时才需要本机 `.NET 10.0.404`（`D:\Backup\dotnet`）。
 - 登录地址栏只填**服务端根地址**（如 `http://127.0.0.1:7010/`），不要带 `/api/yggdrasil/` 后缀。
+- 客户端新布局（v2/S7）：`build\out\` 根目录只有 `XYL.exe`；DLL/CEF 在 `XYLData\bin`、前端在 `XYLData\WebUI`、内置 jar 在 `XYLData\Tools`、CEF 数据在 `XYLData\Chromium`；配置/日志仍在 `XYLData\Config`，游戏根仍为 exe 同级 `.minecraft`。旧布局（≤v0.1.0）升级请 `build.cmd clean`（`docs/CLIENT-LAYOUT.md` §8）。
 
 细节见 [Getting Started](Getting-Started)，包括 Win7 上的工具链要求。
 
@@ -52,7 +53,7 @@ build\out\XYL.exe
 ## 文档导航
 
 - **[Getting Started](Getting-Started)** —— 构建、运行、目录布局、Win7 注意事项（v2 服务端入口）
-- **[Client](Client)** —— 启动器架构、模块拆分、`/xyl/*` 命令、UI 五区（T01 已更新）
+- **[Client](Client)** —— 启动器架构、模块拆分（`XingYu.*` 新名）、v2 新布局/加载链、`/xyl/*` 命令、UI 五区、只读 CLI（设计权威 `docs/CLIENT-LAYOUT.md`）
 - **[Server](Server)** —— v2 服务端结构、插件/热重载、`server.json` 全部配置项
 - **[Panel Features](Panel-Features)** —— 37 个面板功能索引（按用途分组）
 - **[API](API)** —— 对外协议：`/api/v1/*`、`/api/yggdrasil/*` 与 v2 新增管理端点
@@ -74,7 +75,7 @@ v2 服务端设计基线（权威）：`D:\Backup\Docs\XingYu-Launcher\server\00
 | 面板功能 | 37 个（由 7 个 `feat.*` 插件经 `ctx.Feature()` 登记；`/api/v1/admin/features` 返回 37 条） |
 | 服务端 | v2（v0.2.0），9 个插件包全部装载；正式产物冒烟通过（9 包 loaded、features=37、plugins=9） |
 | 服务端编译 | `build-server.cmd` 全量发布通过（Win7 构建机，偶发 CLR 0x80131506 重试 3 次） |
-| 客户端编译 | `cmake --build` 零错误；产物 `build\out\XYL.exe` |
+| 客户端编译 | **新布局构建已通过**（2026-12-28，`build.cmd` Release → `build\out\XYL.exe` + `XYLData/{bin,WebUI,Tools,Plugins}`）；**运行时/CEF/UI 测试由用户手动执行或待用户验证**（详见 `docs/CLIENT-LAYOUT.md` §9） |
 | 回归测试 | v2 尚未入库测试工程；旧 A1（`panel_selftest.mjs`）/A2（`yggdrasil_selftest.ps1`）整套回归与 A3 卸载断言待补（差异见 07 §4 D6–D8） |
 | 目标系统 | Windows 7 SP1 x64 起（开发与验证环境就是 Win7） |
 

@@ -151,7 +151,13 @@ class AppSchemeFactory : public CefSchemeHandlerFactory {
       return MakeTextResponse(403, "XYL: 非法路径\n");
     }
 
-    const std::string full = JoinPath(JoinPath(ExeDir(), "ui"), path);
+    // 新布局：前端静态资源根 = <exe>\\XYLData\\WebUI（URL 仍是 xyl-app://ui/...，host 仅作逻辑标记）
+    const std::string webui_root = XY::OS::WebUIDir();
+    if (webui_root.empty()) {
+      xyl::LogFormat("[dbg] scheme Create: %s -> webui dir unavailable\n", url.c_str());
+      return MakeTextResponse(500, "XYL: WebUI 目录不可用\n");
+    }
+    const std::string full = JoinPath(webui_root, path);
     std::vector<char> data;
     if (!ReadFileBytes(full, data)) {
       xyl::LogFormat("[dbg] scheme Create: %s -> 404 (%s)\n", url.c_str(),

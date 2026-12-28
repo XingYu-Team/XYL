@@ -3,8 +3,10 @@ setlocal enabledelayedexpansion
 
 REM ==========================================================================
 REM  XYL build script (MSVC 2019 BuildTools + Ninja)
-REM  Usage:  build.cmd             build the client (XYL.exe + XY*.dll + ui/ + CEF runtime)
+REM  Usage:  build.cmd             build client: XYL.exe + XYLData\{bin,WebUI,Tools,Plugins}
 REM          build.cmd clean       clean build dir, then rebuild
+REM  Layout: build\out\XYL.exe is the only root artifact; DLLs + CEF runtime go to
+REM          build\out\XYLData\bin, ui -> XYLData\WebUI, authlib -> XYLData\Tools.
 REM  The deprecated legacy C++ server (src/server) is NOT built by default
 REM  (XYL_BUILD_SERVER=OFF). The supported v2 server is built separately:
 REM    XingYu-Launcher-Server\build-server.cmd -> XingYu-Launcher-Server\build\out\xyl_server.exe
@@ -77,6 +79,8 @@ if errorlevel 1 (
 )
 
 echo.
-echo [+] build OK. output dir: %~dp0build\out
+echo [+] build OK. output root: %~dp0build\out
+echo     layout: XYL.exe + XYLData\{bin,WebUI,Tools,Plugins} (old root artifacts cleaned)
 dir /b "%~dp0build\out\*.exe" 2>nul
+if exist "%~dp0build\out\XYLData\bin\XingYu.Main.dll" echo     XingYu.Main.dll: OK
 exit /b 0

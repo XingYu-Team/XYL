@@ -243,6 +243,8 @@ native 通过 `onSuccess(响应正文JSON字符串)` / `onFailure(错误码, 错
 
 **本地目录布局（客户端自行管理）**
 
+> **v0.1 历史布局**：`<exe目录>/mc/` 是 v0.1 客户端路径；v1 起游戏根改为 `.minecraft/`，v2（S7）客户端产物/运行目录为 `XYLData/{Config,bin,WebUI,Tools,Chromium,Plugins}`（根目录仅 `XYL.exe`）——见 `docs/CLIENT-LAYOUT.md` v2 与根 `README.md`；本节其余为 v0.1 历史对照。
+
 ```
 <exe目录>/mc/
   versions/<id>/client.jar
@@ -267,7 +269,7 @@ Java 运行时：`<exe目录>/testdata/jdk17/...`（开发期）或正式目录
 > （注意结尾斜杠，injector 会对该地址发 `GET` 取元数据）。
 > 响应体格式、状态码、错误语义**完全不变**，仅路径加前缀。
 
-客户端启动时注入 `-javaagent:authlib-injector.jar=http://<host>:<port>/api/yggdrasil/`，
+客户端启动时注入 `-javaagent:authlib-injector.jar=http://<host>:<port>/api/yggdrasil/`（**v2 客户端内置 jar 在 `XYLData\Tools\authlib-injector.jar`**；第三方启动器可自备 jar，路径按其实际位置），
 injector 会把 MC 的认证请求改写为本节列出的路径。**这些路径在 `/api/yggdrasil/` 前缀下**，
 且响应是 **Yggdrasil 原生 JSON，不套 `{ok,data}` 信封**。
 

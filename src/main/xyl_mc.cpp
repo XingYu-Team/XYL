@@ -1,7 +1,7 @@
 // XYL 客户端 · Minecraft 版本描述解析与依赖规划
 //
-// 解析器已从 CefParseJSON 换成 XY.Core 的自实现 JSON（xyjson_*），
-// 这样业务层完全不依赖 CEF，exe/XY.Main 都不必链接 libcef_dll_wrapper。
+// 解析器已从 CefParseJSON 换成 XingYu.Core 的自实现 JSON（xyjson_*），
+// 这样业务层完全不依赖 CEF，exe/XingYu.Main 都不必链接 libcef_dll_wrapper。
 #include "xyl_mc.h"
 
 #include <cstring>

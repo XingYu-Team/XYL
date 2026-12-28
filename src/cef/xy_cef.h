@@ -1,4 +1,4 @@
-// XYL · XY.CEF.API.dll —— 对外边界（纯 C，不跨 DLL 传 CEF C++ 类型）
+// XYL · XingYu.CEF.API.dll —— 对外边界（纯 C，不跨 DLL 传 CEF C++ 类型）
 //
 // 生命周期约定（务必按此顺序，CEF 有自己的硬约束）：
 //   void* app = xycef_create_app();
@@ -41,7 +41,7 @@ XYCEF_API void xycef_shutdown();
 
 // ---- 本地命令分发 ----
 // 外部处理器只拿到纯 C 参数与一个 respond 回调，**完全不接触 CEF 类型**，
-// 从而让业务层（XY.Main）不必链接 CEF。
+// 从而让业务层（XingYu.Main）不必链接 CEF。
 //
 // respond(ctx, 1, json)  -> 回调页面 onSuccess
 // respond(ctx, 0, msg)   -> 回调页面 onFailure

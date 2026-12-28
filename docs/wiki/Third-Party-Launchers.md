@@ -30,8 +30,11 @@
 
 ### 2.1 authlib-injector 用法
 
-- 仓库自带 `third_party/authlib-injector.jar`（第三方组件，AGPLv3；也可用 HMCL/PCL2 自带的版本，建议 1.2.8 或更新）。
-- 手动注入形式：`-javaagent:authlib-injector.jar=http://<host>:7010/`（填**根地址**，injector 读 `GET /` 的 ALI 头自动转到 `/api/yggdrasil/`）或 `-javaagent:authlib-injector.jar=http://<host>:7010/api/yggdrasil/`（直接填 API 基址）。
+- **jar 来源与位置（三种）**：
+  1. 仓库源文件：`third_party/authlib-injector.jar`（第三方组件，AGPLv3）；
+  2. **XYL 客户端内置份**：构建后位于 `XYLData\Tools\authlib-injector.jar`（客户端启动 MC 时注入该路径）；
+  3. **第三方启动器自备**：HMCL/PCL2 通常自带或自动下载 authlib-injector（建议 1.2.8 或更新），也可自备任意路径的 jar。**不要把下面的 `-javaagent` 示例写死为 XYL 的 `XYLData\Tools` 路径**——用启动器自己的 jar 或其配置的路径即可。
+- 手动注入形式（`<jar 所在目录>` 按实际替换）：`-javaagent:<jar 所在目录>\authlib-injector.jar=http://<host>:7010/`（填**根地址**，injector 读 `GET /` 的 ALI 头自动转到 `/api/yggdrasil/`）或 `-javaagent:<jar 所在目录>\authlib-injector.jar=http://<host>:7010/api/yggdrasil/`（直接填 API 基址）。XYL 客户端内置份可用 `-javaagent:<exe 目录>\XYLData\Tools\authlib-injector.jar=…`。
 - XYL 客户端/旧记录已实测 authlib-injector 1.2.8 走根地址 + ALI 跳转（`[INFO] Authentication server: http://127.0.0.1:7010/` → `Redirect to: .../api/yggdrasil/`；见 `docs/API.md` §8.1）；**本次未重新执行真实 Minecraft/injector 启动**（见 §6 验证范围）。
 - **HTTPS 与自签证书**：第三方启动器里的 Java 进程走 **JVM 信任库**（不是 Windows 的 WinINet/系统证书库）。若启用 HTTPS + 自签 `cert.pfx`，需要把证书导入启动器所用 JVM 的 `cacerts`（`keytool -importcert`）或改用受信任 CA/反向代理；否则启动器会报 TLS/证书不受信任（XYL 客户端走 WinINet，需在 **Windows 系统**信任，两者信任来源不同）。客户端/服务端**不提供关闭证书校验的开关**。
 - 同机/内网可用 HTTP（默认只监听 `127.0.0.1`）；跨机暴露请走反向代理或启用 HTTPS，并配置 `trustedProxies`（见 [Security & Deployment](Security-and-Deployment)）。
@@ -45,7 +48,7 @@
 1. 打开启动器 → 「账户」/左上角账户区域 → **添加账户** → 选择 **外置登录（authlib-injector）**。
 2. 「认证服务器」填服务端地址：推荐 `http://<host>:7010/`（根，靠 ALI 自动转）；若该版本要求 API 地址，则填 `http://<host>:7010/api/yggdrasil/`。
 3. 输入用户名/密码 → 登录 → 在角色列表选择该角色（只有一个）→ 设为当前账户。
-4. 启动器若提示“需要安装 authlib-injector”：允许其下载/使用自带 jar；或手动把 `third_party/authlib-injector.jar` 放到启动器要求的位置。
+4. 启动器若提示“需要安装 authlib-injector”：允许其下载/使用自带 jar；或手动放一份 jar 到启动器要求的位置——源文件 `third_party/authlib-injector.jar`，XYL 客户端内置份在 `XYLData\Tools\authlib-injector.jar`（不要覆盖 XYL 的安装目录；复制到启动器自己的目录即可）。
 
 **PCL2 / PCL2 CE（典型）**
 
@@ -211,4 +214,4 @@ curl -s -o /dev/null -w "%{http_code}\n" -X POST "$BASE/authserver/authenticate"
 
 - [API](API) —— `/api/v1/*`、`/api/yggdrasil/*` 端点与错误体；[Server](Server) —— `server.json`/端点/插件；[Security & Deployment](Security-and-Deployment) —— HTTPS/反代/限流；[Troubleshooting](Troubleshooting) —— 登录/皮肤/端口问题。
 - v2 契约基线：`D:\Backup\Docs\XingYu-Launcher\server\03-api-contract.md` §1.3/§1.4；`docs/API.md` 为 v0.1 历史字段对照（顶部有 v2 差异横幅）。
-- authlib-injector 官方行为（ALI/外置登录/材质）与其 AGPLv3 许可：见 `third_party/authlib-injector.jar` 及上游项目文档；本项目只把它作为可选运行时组件原样分发。
+- authlib-injector 官方行为（ALI/外置登录/材质）与其 AGPLv3 许可：源文件 `third_party/authlib-injector.jar`、XYL 客户端内置位置 `XYLData\Tools\authlib-injector.jar` 及上游项目文档；本项目只把它作为可选运行时组件原样分发。

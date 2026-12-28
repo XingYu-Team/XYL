@@ -13,6 +13,7 @@ target_compile_features(API.OS PRIVATE cxx_std_17)
 set_target_properties(API.OS PROPERTIES
   MSVC_RUNTIME_LIBRARY "MultiThreaded"
   OUTPUT_NAME "API.OS"
+  RUNTIME_OUTPUT_DIRECTORY "${XYL_BIN_DIR}"
 )
 
 target_compile_definitions(API.OS PRIVATE

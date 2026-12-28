@@ -41,6 +41,18 @@ Failed to load [...\hostfxr.dll], HRESULT: 0x800700C1
 
 ---
 
+## 客户端起不来 / 闪退 / 白屏（v2 新布局）
+
+- **弹框提示找不到 `XYLData\\bin\\XingYu.Main.dll`，或 `LoadLibraryEx` 失败（含路径 + `GetLastError`）**：
+  - 确认用当前源码 `build.cmd`（旧布局升级先 `build.cmd clean`）完整构建；`build/out/` 根目录只应有 `XYL.exe`，`XYLData/bin/` 应有 `XingYu.Main.dll`、`XingYu.CEF.API.dll`、`XingYu.Logger.dll`、`XingYu.Core.dll`、`API.OS.dll` 及 CEF 运行时。
+  - 不要从旧布局只复制 `XYL.exe`；旧 `XY*.dll` 已不再使用（v2 改名为 `XingYu.*`，且都在 `XYLData/bin`）。移动/分发程序要整目录带上 `XYL.exe` + `XYLData/` + `.minecraft/`。
+  - 排查杀软隔离/误删 `XYLData`，或只拷贝了 exe 没带 `XYLData`。
+- **白屏 / scheme 加载失败 / CEF 无法启动**：
+  - CEF 运行时必须在 `XYLData/bin`（`libcef.dll`、`*.pak`、`icudtl.dat`、`locales/`（即 `bin/locales`）、swiftshader 等）；前端必须在 `XYLData/WebUI`（scheme 根）。
+  - 根目录若残留**旧布局的 `libcef.dll`**（升级没 clean 干净），可能被抢先加载；执行 `build.cmd clean`（构建期清理 target 按白名单删除旧根目录产物，并保留 `.minecraft`/`XYLData/Config`/`ChromiumData` 等）。
+  - 看 `XYLData/Config/logs/xyl.log` 与 `cef.log`；`XYL.exe --diagnose` 可确认 `exeDir`/`dataDir`/`logPath`/`cefVersion`（`cefVersion` 从 `XYLData/bin/libcef.dll` 读取）。
+- **旧布局升级（≤v0.1.0）**：不做全量自动迁移——`build.cmd clean` 重建；首次启动把 `XYLData/ChromiumData` **best-effort** 改名为 `XYLData/Chromium`；`.minecraft`、配置/日志不动。详见 `docs/CLIENT-LAYOUT.md` §8。
+
 ## 浏览器打不开 https 端口：`ERR_SSL_VERSION_OR_CIPHER_MISMATCH`
 
 ⚠️ 这是 Win7 上最容易踩的坑（旧版 Kestrel 与 v2 自研 Web 层都踩过同一根因）。
@@ -157,7 +169,7 @@ Get-Process VBCSCompiler | Stop-Process -Force
 
 ## 改了 `ui/` 却没生效
 
-`ui/` 由独立 ALL 目标 `xyl_ui_sync` 在每次 `cmake --build` 时同步到 `build\out\ui\`（不需要重新链接 `XYL.exe`，但**必须触发一次构建/同步**；不要直接改 `build\out\ui`，下次构建会被覆盖）。
+`ui/` 由独立 ALL 目标 `xyl_ui_sync` 在每次 `cmake --build` 时同步到 `build\out\XYLData\WebUI\`（v2 新布局；不再输出 `build\out\ui\`，scheme 根为 `XYLData/WebUI`）。不需要重新链接 `XYL.exe`，但**必须触发一次构建/同步**；不要直接改 `build\out\XYLData\WebUI`，下次构建会被覆盖。
 
 ---
 

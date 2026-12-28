@@ -30,8 +30,15 @@ XYOS_API bool xyos_utf8_to_wide(const char* s, wchar_t* buf, size_t cap,
 XYOS_API bool xyos_exe_dir(char* buf, size_t cap, size_t* out_len);
 // <exe>/XYLData/Config  （会自动创建）
 XYOS_API bool xyos_config_dir(char* buf, size_t cap, size_t* out_len);
-// <exe>/XYLData/ChromiumData  （会自动创建，供 CEF user-data-dir 使用）
+// <exe>/XYLData/Chromium  （会自动创建，供 CEF user-data-dir 使用；
+// 旧 ChromiumData 存在而 Chromium 不存在时 best-effort 改名迁移，失败不阻断）
 XYOS_API bool xyos_chromium_data_dir(char* buf, size_t cap, size_t* out_len);
+// <exe>/XYLData/bin  （运行库目录：XingYu.*.dll + CEF 运行时；会自动创建）
+XYOS_API bool xyos_bin_dir(char* buf, size_t cap, size_t* out_len);
+// <exe>/XYLData/WebUI  （前端静态资源；会自动创建）
+XYOS_API bool xyos_webui_dir(char* buf, size_t cap, size_t* out_len);
+// <exe>/XYLData/Tools  （外部工具，如 authlib-injector.jar；会自动创建）
+XYOS_API bool xyos_tools_dir(char* buf, size_t cap, size_t* out_len);
 XYOS_API bool xyos_join(const char* a, const char* b, char* buf, size_t cap,
                         size_t* out_len);
 XYOS_API bool xyos_ensure_dir(const char* path);

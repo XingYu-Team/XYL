@@ -1,4 +1,4 @@
-// XY.Main.dll —— 程序编排与主窗口宿主实现
+// XingYu.Main.dll —— 程序编排与主窗口宿主实现
 #define XY_MODULE_MAIN
 #define XYL_SHARED_BUILD
 
@@ -24,7 +24,7 @@
 
 namespace xyl {
 
-// printf 风格日志：格式化后交给 XY.Logger（失败时仍会镜像到 stdout）。
+// printf 风格日志：格式化后交给 XingYu.Logger（失败时仍会镜像到 stdout）。
 // 必须 flush=true：stdout 被重定向到文件时是全缓冲，不刷就看不到输出
 // （这也是原先每个 printf 后面都跟 fflush(stdout) 的原因）。
 void LogFormat(const char* fmt, ...) {
@@ -65,7 +65,7 @@ const int kDefaultHeight = 560;
 
 HINSTANCE g_instance = nullptr;
 HWND g_main_hwnd = nullptr;
-// CEF 的 App/Client 现在由 XY.CEF.API 内部持有，这里不再直接访问。
+// CEF 的 App/Client 现在由 XingYu.CEF.API 内部持有，这里不再直接访问。
 
 void Log(const char* text) {
   xyl::LogFormat("%s\n", text);
@@ -315,7 +315,7 @@ bool HostCreateMainWindow() {
   ShowWindow(g_main_hwnd, SW_SHOW);
   UpdateWindow(g_main_hwnd);
 
-  // CEF 的浏览器创建与生命周期都在 XY.CEF.API 内完成
+  // CEF 的浏览器创建与生命周期都在 XingYu.CEF.API 内完成
   const bool created = xycef_create_main_browser(g_main_hwnd, kStartUrl);
   if (!created) {
     Log("[x] xycef_create_main_browser failed");
@@ -486,7 +486,7 @@ bool HostIsMaximized() {
 // ---------------------- 只读 CLI（R5：--version / --help / --diagnose） ----------------------
 // 铁律：
 //   · 在日志初始化、CEF 子进程分流、单实例互斥、窗口创建之前解析并退出；
-//   · 不加载/不初始化 CEF、不建窗口、不联网、不写运行数据（只读 exe 路径与 libcef.dll 文件版本）；
+//   · 不加载/不初始化 CEF、不建窗口、不联网、不写运行数据（只读 exe 路径与 XYLData\bin\libcef.dll 文件版本）；
 //   · 无参数或非选项参数（如被拖入的文件路径）保持原 GUI 启动；
 //   · CEF 子进程（命令行含 --type=...）直接放行到原流程，不能当未知参数拒绝。
 namespace cli {
@@ -596,13 +596,14 @@ std::string JsonEscapeText(const std::string& in) {
   return out;
 }
 
-// 只读 libcef.dll 的文件版本（四段数字）；缺库/缺文件返回空串（调用方写 "unknown"）。
-// 动态取 version.dll 的导出，避免为 CLI 给 XY.Main 增加 version.lib 链接依赖。
+// 只读 <exe>\XYLData\bin\libcef.dll 的文件版本（四段数字）；缺库/缺文件返回空串（调用方写 "unknown"）。
+// 动态取 version.dll 的导出，避免为 CLI 给 XingYu.Main 增加 version.lib 链接依赖。
 std::string ReadLibCefVersion(const std::wstring& exe_dir) {
   if (exe_dir.empty()) {
     return std::string();
   }
-  const std::wstring path = exe_dir + L"\\libcef.dll";
+  // 新布局：CEF 运行时在 XYLData\bin（根目录不再放 libcef.dll）。
+  const std::wstring path = exe_dir + L"\\XYLData\\bin\\libcef.dll";
   HMODULE ver = ::LoadLibraryW(L"version.dll");
   if (ver == nullptr) {
     return std::string();
@@ -712,7 +713,7 @@ std::string HelpText() {
   text += "  XYL.exe --version          打印版本（格式: XYL <version>）\n";
   text += "  XYL.exe --help             显示本帮助\n";
   text += "  XYL.exe --diagnose         输出诊断 JSON（单行，stdout）\n\n";
-  text += "只读命令不启动 CEF / 不创建窗口 / 不联网 / 不写运行数据（仅读取 libcef.dll 文件版本）。\n";
+  text += "只读命令不启动 CEF / 不创建窗口 / 不联网 / 不写运行数据（仅读取 XYLData\\bin\\libcef.dll 文件版本）。\n";
   text += "诊断字段: clientVersion, cefVersion, logPath, cefLogPath, dataDir, exeDir\n";
   text += "（clientVersion/cefVersion/logPath/cefLogPath 与运行期 /xyl/diag/info 对齐）。\n\n";
   text += "退出码: 0=成功；2=未知参数或用法错误。\n";
@@ -770,7 +771,7 @@ bool TryRun(int& exit_code) {
 
 }  // namespace xyl
 
-// XY.Main.dll 的入口点：由 XYL.exe 的 wWinMain 调用。
+// XingYu.Main.dll 的入口点：由 XYL.exe 的 wWinMain 调用。
 // 参数用 void* 传 HINSTANCE，避免跨 DLL 暴露 Windows 头。
 extern "C" XYMAIN_API int xylmain_run(void* hinstance_raw) {
   HINSTANCE hInstance = static_cast<HINSTANCE>(hinstance_raw);
@@ -788,7 +789,7 @@ extern "C" XYMAIN_API int xylmain_run(void* hinstance_raw) {
   // 日志：写入 XYLData/Config/logs/xyl.log，同时镜像到 stdout。
   XY::Log::Init();
 
-  // 子进程（GPU / renderer / utility）在此分流。CEF 调用全部封装在 XY.CEF.API 内，
+  // 子进程（GPU / renderer / utility）在此分流。CEF 调用全部封装在 XingYu.CEF.API 内，
   // 因此 exe 自身不引用任何 CEF 类型、也不必链接 libcef_dll_wrapper。
   const int child_exit_code = xycef_execute_process(hInstance);
   if (child_exit_code >= 0) {
@@ -853,7 +854,7 @@ extern "C" XYMAIN_API int xylmain_run(void* hinstance_raw) {
     // 单实例保护就形同失效。
   }
 
-  // Chromium 数据目录：XYLData/ChromiumData（由 API.OS 自动创建）
+  // Chromium 数据目录：XYLData/Chromium（由 API.OS 自动创建；旧 ChromiumData 会 best-effort 改名迁移）
   const std::string chromium_dir = XY::OS::ChromiumDataDir();
 
   if (!xycef_initialize(hInstance, chromium_dir.c_str(), "zh-CN")) {
@@ -863,7 +864,7 @@ extern "C" XYMAIN_API int xylmain_run(void* hinstance_raw) {
 
   xyl::Log("[boot] CefInitialize returned, entering message loop");
 
-  // 注册启动器业务命令（/xyl/launch）。窗口控制命令由 XY.CEF.API 内部处理。
+  // 注册启动器业务命令（/xyl/launch）。窗口控制命令由 XingYu.CEF.API 内部处理。
   xycef_set_local_command_handler(&xyl_launch_command, nullptr);
 
   xyl::RunParseSelfTest();
@@ -889,7 +890,7 @@ extern "C" XYMAIN_API int xylmain_run(void* hinstance_raw) {
 
   // 用 TerminateProcess 直接结束进程，跳过 CRT 退出序列与所有静态析构。
   // 为什么不走正常 return：
-  // 1) 不调 CefShutdown —— 它实测会无限阻塞，且唯一价值只是 ChromiumData
+  // 1) 不调 CefShutdown —— 它实测会无限阻塞，且唯一价值只是 Chromium
   //    的干净 flush（等价于用户长期手敲 taskkill /F 的后果，下次启动走崩溃恢复）；
   // 2) 连 `return 0` 都不安全：wWinMain 返回后 CRT 退出还要跑所有 DLL 的
   //    静态析构 / DllMain detach，未经 CefShutdown 的 libcef 静态对象会卡死退出

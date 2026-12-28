@@ -2,9 +2,9 @@
 //
 // 本模块属于业务层，**不接触任何 CEF 类型**：
 //   - 日志推送用 xycef_push_log
-//   - 命令响应用 XY.CEF.API 提供的 respond 回调
+//   - 命令响应用 XingYu.CEF.API 提供的 respond 回调
 //   - 服务端信封 {ok,data} 的 data 段用字符串平衡括号提取，不引入 JSON 库
-// 这样 XY.Main 不需要链接 CEF。
+// 这样 XingYu.Main 不需要链接 CEF。
 #include "xyl_command.h"
 
 #include <windows.h>
@@ -444,7 +444,7 @@ std::vector<JavaCandidate> ProbeJavaCandidates() {
     }
 
     // 5) 注册表 HKLM\SOFTWARE\JavaSoft\Java Runtime Environment / Java Development Kit
-    //    本次**跳过**：XY.Main 的 CMake 里没有链接 advapi32.lib（只有 API.OS 链了），
+    //    本次**跳过**：XingYu.Main 的 CMake 里没有链接 advapi32.lib（只有 API.OS 链了），
     //    而本任务禁止改 CMakeLists.txt，硬调 RegOpenKeyExW 会给本 DLL 留下未解析
     //    符号的链接风险；另外 32 位进程还需 KEY_WOW64_64KEY 才能看到 64 位 JDK，
     //    收益不高。需要的机器上靠 JAVA_HOME 或 ProgramFiles 扫描即可覆盖。
@@ -1394,15 +1394,16 @@ struct LaunchGuard {
 // 客户端版本：目前与 BuildArguments 的 launcher_version 同值；后续若集中版本常量再统一。
 std::string ClientVersionString() { return "0.1.0"; }
 
-// 日志目录/文件：与 XY.Logger（xyl.log）和 XY.CEF.API（cef.log）的实际落点一致。
+// 日志目录/文件：与 XingYu.Logger（xyl.log）和 XingYu.CEF.API（cef.log）的实际落点一致。
 std::string LogsDirPath() { return xyl::JoinPath(XY::OS::ConfigDir(), "logs"); }
 std::string LogFilePath() { return xyl::JoinPath(LogsDirPath(), "xyl.log"); }
 std::string CefLogFilePath() { return xyl::JoinPath(XY::OS::ConfigDir(), "cef.log"); }
 
-// 取 libcef.dll 的文件版本（四段数字）。用 GetProcAddress 动态取 version.dll 的导出，
-// 避免仅为此给 XY.Main 增加 version.lib 链接依赖；缺库/缺文件返回空串。
+// 取 <exe>\XYLData\bin\libcef.dll 的文件版本（四段数字）。用 GetProcAddress 动态取 version.dll 的导出，
+// 避免仅为此给 XingYu.Main 增加 version.lib 链接依赖；缺库/缺文件返回空串。
 std::string ReadLibCefVersion() {
-  const std::string path = xyl::JoinPath(xyl::ExeDir(), "libcef.dll");
+  const std::string path = xyl::JoinPath(
+      xyl::JoinPath(xyl::JoinPath(xyl::ExeDir(), "XYLData"), "bin"), "libcef.dll");
   const std::wstring wpath = xyl::Utf8ToWide(path);
   if (wpath.empty()) {
     return std::string();
@@ -1704,7 +1705,7 @@ extern "C" int xyl_launch_command(const char* path, const char* body,
               "\"message\":\"无法确定日志目录\"}}");
       return 1;
     }
-    // 日志目录由 XY.Logger 启动时创建；这里再确保一次（缺失时 Explorer 会打开父目录）。
+    // 日志目录由 XingYu.Logger 启动时创建；这里再确保一次（缺失时 Explorer 会打开父目录）。
     XY::OS::EnsureDir(dir);
     const std::wstring wdir = xyl::Utf8ToWide(dir);
     // 用 explorer.exe 打开目录：不引入 shell32.lib 链接依赖，且不打开控制台窗口。

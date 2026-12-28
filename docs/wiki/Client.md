@@ -1,24 +1,44 @@
 # Client（启动器）
 
 C++17 + CEF 109。UI 是普通 HTML/CSS/JS，通过自定义协议 `xyl-app://` 加载——所以改界面不需要重编 C++。
+产物布局自 S7 起为 **v2 新布局**（`XYLData/` 集中 DLL/CEF/WebUI/Tools，根目录只留 `XYL.exe`）；设计权威见 `docs/CLIENT-LAYOUT.md`（§1 布局 / §2.2 加载链 / §5 路径 / §8 迁移）。
 
-## 模块拆分
+## 模块拆分（v2 命名）
 
-| 模块 | 大小量级 | 职责 |
+| 模块 | 位置 | 职责 |
 |---|---|---|
-| `XYL.exe` | 88 KB | 入口壳：`wWinMain` → `xylmain_run()`。**不含 CEF** |
-| `XY.Main.dll` | ~330 KB | 窗口、`/xyl/*` 命令、启动流水线、版本 JSON 解析 |
-| `XY.CEF.API.dll` | ~600 KB | **唯一**链接 `libcef_dll_wrapper` 的模块 |
-| `XY.Core.dll` | ~200 KB | `XY::String`、JSON 解析 |
-| `XY.Logger.dll` | ~285 KB | 分级日志、8MB 轮转 |
-| `API.OS.dll` | ~170 KB | 路径、配置、WinINet（RPC + 下载，系统代理）、SHA1、文件 |
+| `XYL.exe` | 根目录（唯一构建产物） | 薄壳：`wWinMain` 计算 exe 目录 → `SetDllDirectoryW(<exe>\XYLData\bin)` → `LoadLibraryExW(<exe>\XYLData\bin\XingYu.Main.dll, NULL, LOAD_WITH_ALTERED_SEARCH_PATH)` → `GetProcAddress("xylmain_run")` → 调用。**不静态链接任何 XYL DLL、不含 CEF**；CEF 子进程以 `XYL.exe --type=...` 重入同一链 |
+| `XingYu.Main.dll`（原 `XY.Main.dll`） | `XYLData/bin/` | 窗口、`/xyl/*` 命令、启动流水线、版本 JSON 解析、只读 CLI |
+| `XingYu.CEF.API.dll`（原 `XY.CEF.API.dll`） | `XYLData/bin/` | **唯一**链接 `libcef_dll_wrapper` 的模块（app/client/scheme/rpc/窗口控制） |
+| `XingYu.Core.dll`（原 `XY.Core.dll`） | `XYLData/bin/` | `XY::String`、JSON 解析 |
+| `XingYu.Logger.dll`（原 `XY.Logger.dll`） | `XYLData/bin/` | 分级日志、8MB 轮转 |
+| `API.OS.dll` | `XYLData/bin/`（名字不变） | 路径、配置、WinINet（RPC + 下载，系统代理）、SHA1、文件 |
 
 两条必须遵守的跨模块约定：
 
 1. **`/MT` 静态 CRT，绝不跨 DLL 边界传 `std::string` 或 STL 容器**。跨模块一律用头文件级的
    `XY::String`，或用"调用方提供缓冲区 / 模块自己分配自己释放"。
-2. **只有 `XY.CEF.API` 碰 CEF**。`CefExecuteProcess` / `CefRunMessageLoop` 都封装成
-   `xycef_*` 由它导出，exe 完全 CEF-free。
+2. **只有 `XingYu.CEF.API` 碰 CEF**。`CefExecuteProcess` / `CefRunMessageLoop` 都封装成
+   `xycef_*` 由它导出；`XYL.exe` 连 `XingYu.*` DLL 都不静态依赖（动态加载）。`XingYu.Core` 不得反向依赖 `XingYu.CEF.API`；任何模块不得依赖 exe；不得循环依赖。
+
+## 目录布局（v2 新布局）
+
+```text
+<安装目录>/
+  XYL.exe                      根目录唯一构建产物（薄壳）
+  XYLData/
+    Config/                    client.json、logs/xyl.log、cef.log（路径不变）
+    bin/                       XingYu.Main.dll、XingYu.CEF.API.dll、API.OS.dll、XingYu.Logger.dll、XingYu.Core.dll、
+                               *.dll.manifest、CEF 运行时（libcef.dll/*.pak/icudtl.dat/locales/swiftshader/…）
+    WebUI/                     前端（由 ui/ 每次构建同步；scheme 根；URL host 仍 ui：xyl-app://ui/index.html）
+    Plugins/                   预留空目录（本轮不实现插件系统、不产出占位 DLL）
+    Tools/                     authlib-injector.jar（内置认证注入 jar）
+    Chromium/                  CEF user-data-dir（原 ChromiumData，首次启动 best-effort 重命名）
+  .minecraft/                  游戏根（保持在 exe 同级不动）
+```
+
+- 构建：`build.cmd`（CMake/Ninja/VS2019）；`ui/` 由 `xyl_ui_sync` 同步到 `XYLData/WebUI`；旧根目录产物由构建期清理 target 按白名单删除（防旧 `libcef.dll` 抢先加载）。旧布局（≤v0.1.0：`XY.*.dll`/CEF 运行时/`ui/` 在 exe 同级）**建议 `build.cmd clean`** 迁移；详见 `docs/CLIENT-LAYOUT.md` §8。
+- 配置/日志路径、`.minecraft` 位置、`--diagnose` 字段名与语义均不变；`cefVersion` 改从 `XYLData\bin\libcef.dll` 读取。
 
 ## 页面 ↔ native 的通道
 
@@ -63,7 +83,7 @@ C++17 + CEF 109。UI 是普通 HTML/CSS/JS，通过自定义协议 `xyl-app://` 
    sha1 只在"体积未知"时算（`kVerifyAssetSha1OnSizeMatch` 可切严格模式）。
    下载失败**立即删半截文件**——`xyos_download_file` 是 `CREATE_ALWAYS` 直写目标，不能指望它内部清理。
 5. **JVM 参数注入**：`java.exe -XmxNNN M -XmsNNN M [自定义] [jvm_template 原有] -cp ... 主类`。
-   只在最前面加覆盖项，不改写版本 JSON 里的参数。
+   只在最前面加覆盖项，不改写版本 JSON 里的参数；authlib-injector 用 `<exe>\XYLData\Tools\authlib-injector.jar` 作为 `-javaagent`（v2 新布局的内置位置）。
 6. **退出码监控**：进程句柄交给独立的 `ProcessWatcher` 线程（与读 stdout 的 `PipeReaderThread` 句柄严格二分），
    退出码带中文解释（`0xC0000005 访问冲突` 等），同时写日志并推 `window.__xylGameExit`。
 7. **启动互斥**：`/xyl/launch` 是"先回响应再干活"，UI 侧按钮会立刻复位，所以 native 侧加了
@@ -74,7 +94,7 @@ C++17 + CEF 109。UI 是普通 HTML/CSS/JS，通过自定义协议 `xyl-app://` 
 
 ## 只读 CLI（自动化/排障）
 
-`XYL.exe` 在日志初始化、CEF 子进程分流、单实例互斥与窗口创建**之前**解析只读命令并退出：**不加载 CEF、不建窗口、不联网、不写运行数据**（只读取 exe 路径与 `libcef.dll` 文件版本）；无参数/非选项参数（如拖入的文件路径）保持原 GUI 行为；CEF 子进程的 `--type=...` 参数直接放行。
+`XYL.exe` 在（动态加载 `XingYu.Main.dll` 之后的）日志初始化、CEF 子进程分流、单实例互斥与窗口创建**之前**解析只读命令并退出：**不加载 CEF、不建窗口、不联网、不写运行数据**（只读取 exe 路径与 `XYLData/bin/libcef.dll` 文件版本）；无参数/非选项参数（如拖入的文件路径）保持原 GUI 行为；CEF 子进程的 `--type=...` 参数直接放行。
 
 | 命令 | stdout | 退出码 |
 |---|---|---|
@@ -83,7 +103,7 @@ C++17 + CEF 109。UI 是普通 HTML/CSS/JS，通过自定义协议 `xyl-app://` 
 | `XYL.exe --diagnose` | **单行 JSON**（字段见下） | 0 |
 | `XYL.exe --version extra` 或任意未知选项 | stderr：`XYL: 未知参数: <arg>` + 简短用法 | **2** |
 
-`--diagnose` JSON 字段：`clientVersion`（`0.1.0`）、`cefVersion`（`libcef.dll` 文件版本；读不到为 `unknown`）、`logPath`（`<exeDir>\XYLData\Config\logs\xyl.log`）、`cefLogPath`（`<exeDir>\XYLData\Config\cef.log`）、`dataDir`（`<exeDir>\XYLData`）、`exeDir`；`clientVersion/cefVersion/logPath/cefLogPath` 与运行期 `/xyl/diag/info` 对齐。
+`--diagnose` JSON 字段：`clientVersion`（`0.1.0`）、`cefVersion`（从 `XYLData\bin\libcef.dll` 读取的文件版本；读不到为 `unknown`）、`logPath`（`<exeDir>\XYLData\Config\logs\xyl.log`）、`cefLogPath`（`<exeDir>\XYLData\Config\cef.log`）、`dataDir`（`<exeDir>\XYLData`）、`exeDir`；`clientVersion/cefVersion/logPath/cefLogPath` 与运行期 `/xyl/diag/info` 对齐。
 
 - 例：`XYL.exe --diagnose` → `{"clientVersion":"0.1.0","cefVersion":"109.1.18.0","logPath":"D:\\Backup\\XYL\\build\\out\\XYLData\\Config\\logs\\xyl.log","cefLogPath":"D:\\Backup\\XYL\\build\\out\\XYLData\\Config\\cef.log","dataDir":"D:\\Backup\\XYL\\build\\out\\XYLData","exeDir":"D:\\Backup\\XYL\\build\\out"}`（实测值，字段顺序固定；路径随 exe 位置变化）。
 - 自动化：`$d = & .\XYL.exe --diagnose | ConvertFrom-Json`（PowerShell）。
@@ -93,7 +113,8 @@ C++17 + CEF 109。UI 是普通 HTML/CSS/JS，通过自定义协议 `xyl-app://` 
 
 - 导航的"下载"/"服务器"两区仍是占位；**更多页已实现诊断**（版本/日志路径/打开日志目录/复制诊断信息/刷新）；不含诊断 zip 导出、CEF 主框架加载失败重试页/渲染进程崩溃处理、顶层异常兜底、窗口尺寸/位置持久化（backlog）。
 - 启动流水线的下载/校验已有进度卡、失败重试 3 次与**取消**（`/xyl/launch/cancel`，见「启动流水线」§9），但仍无**断点续传 / 并发**（下载层 `CREATE_ALWAYS` 直写、无 Range/206；全局 `g_download_ctx` 单例，并发前需改为每下载上下文）。
-- 游戏根目录实际为 `<exe目录>/.minecraft`（`src/main/xyl_launch.h` 的 `GameRoot` 注释仍写旧的 `mc/`，以 `xyl_launch.cpp` 实现为准）。
+- 游戏根目录实际为 `<exe目录>/.minecraft`（`src/main/xyl_launch.h` 的 `GameRoot` 注释仍写旧的 `mc/`，以 `xyl_launch.cpp` 实现为准）；`.minecraft` 在 v2 新布局中保持 exe 同级不动。
+- **布局迁移**：旧布局（≤v0.1.0）→ v2 新布局不做全量自动迁移——`ChromiumData→Chromium` 为 best-effort 自动重命名，其余靠 `build.cmd clean`；构建期白名单清理旧根目录产物；`.minecraft`/`XYLData/Config` 不动（`docs/CLIENT-LAYOUT.md` §8）。
 - 版本列表一次渲染全部条目（数量以运行时 Mojang 清单为准，约 900+ 条 DOM），无搜索与虚拟滚动；**预检已支持**（缺 `arguments.game` 的 1.13 之前与 26.x 判 blocked、禁用开始并缓存），旧版与 26.x 仍**未真正支持**（只做预检/标注，未做 natives/新 asset index/Java 21 适配）。
 - 最大化按钮图标随状态在 `□`/`❐` 间切换，系统快捷键触发的情况靠 1.2s 轮询兜底（窗口不可见时仍在轮询）。
 - 日志区已加**约 2000 行上限**（超出移除最旧、保留 1800 行），长会话不再无限撑大 DOM。

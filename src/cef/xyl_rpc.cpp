@@ -585,7 +585,7 @@ class RpcHandler : public CefMessageRouterBrowserSide::Handler {
 
 // R2-A10：清空所有活跃 RPC 会话缓存的 token，并递增 epoch（切服后旧服务端的
 // 迟到响应不会回写/清掉新 token）。登出场景已由 RpcDoneTask 就地清理；
-// 该入口供 XY.Main 在 /xyl/config/set 检测到服务端地址变化后调用。
+// 该入口供 XingYu.Main 在 /xyl/config/set 检测到服务端地址变化后调用。
 void ClearRpcToken() {
   std::vector<std::shared_ptr<RpcCore>> cores;
   {
@@ -619,7 +619,7 @@ std::unique_ptr<CefMessageRouterBrowserSide::Handler> CreateRpcHandler() {
 
 }  // namespace xyl
 
-// 纯 C 导出（声明见 xy_cef.h）：XY.Main 保存服务端地址后清 token，
+// 纯 C 导出（声明见 xy_cef.h）：XingYu.Main 保存服务端地址后清 token，
 // 避免业务层为了调用而 include xyl_rpc.h（该头引入 CEF 类型）。
 extern "C" __declspec(dllexport) void xycef_clear_rpc_token() {
   xyl::ClearRpcToken();

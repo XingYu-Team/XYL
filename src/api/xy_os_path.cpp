@@ -15,7 +15,11 @@ namespace {
 
 const wchar_t kXylData[] = L"XYLData";
 const wchar_t kConfig[] = L"Config";
-const wchar_t kChromiumData[] = L"ChromiumData";
+const wchar_t kBin[] = L"bin";
+const wchar_t kWebUI[] = L"WebUI";
+const wchar_t kTools[] = L"Tools";
+const wchar_t kChromium[] = L"Chromium";
+const wchar_t kChromiumLegacy[] = L"ChromiumData";  // 旧布局名：命中时 best-effort 改名为 Chromium
 
 bool CopyUtf8To(const std::string& s, char* buf, size_t cap, size_t* out_len) {
   if (buf == nullptr || cap == 0) {
@@ -147,8 +151,29 @@ bool xyos_config_dir(char* buf, size_t cap, size_t* out_len) {
 }
 
 bool xyos_chromium_data_dir(char* buf, size_t cap, size_t* out_len) {
-  return WideToUtf8Buf(DataSubDirWide(kChromiumData, true).c_str(), buf, cap,
-                       out_len);
+  // 新布局：<exe>\XYLData\Chromium（CEF user-data-dir）。
+  // best-effort 迁移：Chromium 不存在而旧的 ChromiumData 存在时，整体改名一次；
+  // 改名失败（被占用/权限/跨卷等）不影响继续创建新目录，走"旧数据不迁移"的降级。
+  const std::wstring new_path = DataSubDirWide(kChromium, false);
+  const std::wstring old_path = DataSubDirWide(kChromiumLegacy, false);
+  if (GetFileAttributesW(new_path.c_str()) == INVALID_FILE_ATTRIBUTES &&
+      GetFileAttributesW(old_path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    MoveFileExW(old_path.c_str(), new_path.c_str(), 0);
+  }
+  EnsureDirWide(new_path);
+  return WideToUtf8Buf(new_path.c_str(), buf, cap, out_len);
+}
+
+bool xyos_bin_dir(char* buf, size_t cap, size_t* out_len) {
+  return WideToUtf8Buf(DataSubDirWide(kBin, true).c_str(), buf, cap, out_len);
+}
+
+bool xyos_webui_dir(char* buf, size_t cap, size_t* out_len) {
+  return WideToUtf8Buf(DataSubDirWide(kWebUI, true).c_str(), buf, cap, out_len);
+}
+
+bool xyos_tools_dir(char* buf, size_t cap, size_t* out_len) {
+  return WideToUtf8Buf(DataSubDirWide(kTools, true).c_str(), buf, cap, out_len);
 }
 
 bool xyos_join(const char* a, const char* b, char* buf, size_t cap,

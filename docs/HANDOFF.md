@@ -4,6 +4,7 @@
 >
 > **v2 服务端权威入口**：`XingYu-Launcher-Server/`（.NET 10、v0.2.0，自研 Web 层 + 运行时插件，运行 `XingYu-Launcher-Server\build\out\xyl_server.exe`，构建 `build-server.cmd`）。
 > 设计基线：`D:\Backup\Docs\XingYu-Launcher\server\00-goals.md … 07-migration.md`；构建/运行/已知缺口：`XingYu-Launcher-Server/README.md` 与 `XingYu-Launcher-Server/gaps/`；当前 Wiki：`docs/wiki/`（Getting-Started / Server / Security-and-Deployment / Troubleshooting / Development / API 已更新到 v2）。
+> 本文中的**客户端**构建/布局/路径信息同样属于 v0.1.x 历史；v2 客户端布局（`XYLData/bin`、`XingYu.*.dll`、`WebUI/`、`Tools/`、`Chromium/`）见 `docs/CLIENT-LAYOUT.md` 与根 `README.md`。
 >
 > 归档日期：2026-12-24。
 

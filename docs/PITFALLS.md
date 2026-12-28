@@ -339,7 +339,9 @@ spawn(exe, args, { stdio: ['ignore', fd, fd] });   // 不要用 'pipe'
 
 ---
 
-## 11. 客户端拆 DLL 实战：三个必踩的坑
+## 11. 客户端拆 DLL 实战：三个必踩的坑（v1 历史；文件名/布局为旧态）
+
+> 本节是 v1 拆分时期（旧布局：`XY.*.dll` 与 exe 同级）的记录，`XY.Main.dll` 等旧名与路径**不是 v2 现行布局**。v2（S7）已改名为 `XingYu.*.dll` 并移入 `XYLData/bin/`，`XYL.exe` 改为动态加载；现行布局/加载链见 `docs/CLIENT-LAYOUT.md` v2。以下现象与根因（导出宏/import lib/CRT/CEF 边界等）仍具参考价值。
 
 ### 11.1 DLL 没生成 `.lib` → `LNK1181`
 

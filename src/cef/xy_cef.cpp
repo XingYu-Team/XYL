@@ -1,4 +1,4 @@
-// XYL · XY.CEF.API.dll 实现
+// XYL · XingYu.CEF.API.dll 实现
 //
 // 硬约束（见 docs/CLIENT-LAYOUT.md）：
 //   1. 本 DLL 是唯一链接 libcef_dll_wrapper 的模块；业务层不接触 CEF。
@@ -14,6 +14,7 @@
 #include <cstring>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <windows.h>
 
@@ -25,6 +26,7 @@
 #include "include/wrapper/cef_message_router.h"
 
 #include "../logger/xy_logger.h"
+#include "xyl_common.h"
 #include "xyl_app.h"
 #include "xyl_client.h"
 #include "xy_cef.h"
@@ -32,7 +34,7 @@
 
 // 本 DLL 内部使用的日志格式化实现。
 // 注意：它不导出（无 XYCEF_API），因此与 exe 中的同名实现互不干扰；
-// 将来 XY.Main 也独立成 DLL 时，应把该函数上移到 XY.Logger 统一提供。
+// 将来 XingYu.Main 也独立成 DLL 时，应把该函数上移到 XingYu.Logger 统一提供。
 namespace xyl {
 void LogFormat(const char* fmt, ...) {
   char buf[2048] = {};
@@ -120,6 +122,17 @@ void RespondImpl(void* ctx, int ok, const char* text) {
 
 // 把 CefString 转成 UTF-8 的 std::string（仅本 DLL 内用）
 std::string ToUtf8(const CefString& s) { return s.ToString(); }
+
+// 当前进程可执行文件绝对路径（XYL.exe）；供 CEF 子进程启动路径使用。
+std::string CurrentExePath() {
+  std::vector<wchar_t> buf(4096, L'\0');
+  const DWORD n = ::GetModuleFileNameW(nullptr, buf.data(),
+                                       static_cast<DWORD>(buf.size()));
+  if (n == 0 || static_cast<DWORD>(n) >= buf.size()) {
+    return std::string();
+  }
+  return xyl::WideToUtf8(std::wstring(buf.data(), n));
+}
 
 }  // namespace
 
@@ -256,6 +269,21 @@ bool xycef_initialize(void* hinstance, const char* chromium_data_dir,
     CefString(&settings.cache_path).FromString(chromium_data_dir);
     const std::string logs = std::string(chromium_data_dir) + "\\..\\Config\\cef.log";
     CefString(&settings.log_file).FromString(logs);
+  }
+
+  // 新布局（XYLData/bin）：CEF 运行时资源（*.pak / icudtl.dat / locales）不在 exe 目录下，
+  // 必须显式给出资源目录与 locales 目录；否则渲染/初始化阶段找不到资源（页面黑屏或加载失败）。
+  const std::string bin_dir = XY::OS::BinDir();
+  if (!bin_dir.empty()) {
+    CefString(&settings.resources_dir_path).FromString(bin_dir);
+    CefString(&settings.locales_dir_path).FromString(bin_dir + "\\locales");
+  }
+
+  // CEF 子进程（--type=gpu / renderer / utility）会重新启动浏览器进程可执行文件；
+  // 显式给出 XYL.exe 的绝对路径，避免依赖默认的"主 exe 同名"推断。
+  const std::string exe_path = CurrentExePath();
+  if (!exe_path.empty()) {
+    CefString(&settings.browser_subprocess_path).FromString(exe_path);
   }
 
   return CefInitialize(main_args, settings, g_app.get(), nullptr);

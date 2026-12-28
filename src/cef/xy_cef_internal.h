@@ -1,4 +1,4 @@
-// XYL · XY.CEF.API.dll 内部接口（仅本 DLL 内使用）
+// XYL · XingYu.CEF.API.dll 内部接口（仅本 DLL 内使用）
 #pragma once
 
 namespace XyCefInternal {

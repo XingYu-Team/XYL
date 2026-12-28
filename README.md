@@ -14,7 +14,7 @@ C++17 / MSVC2019 / CMake+Ninja / CEF 109。分为**服务端**与**客户端**�
 
 - **管理员口令**：v2 服务端**没有出厂默认口令**。首次启动时若 `server.json` 未配置 `adminPassword` / `adminPasswordFile`，会生成随机管理员口令，写入 `admin.password`（收紧权限）并**只在启动日志显示一次**；请立即保存并限制文件权限。旧版服务端曾使用公开的出厂测试口令，已废弃。
 - **面板默认只监听 `127.0.0.1`。** 对外提供服务请启用 v2 的 HTTPS 或在其前方加 HTTPS 反向代理（见 Wiki 的 *Security & Deployment* 页）。
-- **第三方组件**：`third_party/authlib-injector.jar` 为独立的第三方项目，遵循其自带的 **AGPLv3**（见 jar 内 `META-INF/licenses/`）；本项目仅将其作为可选运行时组件原样分发，不修改其源码。本项目自身代码按 **BSD-3-Clause** 授权（见 [LICENSE](LICENSE)）。
+- **第三方组件**：`third_party/authlib-injector.jar` 为独立的第三方项目，遵循其自带的 **AGPLv3**（见 jar 内 `META-INF/licenses/`）；本项目仅将其作为可选运行时组件原样分发，不修改其源码。构建后该 jar 位于客户端产物 `XYLData/Tools/authlib-injector.jar`（第三方启动器可自备 jar，见 `docs/wiki/Third-Party-Launchers.md`）。本项目自身代码按 **BSD-3-Clause** 授权（见 [LICENSE](LICENSE)）。
 - 本项目**不提供任何游戏资源**，也不包含任何 Minecraft 版权文件；运行所需的 jar / libraries / assets 由使用者自行从官方渠道获取。
 
 完整文档（构建、协议、部署、踩坑记录）见 **`XingYu-Team/XYL` 的 Wiki**：<https://github.com/XingYu-Team/XYL/wiki>；服务端 v2 的架构与契约见 `D:\Backup\Docs\XingYu-Launcher\server\`（00–07）与 `XingYu-Launcher-Server/README.md`。
@@ -31,16 +31,16 @@ build-server-cs.cmd       旧 C# 服务端构建（deprecated）
 docs/
   API.md                  v0.1 历史契约（归档对照；v2 权威见 D:\Backup\Docs\XingYu-Launcher\server\03-api-contract.md）
   PITFALLS.md             本项目踩过的坑与根因（务必先读）
-  CLIENT-LAYOUT.md        客户端模块拆分设计
+  CLIENT-LAYOUT.md        客户端模块拆分与产物布局设计（v2 权威：新布局/加载链/路径/迁移）
 src/
   shared/xyl_export.h     跨模块导出/导入宏
-  api/                    API.OS.dll   —— Win32 封装（路径/文件/哈希/WinINet/系统代理）
-  logger/                 XY.Logger.dll —— 分级日志（控制台 Unicode 直写 + UTF-8 文件）
-  core/                   XY.Core.dll  —— XY::String + 自实现 JSON DOM（xyjson_* C 接口）
-  cef/                    XY.CEF.API.dll —— CEF 封装（app/client/scheme/rpc + 窗口控制）
+  api/                    API.OS.dll        —— Win32 封装（路径/文件/哈希/WinINet/系统代理）
+  logger/                 XingYu.Logger.dll —— 分级日志（控制台 Unicode 直写 + UTF-8 文件）
+  core/                   XingYu.Core.dll   —— XY::String + 自实现 JSON DOM（xyjson_* C 接口）
+  cef/                    XingYu.CEF.API.dll —— CEF 封装（app/client/scheme/rpc + 窗口控制）
                           ★ 唯一链接 libcef_dll_wrapper 的模块
-  main/                   XY.Main.dll  —— 业务编排（无边框窗口、启动器、MC 依赖与启动）
-  client/                 XYL.exe      —— 极薄入口壳（只有 wWinMain）
+  main/                   XingYu.Main.dll   —— 业务编排（无边框窗口、启动器、MC 依赖与启动、只读 CLI）
+  client/                 XYL.exe           —— 极薄入口壳（只有 wWinMain；运行时加载 XingYu.Main.dll）
   server/                 [deprecated] 旧 C++ 服务端（0.1.0，根路径 /authserver；默认不再构建）
   server-cs/              [deprecated] 旧 C# 服务端（ASP.NET Core；不再维护）
 ui/                       前端：index.html / style.css / app.js / i18n.js / i18n/{zh-CN,en}.json
@@ -48,35 +48,37 @@ third_party/              authlib-injector.jar
 CEF-109-Windows64/        CEF 二进制分发（x64，Release）
 ```
 
-### 客户端产物布局（`build/out/`）
+### 客户端产物布局（`build/out/`，v2 新布局）
 
 ```
-XYL.exe                      入口壳
-XY.Main.dll                  业务编排
-XY.CEF.API.dll               CEF 封装（唯一持有 wrapper）
-XY.Logger.dll                日志
-XY.Core.dll                  JSON + String
-API.OS.dll                   系统封装（WinINet / 等）
-ui/                          前端资源（每次构建同步）
-authlib-injector.jar         认证注入
-<CEF 运行时…>                libcef.dll / *.pak / locales / …
-XYLData/Config/              配置 + logs/xyl.log（运行时生成）
-XYLData/ChromiumData/        CEF user-data-dir（运行时生成）
-.minecraft/                  游戏数据 versions/libraries/assets/instances（运行时生成）
+XYL.exe                      根目录唯一构建产物（薄壳；运行时动态加载 XYLData\bin\XingYu.Main.dll）
+XYLData/
+  Config/                    配置 + logs/xyl.log、cef.log（路径不变；运行时生成）
+  bin/                       XingYu.Main.dll、XingYu.CEF.API.dll、API.OS.dll、XingYu.Logger.dll、XingYu.Core.dll、
+                             *.dll.manifest、CEF 运行时（libcef.dll、chrome_elf.dll、*.pak、icudtl.dat、locales\、…）
+  WebUI/                     前端资源（由 ui/ 每次构建同步；scheme 根 xyl-app://ui/*）
+  Plugins/                   预留空目录（本轮不实现插件系统、不产出占位 DLL）
+  Tools/                     authlib-injector.jar（内置认证注入 jar）
+  Chromium/                  CEF user-data-dir（原 ChromiumData；首次启动 best-effort 重命名）
+.minecraft/                  游戏数据 versions/libraries/assets/instances（保持在 exe 同级不动）
 ```
+
+> 旧布局（≤v0.1.0：`XY.*.dll` + CEF 运行时 + `ui/` + `authlib-injector.jar` 在 exe 同级）已废弃；**建议 `build.cmd clean` 重建**。构建期清理 target 按白名单删除旧根目录产物，`ChromiumData→Chromium` 做 best-effort 自动重命名，`.minecraft` 不动；详见 `docs/CLIENT-LAYOUT.md` §8。`XYLData/Plugins` 与 `XingYu.Plugin.System.dll` 仅预留。
 
 v2 服务端产物布局（`XingYu-Launcher-Server/build/out/`）：`xyl_server.exe` + `XingYu.*.dll` + 运行时 + `wwwroot/` + `plugins/`（9 包）+ `server.example.json` / `LICENSE` / `README`。
 
 ## 2. 构建
 
 ```bat
-build.cmd            :: 客户端（XYL.exe + XY*.dll + CEF 运行时 + ui/ + authlib-injector.jar）
-build.cmd clean      :: 清理 build/ 后重建
+build.cmd            :: 客户端（新布局：根目录只有 XYL.exe；DLL/CEF 在 XYLData\bin、前端在 XYLData\WebUI）
+build.cmd clean      :: 清理 build/ 后重建（旧布局升级务必 clean）
 ```
 
 - **默认不构建旧 C++ 服务端**：`build.cmd` 显式传 `-DXYL_BUILD_SERVER=OFF`，顶层 `CMakeLists.txt` 的默认值也是 `OFF`；仅显式 `-DXYL_BUILD_SERVER=ON` 才构建 `src/server/`（会打印 deprecation 警告，不再推荐）。
-- 产物：`build/out/XYL.exe`（不是 `xyl_client.exe`）+ `XY.Main.dll` / `XY.CEF.API.dll` / `XY.Core.dll` / `XY.Logger.dll` / `API.OS.dll` + CEF 运行时 + `ui/` + `authlib-injector.jar`。
-- **ui 同步**：`src/client/CMakeLists.txt` 用独立 ALL 目标 `xyl_ui_sync`，每次 `cmake --build build` 都会把 `ui/` 拷到 `build/out/ui/`；只改 ui 后无需重新链接 `XYL.exe`。
+- **产物（v2 新布局）**：`build/out/XYL.exe`（根目录唯一产物，不是 `xyl_client.exe`）；`build/out/XYLData/bin/` 下为 `XingYu.Main.dll` / `XingYu.CEF.API.dll` / `XingYu.Logger.dll` / `XingYu.Core.dll` / `API.OS.dll` + 各自 `.manifest` + CEF 运行时（`libcef.dll`、`*.pak`、`locales/` 等）；前端在 `XYLData/WebUI/`；内置 jar 在 `XYLData/Tools/authlib-injector.jar`；`XYLData/Plugins/` 为空预留目录。
+- **加载链**：`XYL.exe` 不静态链接任何 XYL DLL——`wWinMain` 计算 exe 目录 → `SetDllDirectoryW(<exe>\XYLData\bin)` → `LoadLibraryExW(<exe>\XYLData\bin\XingYu.Main.dll, NULL, LOAD_WITH_ALTERED_SEARCH_PATH)` → `GetProcAddress("xylmain_run")` → 调用；CEF 子进程以 `XYL.exe --type=...` 重入同一链。详见 `docs/CLIENT-LAYOUT.md` §2.2。
+- **ui 同步**：独立 ALL 目标 `xyl_ui_sync` 每次 `cmake --build build` 把 `ui/` 同步到 `build/out/XYLData/WebUI/`（不再输出 `build/out/ui/`）；scheme 根为 `XYLData/WebUI`，URL host 仍 `ui`。只改 ui 后无需重新链接 `XYL.exe`。
+- **旧布局清理**：构建期 custom target 按白名单删除 `build/out/` 根目录旧产物（旧 `XY*.dll`、`libcef.dll`、`*.pak`、`locales/`、`ui/`、`authlib-injector.jar` 等），避免根目录旧 `libcef.dll` 抢先加载；**绝不删** `.minecraft`、`XYLData/Config`、`XYLData/ChromiumData`、`cache`、`server.log`、`users.json`。旧布局升级请用 `build.cmd clean`。
 - **include 路径**：`src/cef/CMakeLists.txt` 已把 `../main` 加入 include（`xyl_app.cpp` 需要 `xyl_host.h`），不再依赖 `build.cmd` 手工设置 `INCLUDE`。
 - 构建环境：VS2019 BuildTools（`vcvars64.bat`）+ Windows SDK 10.0.19041.0 + CMake/Ninja（随 VS 安装）。本机 SDK 未在注册表登记时 `build.cmd` 会自动兜底设置 SDK 路径（仅探测到 `where rc` 失败时生效）。
 - **v2 服务端构建**：`XingYu-Launcher-Server\build-server.cmd`（Release / win-x64 / self-contained）→ `XingYu-Launcher-Server\build\out\xyl_server.exe`；发布打包用 `XingYu-Launcher-Server\package-server.cmd` 生成 `XYL-Server-v0.2.0.zip` + `.sha256`（白名单/黑名单见服务端 06 §4）。细节见 `XingYu-Launcher-Server/README.md` 与 `XingYu-Launcher-Server/gaps/T01.md`。
@@ -99,10 +101,10 @@ XYL.exe --version extra -> stderr: "XYL: 未知参数: --version" + 简短用法
 {"clientVersion":"0.1.0","cefVersion":"109.1.18.0","logPath":"<exeDir>\\XYLData\\Config\\logs\\xyl.log","cefLogPath":"<exeDir>\\XYLData\\Config\\cef.log","dataDir":"<exeDir>\\XYLData","exeDir":"<exeDir>"}
 ```
 
-- `clientVersion` 当前 `0.1.0`；`cefVersion` 取 `libcef.dll` 文件版本（读不到为 `unknown`）；`logPath`/`cefLogPath` 与运行期 `/xyl/diag/info` 对齐；`dataDir` = `<exeDir>\XYLData`、`exeDir` = 自身 exe 所在目录（不含末尾分隔符）。
+- `clientVersion` 当前 `0.1.0`；`cefVersion` 从 `<exeDir>\XYLData\bin\libcef.dll` 读取文件版本（读不到为 `unknown`）；`logPath`/`cefLogPath` 与运行期 `/xyl/diag/info` 对齐；`dataDir` = `<exeDir>\XYLData`、`exeDir` = 自身 exe 所在目录（不含末尾分隔符）——字段名与语义不变（新布局下仅 `cefVersion` 的读取路径变化）。
 - 未知选项（`-` 或 `/` 开头，含 `--version extra` 这类多参数）→ stderr `XYL: 未知参数: <arg>` + 简短用法，**exit 2**；CEF 子进程的 `--type=...` 参数直接放行；**无参数或非选项参数（如拖入的文件路径）保持原 GUI 行为**。
 - 自动化示例（PowerShell）：`$d = & .\XYL.exe --diagnose | ConvertFrom-Json; $d.clientVersion; $d.logPath`。
-- 验证：2026-12-25 用本机 `build/out/XYL.exe` 手跑 `--version` / `--help` / `--diagnose` / `--version extra`，输出符合上述（诊断 JSON 实测值：`clientVersion=0.1.0`、`cefVersion=109.1.18.0`）；**未在真实交互式控制台窗口逐项验证**；GUI 子系统 exe 的退出码在 PowerShell 中未逐位取到（0/2 以实现与 R5 测试记录为准）。
+- 验证：2026-12-25 用本机 `build/out/XYL.exe`（**当时为旧布局**）手跑 `--version` / `--help` / `--diagnose` / `--version extra`，输出符合上述（诊断 JSON 实测值：`clientVersion=0.1.0`、`cefVersion=109.1.18.0`）；**未在真实交互式控制台窗口逐项验证**；GUI 子系统 exe 的退出码在 PowerShell 中未逐位取到（0/2 以实现与 R5 测试记录为准）。**v2 新布局下 `--diagnose` 的 `cefVersion` 改从 `XYLData/bin/libcef.dll` 读取，该路径的 CLI/运行时验证由用户手动执行或待用户验证。**
 - 版本号现状：客户端 `0.1.0` 目前**硬编码在三处**——`src/main/xy_main.cpp`（CLI `--version`/`--diagnose` 的 `kClientVersion`）、`src/main/xyl_command.cpp`（`ClientVersionString()`）、`src/main/xyl_launch.cpp`（`launcher_version` 变量）；服务端为 `0.2.0`。**统一版本来源列为 backlog**（见 §7）。
 
 ## 3. 运行
@@ -125,8 +127,11 @@ build\out\XYL.exe
 - 流程：输入用户名/密码（未知用户名自动注册）→ 登录 → 选版本 → 启动游戏；首次启动某版本会下载 `client.jar` + libraries + assets，进度与失败重试显示在界面日志/进度卡。
 - Java 运行时（自动探测）：`<exe>/runtime/<版本>`、`jre/`、`jdk/`、`JAVA_HOME`、Program Files 下常见 JDK、`PATH`。本机验证 **Liberica JDK 17.0.21.1**（支持 Win7）；MC 1.20.1 需 Java 17，26.x 需 Java 21。
 - HTTPS 自签证书需先让系统信任（或改用受信任证书）；客户端走 WinINet 校验，不提供关闭证书校验的开关。
+- **客户端运行目录（v2 新布局）**：根目录只有 `XYL.exe`；DLL/CEF 运行时在 `XYLData\bin`、前端在 `XYLData\WebUI`、内置 authlib-injector 在 `XYLData\Tools`、CEF 数据在 `XYLData\Chromium`；配置/日志仍在 `XYLData\Config`，游戏根仍为 exe 同级 `.minecraft`。旧布局升级请 `build.cmd clean`（详见 `docs/CLIENT-LAYOUT.md` §8）。
 
-## 4. 已验证的链路（实测）
+## 4. 已验证的链路（实测，v1 时期记录）
+
+> 以下链路在 v1 拆分/旧布局时期实测；**v2 新布局（S7）的构建已通过，但运行时/CEF/UI 测试由用户手动执行或待用户验证**，本节不构成新布局已实测的声明。
 
 ```
 CEF 窗口 + xyl-app:// 加载 HTML/CSS/JS
@@ -174,7 +179,7 @@ v2 服务端在 **`/api/yggdrasil/`** 前缀下实现 Yggdrasil 与 authlib-inje
 | `POST /api/yggdrasil/api/profiles/minecraft` | 按用户名批量查角色 |
 | `GET /skins/{uuid}.png` | 皮肤纹理（A 级）；玩家自助上传见 `/api/v1/user/skin`（默认关闭，管理端 `/admin/skinupload` 控制开关与配额） |
 
-- 客户端启动时注入 `-javaagent:authlib-injector.jar=<服务端根地址>`；界面登录直接调 `/api/yggdrasil/authserver/authenticate`，native 侧缓存 Bearer/accessToken。authlib-injector 若显示 `accountsHost/sessionHost` 为本地代理端口（如 `http://127.0.0.1:64691/...`）属正常现象。
+- 客户端启动时注入 `-javaagent:<exe>\XYLData\Tools\authlib-injector.jar=<服务端根地址>`（v2 新布局的内置 jar 位置）；界面登录直接调 `/api/yggdrasil/authserver/authenticate`，native 侧缓存 Bearer/accessToken。authlib-injector 若显示 `accountsHost/sessionHost` 为本地代理端口（如 `http://127.0.0.1:64691/...`）属正常现象。
 - 账号库与 `/api/v1/auth/*` 共享同一份 `users.json`（离线模式：未知用户名自动注册，离线 UUID 恒定）。
 - **兼容性（重要）**：v2 服务端**不提供**旧客户端使用的根路径 `/authserver/*`、`/sessionserver/*`、`/api/profiles/minecraft`（只在 `/api/yggdrasil/` 下提供）。因此 **旧客户端（R1 A1 之前的 0.1.x）与 v2 服务端不兼容**；反过来，旧 C++/C# 服务端没有 `/api/yggdrasil/` 前缀，**新客户端也不兼容旧服务端**。请配套使用 **v2 服务端 + 本源码树构建的新客户端**；按 lead 决策不新增 `/authserver` 根别名（升级说明：先升级服务端与客户端到同一版本，再切换）。
 - **HTTPS**：v2 服务端已支持（`SslStream` 钉死 TLS 1.2，`allowLegacyTls=false` fail-closed；启动后做真实握手自检；`--gen-cert` 生成自签证书）。客户端 RPC 与下载统一走 **WinINet + 系统代理**（回环地址直连）；Win7 的 `winhttp.dll` 6.1.7600 不支持 TLS 1.2，因此不再使用 WinHTTP 路径。A 级 `/api/v1/*` 仍走统一信封，`/api/yggdrasil/*` 为原生 JSON。
