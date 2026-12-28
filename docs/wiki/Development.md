@@ -50,11 +50,19 @@ internal sealed class HelloFeature
 
 ```bat
 cd XingYu-Launcher-Server
+REM 默认：自包含 win-x64 -> build\out（发布用）
 build-server.cmd
+REM FDD win-x64（同一 D:\Backup\dotnet + -r win-x64）-> build\out-fdd（开发/多开）
+build-server.cmd fdd
+REM 自包含直接运行（不要用 dotnet 运行自包含 DLL）
 build\out\xyl_server.exe
+REM FDD 运行（x64 .NET 10 runtime；运行测试留给用户）：
+REM D:\Backup\dotnet-x64\dotnet.exe build\out-fdd\xyl_server.dll
 ```
 
-`build-server.cmd` 会把各插件输出到 `build\out\plugins\<id>\`（`Main.dll` + `manifest.json` + `pages/` + `lib/`），并回填 `manifest.sha256 = Main.dll 的 SHA-256`。
+- 两种形态各自把插件输出到 `<out>\plugins\<id>\`（`Main.dll` + `manifest.json` + `pages/` + `lib/`），并回填 `manifest.sha256 = Main.dll 的 SHA-256`；`<out>` 为 `build\out`（自包含）或 `build\out-fdd`（FDD）。
+- 参数：`build-server.cmd fdd` / `build-server.cmd fdd clean`；`clean fdd` 不支持；其它未知参数打印 usage 后非零退出。`clean` 会删整个 `build\`（含 `build\package` 与另一输出目录）。
+- 构建/隔离：**FDD 构建与自包含同样用 `D:\Backup\dotnet`**（FDD 不要求 x64 SDK；关键是 `-r win-x64 --self-contained false`，apphost 架构由 RID 决定）；FDD **运行**需 x64 runtime（本机 `D:\Backup\dotnet-x64` 的 host/shared；其 SDK/packs 本机损坏不可构建）。不带 `-r win-x64` 的 FDD 构建会产出 x86 apphost（`bin\Release\net10.0\xyl_server.exe` 即 x86，守卫拒绝）。两个输出目录不要互相复制运行时文件。启动时 `RuntimeFormGuard` 会拒绝 FDD+app-local 运行时、自包含经 dotnet host、非 x64 进程（stderr 中文说明 + 退出码 2，不启动服务）；合法 x64 自包含 apphost 与干净 x64 FDD 放行。守卫细节见 `XingYu-Launcher-Server/README.md` 与 06 §2。
 改了已装载插件后：`/admin/plugins` 点重载、`XingYu> reload <id>`，或 `POST /api/v1/admin/plugins/reload {"id":"feat.tools"}`（热重载为影子路由表原子切换；失败保留旧版）。**v1 仅 T3 可启停/重载**（T1/T2 返回 `NOT_SUPPORTED`）。
 
 ### 3. 验证
@@ -110,6 +118,7 @@ build\out\xyl_server.exe
   - **R3 复跑（2026-12-25）**：留档 `tests/baseline/r3-20261225-*`；**warm 重启后** panel `465/0/3`，yggdrasil **HTTP 与 HTTPS 均 `38/0`**（HTTPS 用 `-AllowSelfSigned`）。**干净部署先跑 A2 再跑 A1**（或先 seed 账号 `Steve`）：冷启动先 A1 实测 `462/3/3` —— E-04（A1 假设已有真实账号 `Steve`，A2 的 authenticate 会自动注册）与 E-05（冷启动 HTTPS 自检 5s 超时；warm 后通过），已入 `tests/DIFFS.md` §6，未改断言。N1 抽检见 `baseline/r3-20261225-l10n.log`。
   - **R3b 终验（2026-12-25 03:25 产物，task-58）**：留档 `tests/baseline/r3b-20261225-*`；**冷启动一次完成（未 warmup）**，先 A2 后 A1：A2 HTTP/HTTPS 各 `38/0`、A1 `465/0/3`（exit 0）。**E-05 已关闭**：HTTPS 自检 = 预热 300ms + 单次 10s + 失败隔 500ms 最多重试 1 次（共 2 次尝试），仅 TLS 1.2 成功才 Ok（fail-closed）；冷启动第 1/2 次尝试即通过。**E-04 仍为顺序约定**（先 A2 后 A1；断言未改）。**6 插件管理员 401 已本地化**（Security/Observe/Data/Tools/Content：`Admin token is missing, malformed, or expired`；Ops：`Admin token required`；zh 不变）。发布包 zip SHA-256 `4aa01382…e5147`（A4 零例外）；`--gen-cert` 复测 2s 生成 exit 0。详见 `tests/DIFFS.md` §7、`tests/README.md` §8。
 - **仍无**：xunit 插件单测工程、Web 协议套件、A3 卸载/泄漏断言；A1/A2 目前手工运行、CI 未接；A1/A2 之外专项（限流阈值跨重启、审计 trailing legacy、N3、维护 Pre 顺序）无独立断言；N1 仅复核 6 插件管理员 401，其它非管理员 401/403/503 文案未逐条审计（见下）。各任务临时 harness/冒烟（未入库，见 `gaps/Txx.md`）与正式产物冒烟（`gaps/T08.md` §3b）仍是补充证据。
+- **FDD 测试边界（2026-12-28）**：`build-server.cmd fdd` → `build\out-fdd` 是开发/多开形态（不替代发布）；**FDD 构建通过，产物与守卫静态校验完成**（framework、x64 apphost、无 app-local、9 插件 sha 复算 9/9、静态资产齐备；`build\out` 未污染；守卫代码评审通过）；FDD/自包含的**运行期与卡顿**测试由用户/lead 执行，**子代理不得自行启动服务做测试**（除非 lead/用户明确要求）——运行期与卡顿表现仍未实测，不宣称卡顿根因已证实。
 - 写这类 HTTP 测试的已知坑（沿用旧经验，v2 仍适用）：
   1. **不能用「随机用户名 + 错密码」测限流**：未知用户名会**自动注册并返回 200**；必须用**已存在账号 + 错密码**（401 才计失败）。
   2. **不能用「`after=最大seq` 应返回空」测日志增量**：请求自身也会追加 ACCESS 行；断言应是"返回行的 `seq` 全部 > `after`"。

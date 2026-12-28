@@ -70,8 +70,10 @@ v2 服务端产物布局（`XingYu-Launcher-Server/build/out/`）：`xyl_server.
 ## 2. 构建
 
 ```bat
-build.cmd            :: 客户端（新布局：根目录只有 XYL.exe；DLL/CEF 在 XYLData\bin、前端在 XYLData\WebUI）
-build.cmd clean      :: 清理 build/ 后重建（旧布局升级务必 clean）
+REM 客户端（新布局：根目录只有 XYL.exe；DLL/CEF 在 XYLData\bin、前端在 XYLData\WebUI）
+build.cmd
+REM 清理 build/ 后重建（旧布局升级务必 clean）
+build.cmd clean
 ```
 
 - **默认不构建旧 C++ 服务端**：`build.cmd` 显式传 `-DXYL_BUILD_SERVER=OFF`，顶层 `CMakeLists.txt` 的默认值也是 `OFF`；仅显式 `-DXYL_BUILD_SERVER=ON` 才构建 `src/server/`（会打印 deprecation 警告，不再推荐）。

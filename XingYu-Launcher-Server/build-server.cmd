@@ -3,16 +3,24 @@ setlocal EnableExtensions
 REM ==========================================================================
 REM  XYL Server v1 build script
 REM  Usage:
-REM    build-server.cmd        build host + 9 plugins into build\out
-REM    build-server.cmd clean  remove build\ first, then build
+REM    build-server.cmd            self-contained win-x64 build -> build\out (release)
+REM    build-server.cmd clean      remove build\ first, then self-contained build -> build\out
+REM    build-server.cmd fdd        framework-dependent (FDD) win-x64 build -> build\out-fdd
+REM    build-server.cmd fdd clean  remove build\ first, then FDD build -> build\out-fdd
+REM    other arguments             print usage and exit 2
 REM
 REM  What it does:
-REM    1) dotnet publish XingYu.Server.App (Release, win-x64, self-contained)
-REM       -> build\out\xyl_server.exe + XingYu.*.dll + runtime
-REM    2) copy XingYu.Web.wwwroot -> build\out\wwwroot
-REM    3) dotnet publish each plugin -> build\out\plugins\<id>\
+REM    1) dotnet publish XingYu.Server.App (Release, win-x64; self-contained for
+REM       build\out, or --self-contained false for build\out-fdd). Output arch is
+REM       chosen by -r win-x64 (x64 apphost/runtime pack), NOT by SDK host arch;
+REM       all modes use the same known-good SDK D:\Backup\dotnet.
+REM       -> <OUT>\xyl_server.exe + XingYu.*.dll (+ runtime files for self-contained)
+REM    2) copy XingYu.Web.wwwroot -> <OUT>\wwwroot
+REM    3) dotnet publish each plugin -> <OUT>\plugins\<id>\
 REM       (Main.dll + manifest.json + pages/ + lib/), then fill
 REM       manifest.json sha256 = SHA-256(Main.dll), lowercase hex
+REM    4) FDD only: self-check runtimeconfig (framework, no includedFrameworks),
+REM       no app-local runtime files, x64 PE machine, 9 plugins + docs present
 REM
 REM  NOTE: keep this file ASCII-only. cmd.exe parses .cmd in the OEM code page
 REM        and mangles UTF-8 multi-byte comments.
@@ -22,6 +30,40 @@ REM  NOTE: node reuse / MSBuild server / shared compilation are disabled below
 REM        to avoid publish hangs on this machine (task-44/47).
 REM ==========================================================================
 
+REM ---- arguments -----------------------------------------------------------
+REM Contract: [fdd] [clean]; default = self-contained. Unknown/extra args exit 2.
+set "MODE=sc"
+set "DO_CLEAN=0"
+if "%~1"=="" goto :args_ok
+if /i "%~1"=="clean" (
+  if not "%~2"=="" goto :args_bad
+  set "DO_CLEAN=1"
+  goto :args_ok
+)
+if /i "%~1"=="fdd" (
+  if "%~2"=="" (
+    set "MODE=fdd"
+    goto :args_ok
+  )
+  if /i "%~2"=="clean" (
+    if not "%~3"=="" goto :args_bad
+    set "MODE=fdd"
+    set "DO_CLEAN=1"
+    goto :args_ok
+  )
+  goto :args_bad
+)
+goto :args_bad
+
+:args_bad
+echo [x] invalid arguments: %*
+call :usage
+exit /b 2
+
+:args_ok
+REM All modes build with the same known-good SDK D:\Backup\dotnet. FDD output is x64
+REM because publish passes -r win-x64 (x64 apphost + x64 runtime pack), independent
+REM of the SDK host architecture; verifyfdd below still checks PE machine 0x8664.
 set "DOTNET_ROOT=D:\Backup\dotnet"
 set "DOTNET_CLI_HOME=%~dp0.scratch\dotnet-home"
 set "DOTNET_NOLOGO=1"
@@ -47,7 +89,7 @@ if not defined XYL_NUGET_SOURCE set "XYL_NUGET_SOURCE=https://repo.huaweicloud.c
 
 cd /d "%~dp0"
 
-if /i "%~1"=="clean" (
+if "%DO_CLEAN%"=="1" (
   if exist "build" (
     echo [*] cleaning build ...
     rmdir /s /q "build"
@@ -61,18 +103,33 @@ if not exist "%DOTNET_ROOT%\dotnet.exe" (
 
 set "OUT=%~dp0build\out"
 set "PLUGIN_TMP=%~dp0build\plugins-src"
+set "HOST_SELF_CONTAINED=true"
+set "PUB_KIND=self-contained"
+if /i "%MODE%"=="fdd" (
+  set "OUT=%~dp0build\out-fdd"
+  set "PLUGIN_TMP=%~dp0build\plugins-src-fdd"
+  set "HOST_SELF_CONTAINED=false"
+  set "PUB_KIND=framework-dependent"
+)
 set "APP_PROJ=XingYu.Server.App\XingYu.Server.App.csproj"
 set "SRC_ARG="
 if /i not "%XYL_NUGET_SOURCE%"=="default" set "SRC_ARG=--source "%XYL_NUGET_SOURCE%""
 
-if exist "%OUT%\plugins" rmdir /s /q "%OUT%\plugins"
+REM FDD non-clean builds must start from a clean out-fdd (no stale self-contained
+REM files or old plugins). Self-contained non-clean keeps the old partial cleanup
+REM (plugins only) so runtime data in build\out (server.json etc.) is preserved.
+if /i "%MODE%"=="fdd" (
+  if exist "%OUT%" rmdir /s /q "%OUT%"
+) else (
+  if exist "%OUT%\plugins" rmdir /s /q "%OUT%\plugins"
+)
 if exist "%PLUGIN_TMP%" rmdir /s /q "%PLUGIN_TMP%"
 if not exist "%OUT%" mkdir "%OUT%"
 if not exist "%PLUGIN_TMP%" mkdir "%PLUGIN_TMP%"
 
 echo.
-echo [*] publishing host (XingYu.Server.App -^> xyl_server.exe, win-x64, self-contained) ...
-set "PUB_EXTRA=-r win-x64 --self-contained true"
+echo [*] publishing host (XingYu.Server.App -^> xyl_server.exe, win-x64, %PUB_KIND%) ...
+set "PUB_EXTRA=-r win-x64 --self-contained %HOST_SELF_CONTAINED%"
 call :publish "%APP_PROJ%" "%OUT%"
 if errorlevel 1 exit /b 1
 set "PUB_EXTRA="
@@ -141,10 +198,101 @@ if errorlevel 1 exit /b 1
 call :buildplugin "XingYu.Plugin.Feat.Tools" "feat.tools"
 if errorlevel 1 exit /b 1
 
+REM FDD builds must pass the in-script verification before reporting OK.
+if /i "%MODE%"=="fdd" (
+  call :verifyfdd
+  if errorlevel 1 exit /b 1
+)
+
 echo.
 echo [+] build OK. output: %OUT%
-echo     run:    "%OUT%\xyl_server.exe"
-echo     layout: xyl_server.exe + XingYu.*.dll + wwwroot\ + plugins\{id}\
+if /i "%MODE%"=="fdd" (
+  echo     run:    "%OUT%\xyl_server.exe"
+  echo             or "D:\Backup\dotnet-x64\dotnet.exe" "%OUT%\xyl_server.dll"
+  echo     note:   x64 .NET 10 runtime required; apphost must resolve the x64 runtime.
+  echo             FDD is for development / multi-instance only; releases use self-contained build\out.
+) else (
+  echo     run:    "%OUT%\xyl_server.exe"
+  echo     layout: xyl_server.exe + XingYu.*.dll + wwwroot\ + plugins\{id}\
+)
+exit /b 0
+
+REM --------------------------------------------------------------------------
+REM  :usage  print the command contract (callers exit 2)
+REM --------------------------------------------------------------------------
+:usage
+echo Usage: build-server.cmd [fdd] [clean]
+echo   build-server.cmd            self-contained win-x64 build  -^> build\out
+echo   build-server.cmd clean      remove build\ first, then self-contained build  -^> build\out
+echo   build-server.cmd fdd        framework-dependent win-x64 build  -^> build\out-fdd
+echo   build-server.cmd fdd clean  remove build\ first, then FDD build  -^> build\out-fdd
+echo   other arguments are rejected with exit code 2
+exit /b 2
+
+REM --------------------------------------------------------------------------
+REM  :verifyfdd  in-script checks for FDD output (fail-closed: echo [x], exit 1)
+REM --------------------------------------------------------------------------
+:verifyfdd
+if not exist "%OUT%\xyl_server.exe" (
+  echo [x] FDD check: missing %OUT%\xyl_server.exe
+  exit /b 1
+)
+if not exist "%OUT%\xyl_server.dll" (
+  echo [x] FDD check: missing %OUT%\xyl_server.dll
+  exit /b 1
+)
+if not exist "%OUT%\xyl_server.runtimeconfig.json" (
+  echo [x] FDD check: missing %OUT%\xyl_server.runtimeconfig.json
+  exit /b 1
+)
+
+REM 1) runtimeconfig must be framework-dependent: has "framework"/"frameworks", no includedFrameworks.
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$rc=[System.IO.File]::ReadAllText((Join-Path $env:OUT 'xyl_server.runtimeconfig.json'),[System.Text.Encoding]::UTF8); $q=[char]34; $hasFw=[regex]::IsMatch($rc,$q+'frameworks?'+$q+'\s*:'); $hasInc=[regex]::IsMatch($rc,'includedFrameworks'); if ((-not $hasFw) -or $hasInc) { Write-Output ('[x] FDD check: runtimeconfig not framework-dependent (framework=' + $hasFw + ', includedFrameworks=' + $hasInc + ')'); exit 1 }; Write-Output '[+] FDD check: runtimeconfig framework-dependent OK'"
+if errorlevel 1 exit /b 1
+
+REM 2) no app-local runtime files in the output root (FDD relies on the shared runtime).
+for %%F in (hostfxr.dll hostpolicy.dll coreclr.dll clrjit.dll System.Private.CoreLib.dll) do (
+  if exist "%OUT%\%%F" (
+    echo [x] FDD check: app-local runtime file must not exist: %OUT%\%%F
+    exit /b 1
+  )
+)
+
+REM 3) xyl_server.exe must be a PE32+ x64 image (machine 0x8664), not an x86 apphost.
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$p=Join-Path $env:OUT 'xyl_server.exe'; $b=[System.IO.File]::ReadAllBytes($p); if ($b.Length -lt 64 -or $b[0] -ne 77 -or $b[1] -ne 90) { Write-Output '[x] FDD check: xyl_server.exe is not a PE image'; exit 1 }; $pe=[BitConverter]::ToInt32($b,60); if ($pe -lt 0 -or ($pe + 6) -gt $b.Length) { Write-Output '[x] FDD check: xyl_server.exe has an invalid PE header offset'; exit 1 }; $m=[BitConverter]::ToUInt16($b,$pe+4); if ($m -ne 0x8664) { Write-Output ('[x] FDD check: xyl_server.exe PE machine=0x' + $m.ToString('X4') + ' (expected 0x8664 x64)'); exit 1 }; Write-Output '[+] FDD check: xyl_server.exe PE machine=0x8664 (x64) OK'"
+if errorlevel 1 exit /b 1
+
+REM 4) required static assets / docs.
+if not exist "%OUT%\wwwroot" (
+  echo [x] FDD check: missing %OUT%\wwwroot
+  exit /b 1
+)
+if not exist "%OUT%\LICENSE" (
+  echo [x] FDD check: missing %OUT%\LICENSE
+  exit /b 1
+)
+if not exist "%OUT%\README" (
+  echo [x] FDD check: missing %OUT%\README
+  exit /b 1
+)
+if not exist "%OUT%\server.example.json" (
+  echo [x] FDD check: missing %OUT%\server.example.json
+  exit /b 1
+)
+
+REM 5) 9 plugin packages must each contain Main.dll + manifest.json.
+for %%P in (platform panelcore feat.admin feat.security feat.data feat.content feat.observe feat.ops feat.tools) do (
+  if not exist "%OUT%\plugins\%%P\Main.dll" (
+    echo [x] FDD check: missing plugin Main.dll: %%P
+    exit /b 1
+  )
+  if not exist "%OUT%\plugins\%%P\manifest.json" (
+    echo [x] FDD check: missing plugin manifest.json: %%P
+    exit /b 1
+  )
+)
+
+echo [+] FDD check OK: framework runtimeconfig, no app-local runtime, x64 apphost, 9 plugins + assets.
 exit /b 0
 
 REM --------------------------------------------------------------------------

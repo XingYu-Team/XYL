@@ -18,6 +18,26 @@
 
 ---
 
+## dotnet 跑自包含 DLL 被拒 / 启动守卫报错（stderr + 退出码 2）
+
+`xyl_server.exe` 启动时先做**运行时形态守卫**（`RuntimeFormGuard`，在离线参数 `--help/--hash-password/--gen-cert` 之前）：只读同目录的 `xyl_server.runtimeconfig.json` 判定形态，不启动服务、不写日志、不建目录；失败时向 **stderr 输出中文原因（前缀 `[运行时形态守卫]`）并以退出码 2 结束**（所以日志里可能什么都没有，属预期）。`build\out` 是自包含（发布形态），`build\out-fdd` 是 FDD（开发/多开）；两者**不能混放/互拷文件**。
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| 用 `dotnet build\out\xyl_server.dll` 启动自包含产物失败，日志无应用启动记录 | 自包含必须由其 apphost 直接跑；.NET Host 会拒绝自包含/混搭（Host 层，不是应用层问题）。即使能进到应用，守卫也会因“自包含经 dotnet host 启动”拒绝 | 直接运行 `build\out\xyl_server.exe`；**不要用 dotnet 运行自包含 DLL** |
+| stderr 报 FDD 目录混入 app-local 运行时（列出 `hostfxr.dll`/`hostpolicy.dll`/`coreclr.dll`/`clrjit.dll`/`System.Private.CoreLib.dll` 等命中名），退出码 2 | `build\out-fdd` 被混入自包含文件（或把自包含文件拷进了 FDD 目录） | 用干净的 FDD 重建：`build-server.cmd fdd`（非 clean 也会先清 `build\out-fdd`）；**不要**就地删几个文件凑合，也不要把自包含目录当 FDD 用 |
+| stderr 报“只能使用 win-x64 / 当前进程架构…”并退出 2 | 用了 x86/ARM64 的 apphost，或 x86 `dotnet` 运行 host；**FDD 构建不带 `-r win-x64` 也会产出 x86 apphost**（如 `bin\Release\net10.0\xyl_server.exe` 即 x86，守卫会拒绝；RID 选择，不是所有机器必然） | 用 `build-server.cmd fdd`（内部 `-r win-x64`）重建，或用 x64 apphost；FDD 运行用 x64 host **`D:\Backup\dotnet-x64\dotnet.exe`**；产品仅支持 win-x64 |
+| stderr 报“自包含必须直接运行 xyl_server.exe / 经 .NET Host 启动”并退出 2 | 自包含 DLL 被 dotnet 启动（守卫兜底；通常 Host 更早拒绝） | 改用 `xyl_server.exe` |
+| 守卫通过但 FDD apphost `build\out-fdd\xyl_server.exe` 报找不到运行时 | 同机没有可被 apphost 解析的 x64 .NET 10 runtime（或 `DOTNET_ROOT`/PATH 指向不对） | 用 `D:\Backup\dotnet-x64\dotnet.exe build\out-fdd\xyl_server.dll`，或设 `set DOTNET_ROOT=D:\Backup\dotnet-x64` 后再用 apphost。**FDD 构建本来就用 `D:\Backup\dotnet`（x86 SDK，`-r win-x64` 即可）；`D:\Backup\dotnet-x64` 只是本机 x64 运行 host**（其 SDK/packs 本机损坏，不能构建；本机环境事实，非普遍要求）——不要用 `D:\Backup\dotnet\dotnet.exe` 作 FDD **运行** host |
+| 启动日志出现进程架构 / runtime 形态 / 启动宿主行 | 守卫通过后的正常记录（self-contained 或 framework-dependent；apphost 或 dotnet host） | 无需处理；用于对比 AppHost 与 .NET Host 行为 |
+| 执行 `--help` / `--hash-password` / `--gen-cert` 也报守卫错误 | 守卫在离线参数之前执行（离线命令也从部署目录的形态判断开始） | 先修正形态（重建/换 x64 host），再跑离线命令 |
+
+- **判定矩阵**：FDD 目录 + app-local 运行时文件 ⇒ 拒绝；自包含 + 经 dotnet host ⇒ 拒绝；非 x64 进程 ⇒ 拒绝（两种形态）；**合法 x64 自包含 apphost、干净 x64 FDD（x64 apphost 或 x64 dotnet host）⇒ 放行**。`DOTNET_ROOT`/`PATH` 指向本身不导致误报。
+- **构建 vs 运行（别混淆）**：FDD **构建**与自包含同样用 `D:\Backup\dotnet`，关键参数 `-r win-x64 --self-contained false`（apphost 由 RID 决定为 x64，不需 x64 SDK）；FDD **运行**需 x64 runtime host（本机 `D:\Backup\dotnet-x64` 的 host/shared 完好；其 SDK/packs 本机损坏不能构建）。只在本机：`D:\Backup\dotnet-x64` 不能当构建器，`D:\Backup\dotnet` 不要当 FDD 运行 host。
+- **FDD 状态**：FDD 仅开发/多开；**FDD 构建通过且产物/守卫静态校验完成**（framework、x64 apphost、无 app-local、9 插件 sha 复算 9/9、静态资产齐备；`build\out` 未污染；守卫代码评审通过），**运行期与卡顿问题仍由用户手动测试**；本页的守卫行为按源码/静态校验记录，不宣称运行期已验证。详见 `XingYu-Launcher-Server/README.md`「启动守卫」与 06 §2。
+
+---
+
 ## 回滚到旧版（v0.1.1）后起不来：`hostfxr.dll` / `0x800700C1`
 
 ⚠️ R2 A5 演练实测：只把旧的 `xyl_server.exe`（0.1.1，**x86** 框架依赖）与 dll/deps/runtimeconfig 换回部署目录、保留 v2 自包含新增的 **x64** 运行时文件 → 启动失败：

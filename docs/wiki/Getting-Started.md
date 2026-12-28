@@ -9,7 +9,7 @@
 | 项 | 要求 | 说明 |
 |---|---|---|
 | 操作系统 | Windows 7 SP1 x64 起 | 开发与验证环境就是 Win7 SP1，更老的系统未测 |
-| .NET SDK | 10.0.x（**仅构建 v2 服务端需要**） | 本机在 `D:\Backup\dotnet`，**不在 PATH**；运行 v2 自包含产物**不需要** `DOTNET_ROOT` |
+| .NET SDK | 10.0.x（**仅构建 v2 服务端需要**） | 自包含与 FDD **构建都用** `D:\Backup\dotnet`（**不在 PATH**；FDD 不要求 x64 SDK，关键参数 `-r win-x64`）；FDD **运行**需 x64 .NET 10 runtime（本机 `D:\Backup\dotnet-x64` 的 host/shared；其 SDK/packs 本机损坏、不可构建）；运行自包含产物**不需要** `DOTNET_ROOT` |
 | MSVC | Visual Studio 2019 BuildTools（14.29.x） | 提供 `cl.exe` / `cmake.exe` / `ninja.exe`，都不在 PATH |
 | CEF | 109.1.18 x64（Release-only） | 需自行放置到 `CEF-109-Windows64/`，不入库（太大） |
 | JDK | 17（Liberica 可用） | Win7 上只有 **Liberica JDK 17** 实测可用；标准 Temurin 17 不行 |
@@ -20,11 +20,20 @@
 
 ```bat
 cd XingYu-Launcher-Server
-build-server.cmd            :: 全量：宿主 self-contained win-x64 + 9 个插件 -> build\out
-build-server.cmd clean      :: 先删 build\ 再全量
+REM 默认：自包含 win-x64（宿主 + 9 插件）-> build\out（发布用）
+build-server.cmd
+REM 先删整个 build\ 再自包含全量
+build-server.cmd clean
+REM FDD win-x64（同一 SDK + -r win-x64）-> build\out-fdd（开发/多开）
+build-server.cmd fdd
+REM 先删整个 build\ 再 FDD
+build-server.cmd fdd clean
 ```
 
-- 产物：`XingYu-Launcher-Server\build\out\xyl_server.exe`（自包含 .NET 运行时）+ `XingYu.*.dll` + `wwwroot\` + `plugins\`（9 包：`platform` / `panelcore` / `feat.*`）。
+- **默认产物**：`XingYu-Launcher-Server\build\out\xyl_server.exe`（自包含 .NET 运行时）+ `XingYu.*.dll` + `wwwroot\` + `plugins\`（9 包：`platform` / `panelcore` / `feat.*`）；`build\out` 是**唯一发布形态**。
+- **FDD 产物**（`build\out-fdd\`）：x64 apphost `xyl_server.exe`（**由 `-r win-x64` 决定**，不是由 SDK 宿主架构决定）+ `xyl_server.dll` + framework 型 `runtimeconfig.json`（`framework`，无 `includedFrameworks`）+ `deps.json` + `XingYu.*.dll` + `wwwroot\`/`plugins\`（9 包）/资产；**无** app-local `hostfxr.dll`/`hostpolicy.dll`/`coreclr.dll`/`clrjit.dll`/`System.Private.CoreLib.dll`。**FDD 构建同样用 `D:\Backup\dotnet`（不要求 x64 SDK）**；不是发布形态。**本机环境事实**：`D:\Backup\dotnet-x64` 的 SDK/packs 多文件为全 NUL（损坏、不能构建），host/shared 完好可作 x64 运行 host；不带 `-r win-x64` 的 FDD 构建会产生 x86 apphost（现 `bin\Release\net10.0\xyl_server.exe` 即 x86，守卫会拒绝）——这是 RID 选择，不是所有机器必然。
+- **参数/隔离**：`clean fdd` 不接受；其它未知参数打印 usage 后非零退出；两种形态输出互不写入；非 clean 的 FDD 构建会先清 `build\out-fdd`，但不删 `build\out`/`build\package`；`clean` 会删整个 `build\`（含 `build\package`，注意备份）。
+- **⚠️ 数据丢失提醒**：FDD 非 clean 构建会先清空 `build\out-fdd`（包括运行后生成的 `server.json` / `admin.password` / `users.json` / `skins/` / `backups/` / `cache/` 等所有数据）；请先备份，或把实例数据与构建输出分离。详见 `XingYu-Launcher-Server/README.md`。
 - 脚本每次 publish 失败自动重试至多 3 次：构建机（Win7）偶发 `Fatal error. Internal CLR error. (0x80131506)`，重试即可。
 - 构建机访问 `api.nuget.org` TLS 握手失败，脚本默认用华为云 NuGet 镜像 `https://repo.huaweicloud.com/repository/nuget/v3/index.json`；可用环境变量 `XYL_NUGET_SOURCE=<url>` 覆盖（`default` = 走机器配置的源）。
 - `plugins\` 里各插件 `manifest.json` 的 `sha256` 由脚本按 `Main.dll` 回填（64 位小写 hex）；形态 1/3 的旁路 `.sha256` 由打包环节生成。
@@ -36,7 +45,8 @@ build-server.cmd clean      :: 先删 build\ 再全量
 XingYu-Launcher-Server\build\out\xyl_server.exe
 ```
 
-- **自包含产物，无需 `DOTNET_ROOT`**；默认监听 `127.0.0.1:7010`（HTTP），可选 `7011`（HTTPS，只钉 TLS 1.2）。数据文件与 exe 同目录。
+- **自包含产物，无需 `DOTNET_ROOT`**；直接运行 `xyl_server.exe`，**不要用 dotnet 运行自包含的 `xyl_server.dll`**（.NET Host 会拒绝自包含/混搭启动，不是应用层问题）；默认监听 `127.0.0.1:7010`（HTTP），可选 `7011`（HTTPS，只钉 TLS 1.2）。数据文件与 exe 同目录。
+- **FDD 运行**（仅开发/多开；运行测试留给用户）：`D:\Backup\dotnet-x64\dotnet.exe build\out-fdd\xyl_server.dll` 或 `build\out-fdd\xyl_server.exe`（需能被解析到的 x64 .NET 10 runtime；必要时 `set DOTNET_ROOT=D:\Backup\dotnet-x64`）。**不要混放 FDD 与自包含文件**：FDD 目录出现 app-local 运行时文件、自包含经 dotnet host 启动、非 x64 进程，启动守卫会向 stderr 报中文原因并以**退出码 2** 退出（不启动服务）；合法 x64 自包含 apphost 与干净 x64 FDD 放行。详见 [Server](Server)「构建形态与启动守卫（FDD / 自包含）」/ `XingYu-Launcher-Server/README.md`。
 - **没有出厂口令**：首次启动若 `server.json` 未配置 `adminPassword`/`adminPasswordFile`，会生成随机管理员口令，写入 `admin.password` 并**只在控制台显示一次**（不进日志文件）。管理台：`http://127.0.0.1:7010/admin`（管理员在 `/admin` 登录卡片登录；`/auth/login` 是玩家登录）。
 - 启用 HTTPS：`xyl_server.exe --gen-cert cert.pfx "<口令>" localhost 127.0.0.1`，再在 `server.json` 配 `https.enabled / certPath / certPassword`（`allowLegacyTls` 默认 `false`，fail-closed）。
 - 启动时装载 `plugins\` 下 9 个插件：T1/T2（platform/panelcore）缺失或损坏 = 启动失败；T3 缺失/损坏 = 跳过 + ERROR；**A 级属主（feat.content / feat.tools / feat.admin）缺包/损坏/对应 A 级路由缺失 = 启动失败**。插件操作面：`/admin/plugins`、`XingYu>` 控制台、`/api/v1/admin/plugins/{reload,enable,disable}`（v1 仅 T3 可启停重载）。

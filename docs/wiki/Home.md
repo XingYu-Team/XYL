@@ -42,7 +42,7 @@ build\out\XYL.exe
 ```
 
 - 服务端默认 `127.0.0.1:7010`（HTTP）；HTTPS 7011 可选：`xyl_server.exe --gen-cert cert.pfx "<口令>" localhost 127.0.0.1` 后配 `server.json` 的 `https` 节（TLS 1.2 fail-closed）。
-- v2 产物是 **self-contained**（含 .NET 运行时），**不需要 `DOTNET_ROOT`**；只有构建时才需要本机 `.NET 10.0.404`（`D:\Backup\dotnet`）。
+- v2 **发布产物**是 **self-contained**（含 .NET 运行时），**不需要 `DOTNET_ROOT`**；默认构建用本机 `.NET 10.0.404`（`D:\Backup\dotnet`）。开发/多开另有 FDD：`build-server.cmd fdd` → `build\out-fdd`（同样用 `D:\Backup\dotnet` 构建、关键 `-r win-x64`；**不替代发布**；运行需 x64 .NET 10 runtime，本机用 `D:\Backup\dotnet-x64`；见 `XingYu-Launcher-Server/README.md`）。FDD 与自包含运行期测试留给用户。
 - 登录地址栏只填**服务端根地址**（如 `http://127.0.0.1:7010/`），不要带 `/api/yggdrasil/` 后缀。
 - 客户端新布局（v2/S7）：`build\out\` 根目录只有 `XYL.exe`；DLL/CEF 在 `XYLData\bin`、前端在 `XYLData\WebUI`、内置 jar 在 `XYLData\Tools`、CEF 数据在 `XYLData\Chromium`；配置/日志仍在 `XYLData\Config`，游戏根仍为 exe 同级 `.minecraft`。旧布局（≤v0.1.0）升级请 `build.cmd clean`（`docs/CLIENT-LAYOUT.md` §8）。
 

@@ -23,6 +23,28 @@ XingYu-Launcher-Server/
 - 插件工程程序集名固定 `Main`；`manifest.json`（id/name/version/tier/depends/entry/sha256）随包分发。v1 随包交付 9 包均为**形态 2 目录**；宿主同时支持形态 1 单文件 dll 与形态 3 `.tar.gz/.zip`（解包到 `plugins/.cache/`）。
 - 详细架构见基线文档 `D:\Backup\Docs\XingYu-Launcher\server\01-architecture.md`；功能归组见同目录 `02-features.md`。
 
+## 构建形态与启动守卫（FDD / 自包含）
+
+| | 自包含（默认；**唯一发布形态**） | FDD（开发/多开） |
+|---|---|---|
+| 构建 | `build-server.cmd` / `build-server.cmd clean` | `build-server.cmd fdd` / `build-server.cmd fdd clean` |
+| 输出 | `build\out\` | `build\out-fdd\` |
+| 构建 SDK | `D:\Backup\dotnet` | **`D:\Backup\dotnet`（同一 x86 SDK，不要求 x64 SDK；关键 `-r win-x64`）** |
+| 运行 runtime | 自带（无需 `DOTNET_ROOT`） | x64 .NET 10 runtime（本机 `D:\Backup\dotnet-x64` 的 host/shared 完好；SDK/packs 本机损坏不可构建） |
+| 运行 | `build\out\xyl_server.exe`（直接运行） | `D:\Backup\dotnet-x64\dotnet.exe build\out-fdd\xyl_server.dll` 或 `build\out-fdd\xyl_server.exe`（x64 .NET 10 runtime；必要时 `DOTNET_ROOT=D:\Backup\dotnet-x64`） |
+| 形态 | x64 apphost + 应用自包含运行时（无需 `DOTNET_ROOT`） | x64 apphost + `xyl_server.dll` + framework `runtimeconfig`；**无** app-local `hostfxr/hostpolicy/coreclr/clrjit/System.Private.CoreLib` |
+
+- `build-server.cmd clean` 语义不变（先删整个 `build\`）；`fdd clean` 同理；`clean fdd` 不支持，未知参数打印 usage 后非零退出。两种输出互不写入；非 clean 的 FDD 构建先清 `build\out-fdd`，不删 `build\out`/`build\package`。
+- **FDD 构建与自包含同样用 `D:\Backup\dotnet`**（不要求 x64 SDK；`-r win-x64` 决定 x64 apphost）。**本机环境事实**：`D:\Backup\dotnet-x64` 的 SDK/packs 多文件为全 NUL（损坏、不能构建），host/shared 完好可作 x64 运行 host；不带 `-r win-x64` 的 FDD 构建会得到 x86 apphost（现 `bin\Release\net10.0\xyl_server.exe` 即 x86，守卫会拒绝）。这是 RID 选择，不是所有机器必然。
+- **不要用 dotnet 运行自包含 DLL**：.NET Host 会拒绝自包含/混搭启动（Host 层行为，不是应用层问题）。**发布仍只用 `build\out`**（`package-server.cmd` 只按 06 §4 白名单从 `build\out` 取件）。
+- **启动守卫 `RuntimeFormGuard`**（`Program.Main` 里 baseDir 之后、离线参数之前；不启动服务/不写日志/不建目录）：读取同目录 `runtimeconfig` 判定形态（`framework`=FDD、`includedFrameworks`=自包含；两者同时/都无/损坏 ⇒ fail-closed）。以下情况向 **stderr 输出中文原因，退出码 2**，不启动服务：
+  1. FDD 目录混入 app-local 运行时文件（`hostfxr.dll`、`hostpolicy.dll`、`coreclr.dll`、`clrjit.dll`、`System.Private.CoreLib.dll` 任一，大小写不敏感；列出命中名，提示重建 `build\out-fdd`）；
+  2. 自包含形态经 .NET Host 启动（进程为 `dotnet`/`dotnet.exe`；应用层纵深防御，Host 通常更早拒绝）；
+  3. 非 x64 进程（两种形态都适用；产品仅支持 win-x64）。
+  合法 x64 自包含 apphost 与干净 x64 FDD（apphost 或 dotnet host）放行；通过后启动日志记录进程架构/runtime 形态/启动宿主。
+- **验证边界（2026-12-28）**：**FDD 构建通过**（`build-server.cmd fdd` → `build\out-fdd`），产物与守卫已完成**静态校验**（framework runtimeconfig、x64 apphost PE `0x8664`、无 app-local 运行时、9 插件 manifest sha256 复算 9/9 一致、静态资产齐备；`build\out` 仍自包含且未被污染；守卫代码评审通过）。**运行期与卡顿表现仍未实测**（运行测试留给用户），**不宣称卡顿根因已证实/已解决**。详见 `XingYu-Launcher-Server/README.md` 与 06 §2。
+- **⚠️ 数据丢失提醒**：FDD 非 clean 构建会先清空 `build\out-fdd`（含运行后生成的 `server.json` / `admin.password` / `users.json` / `skins/` / `backups/` / `cache/` 等所有数据）；请先备份，或把实例数据与构建输出分离。
+
 ## 插件与热重载
 
 | 项 | 说明 |

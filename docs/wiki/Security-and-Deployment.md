@@ -114,7 +114,7 @@ v2 是 **x64 self-contained** 目录发布（部署目录多出约 187 个 x64 �
 - 若不先移除 v2 运行时文件：旧 x86 exe 加载同目录 x64 `hostfxr.dll` 失败（`HRESULT: 0x800700C1 ... process architecture: x86`）。R2 A5 演练：原样回滚失败，移除后成功。
 - **数据无需删除**：旧版忽略 v2 新字段/新文件（`ratelimit.json`、`plugins/`、`plugins-state.json`、`XingYu.*`）；v2 创建的新用户与审计行在旧版可见/可读。
 - **回滚期间旧版追加的无链审计行**：再切回 v2 时按 trailing legacy 容忍（只计 `chainLegacy`、不重置 prev，`chainOk` 仍 true）；真正链篡改/断链仍报 `broken`。
-- 若 v2 改为单文件或框架依赖发布，则不需要"移除 x64 运行时"步骤（当前发布形态为目录 self-contained）。
+- 若 v2 改为单文件或框架依赖发布，则不需要"移除 x64 运行时"步骤（当前**发布**形态仍为目录 self-contained）。**开发/多开**另有 FDD（`build-server.cmd fdd` → `build\out-fdd`，同样用 `D:\Backup\dotnet` 构建、关键 `-r win-x64`，运行需 x64 .NET 10 runtime；**不替代发布**；FDD 目录混入 app-local 运行时/自包含经 dotnet host/非 x64 进程会被守卫拒绝，stderr + 退出码 2，见 06 §2）——回滚说明针对交付的自包含发布目录，不涉及 FDD 开发产物。
 
 ---
 

@@ -21,6 +21,12 @@ internal static class Program
     {
         var baseDir = AppContext.BaseDirectory;
 
+        // 0) 运行时形态守卫（离线参数也先经过）：FDD/自包含混用、self-contained 经 dotnet host、非 x64 进程
+        //    一律 stderr 中文错误 + 退出码 2；只读检测，不写文件/不建目录/不启动服务。
+        var runtimeForm = RuntimeFormGuard.Check(baseDir, System.Console.Error);
+        if (!runtimeForm.Allowed)
+            return runtimeForm.ExitCode;
+
         // 1) 离线参数优先（--help / --hash-password / --gen-cert，不启动服务；委托 Command.System）
         var offline = new OfflineCommandHost(baseDir, System.Console.Out, System.Console.Error);
         if (offline.TryRun(args, out var offlineExit) == OfflineOutcome.Handled)
@@ -50,6 +56,8 @@ internal static class Program
             AppLog.Bind(logBus);
 
             AppLog.Info($"运行目录: {paths.BaseDir}");
+            if (runtimeForm.Info is not null)
+                AppLog.Info(runtimeForm.Info.ToLogLine());
             AppLog.Info($"xyl_server {BuildInfo.Version} 启动中…");
 
             // 3) 配置（Core.SDK 解析 server.json；缺失/非法回落默认）+ 运行态注入
