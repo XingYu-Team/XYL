@@ -23,16 +23,20 @@ struct LaunchOptions {
   std::string java_exe;      // java.exe 绝对路径
   std::string game_dir;      // 实例目录（存档、options.txt 等）
   // 认证服务器根地址（形如 http://127.0.0.1:7010/）。非空时会在 jvm 参数区
-  // 注入 -javaagent:authlib-injector.jar=<该地址>，把 MC 的认证请求重定向到
+  // 注入 -javaagent:<exe>\XYLData\Tools\authlib-injector.jar=<该地址>，把 MC 的认证请求重定向到
   // 我们自己的 Yggdrasil 服务端。为空则保持原版（会去连 Mojang 并报 401）。
   std::string auth_server_url;
   int width = 0;             // 0 表示使用游戏默认
   int height = 0;
+  // 一键进服（可选）：join_server 非空时，在 BuildArguments 的 game 参数末尾追加
+  // --server <join_server> --port <join_port>；为空时完全不追加，保持既有行为。
+  std::string join_server;
+  int join_port = 25565;
 };
 
 using LogSink = std::function<void(const std::string&)>;
 
-// 返回 MC 数据根目录：<exe目录>/mc
+// 返回 MC 数据根目录：<exe目录>/.minecraft
 std::string GameRoot();
 
 // 准备依赖文件。已存在且 sha1 匹配的文件会跳过。

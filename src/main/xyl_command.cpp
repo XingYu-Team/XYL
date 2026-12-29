@@ -27,6 +27,7 @@
 #include "xyl_launch.h"
 #include "xyl_mc.h"
 #include "xyl_net.h"
+#include "xyl_servers.h"
 
 namespace {
 
@@ -1369,7 +1370,16 @@ bool ApplySettingsPatch(const std::string& req, ClientSettings& s,
 // 页面侧已经有 if (launching) return，但那只是 UI 提示；真正的闸门必须落在 native。
 std::atomic<bool> g_launching{false};
 
-// 本次启动流程的开始时间（steady_clock 毫秒）。只用于日志诊断：
+// 占用互斥闸门的任务类型：安装（/xyl/install）与启动（/xyl/launch）共用 g_launching，
+// 借此让取消端点只影响自己的任务（安装取消不得误伤 launch）。
+enum ActiveTaskKind {
+  kTaskNone = 0,
+  kTaskLaunch = 1,
+  kTaskInstall = 2,
+};
+std::atomic<int> g_active_kind{kTaskNone};
+
+// 本次启动/安装流程的开始时间（steady_clock 毫秒）。只用于日志诊断：
 // 拒绝重复请求时把"上一轮已经跑了多久"写进日志，便于区分"正常准备中"和"真的卡死"。
 std::atomic<long long> g_launch_started_ms{0};
 
@@ -1380,14 +1390,18 @@ long long MonotonicMs() {
           .count());
 }
 
-// RAII 守卫：RunLaunchWorker 有多条退出路径（正常结束 + 4 个 early return），
-// 任何一处漏写 store(false) 都会让客户端此后再也启动不了（只能重启进程）。
+// 释放互斥闸门并复位任务类型/开始时间。launch 与 install 的 worker 及失败分支共用。
+void ReleaseLaunchGate() {
+  g_launch_started_ms.store(0);
+  g_active_kind.store(kTaskNone);
+  g_launching.store(false);
+}
+
+// RAII 守卫：启动/安装 worker 有多条退出路径（正常结束 + 多个 early return），
+// 任何一处漏写 store(false) 都会让客户端此后再也无法启动/安装（只能重启进程）。
 // 用析构函数收口，路径怎么变都不会漏。
 struct LaunchGuard {
-  ~LaunchGuard() {
-    g_launch_started_ms.store(0);
-    g_launching.store(false);
-  }
+  ~LaunchGuard() { ReleaseLaunchGate(); }
 };
 
 // ---------------------- 诊断（R3-N3）与日志路径 ----------------------
@@ -1444,8 +1458,492 @@ std::string ReadLibCefVersion() {
   return result;
 }
 
+// ---------------------- 第一版原生 RPC 辅助（安装 / 服务器 / 目录 / 进服） ----------------------
+
+// 统一错误/成功信封：respond 第二参数固定 1（通道成功），页面只解析 JSON 信封。
+// 失败时 error.code / error.message 均经 JsonEscape，保证页面 rpc() 能拿到可读 message。
+void RespondCommandError(XyCefRespondFn respond, void* respond_ctx, const char* code,
+                         const std::string& message) {
+  const std::string json = "{\"ok\":false,\"error\":{\"code\":\"" +
+                           JsonEscape(code) + "\",\"message\":\"" +
+                           JsonEscape(message) + "\"}}";
+  respond(respond_ctx, 1, json.c_str());
+}
+
+void RespondCommandOk(XyCefRespondFn respond, void* respond_ctx,
+                      const std::string& data_json) {
+  const std::string json = "{\"ok\":true,\"data\":" + data_json + "}";
+  respond(respond_ctx, 1, json.c_str());
+}
+
+// 版本号/目录名校验：1-64 位，仅 ASCII 字母数字与 . _ + -；
+// 拒绝 "." / ".." / 连续 ".."（避免路径穿越）与所有路径分隔符/空白/控制字符。
+bool IsSafeVersionId(const std::string& id) {
+  if (id.empty() || id.size() > 64) return false;
+  if (id == "." || id == "..") return false;
+  if (id.find("..") != std::string::npos) return false;
+  for (char c : id) {
+    const bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+                    (c >= 'A' && c <= 'Z') || c == '.' || c == '_' || c == '+' ||
+                    c == '-';
+    if (!ok) return false;
+  }
+  return true;
+}
+
+// 主机名字段校验（服务器列表、ping、一键进服共用）：去首尾空白、非空、无控制字符、<=253 字符。
+bool NormalizeHostField(const std::string& raw, std::string& out, std::string& error) {
+  out = TrimText(raw);
+  if (out.empty()) {
+    error = "host 不能为空";
+    return false;
+  }
+  if (HasControlChar(out)) {
+    error = "host 含控制字符";
+    return false;
+  }
+  if (out.find(' ') != std::string::npos) {
+    error = "host 不能含空格";
+    return false;
+  }
+  if (out.size() > 253) {
+    error = "host 不能超过 253 字符";
+    return false;
+  }
+  return true;
+}
+
+// 端口解析（JSON 对象字段）：数值必须为 1-65535 的整数；allow_string 时也接受纯数字字符串。
+// 字段缺失由调用方处理（本函数返回 false + "缺少 port 字段"）。
+bool ParsePortFromObject(void* object, const char* key, bool allow_string, int& out,
+                         std::string& error) {
+  error.clear();
+  void* node = xyjson_find(object, key);
+  if (node == nullptr) {
+    error = "缺少 port 字段";
+    return false;
+  }
+  long long value = 0;
+  const int type = xyjson_type(node);
+  if (type == 2) {
+    int ok = 0;
+    value = xyjson_get_int(object, key, &ok);
+    if (!ok) {
+      error = "port 必须是 1-65535 的整数";
+      return false;
+    }
+  } else if (type == 3 && allow_string) {
+    std::vector<char> buf(64, '\0');
+    std::size_t len = 0;
+    if (!xyjson_get_string(object, key, buf.data(), buf.size(), &len) || len == 0 ||
+        len > 16) {
+      error = "port 必须是 1-65535 的整数";
+      return false;
+    }
+    for (std::size_t i = 0; i < len; ++i) {
+      const char c = buf[i];
+      if (c < '0' || c > '9') {
+        error = "port 必须是 1-65535 的整数";
+        return false;
+      }
+      value = value * 10 + (c - '0');
+      if (value > 1000000) {
+        error = "port 超过 65535";
+        return false;
+      }
+    }
+  } else {
+    error = allow_string ? "port 必须是整数或数字字符串" : "port 必须是整数";
+    return false;
+  }
+  if (value < 1 || value > 65535) {
+    error = "port 必须在 1-65535 之间";
+    return false;
+  }
+  out = static_cast<int>(value);
+  return true;
+}
+
+// xyjson 没有读取 bool 值的导出：仅把服务器条目里形如 "favorite": true/false 的键改写为
+// 哨兵键 + 1/0，其余形态（"favorite":1 / "favorite":"true" / "favorite":null 等）保留原键，
+// 由 ParseServersPayload 以"仍存在 favorite 键"判为非法；字符串内部的文本不会被触碰。
+const char kFavoriteSentinelKey[] = "__xyl_favorite_bool__";
+
+std::string RewriteFavoriteBooleans(const std::string& in) {
+  const std::string src_key = "\"favorite\"";
+  const std::string dst_key = "\"__xyl_favorite_bool__\"";
+  std::string out;
+  out.reserve(in.size() + 32);
+  const size_t n = in.size();
+  size_t i = 0;
+  auto is_ws = [](char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+  };
+  while (i < n) {
+    if (in[i] != '"') {
+      out.push_back(in[i]);
+      ++i;
+      continue;
+    }
+    const size_t start = i;
+    ++i;
+    while (i < n) {
+      if (in[i] == '\\') {
+        i += (i + 1 < n) ? 2 : 1;
+        continue;
+      }
+      if (in[i] == '"') {
+        ++i;
+        break;
+      }
+      ++i;
+    }
+    const std::string token = in.substr(start, i - start);
+    if (token == src_key) {
+      size_t j = i;
+      while (j < n && is_ws(in[j])) ++j;
+      if (j < n && in[j] == ':') {
+        ++j;
+        while (j < n && is_ws(in[j])) ++j;
+        if (j + 4 <= n && in.compare(j, 4, "true") == 0 &&
+            (j + 4 == n || is_ws(in[j + 4]) || in[j + 4] == ',' || in[j + 4] == '}')) {
+          out += dst_key;
+          out += in.substr(i, j - i);
+          out += "1";
+          i = j + 4;
+          continue;
+        }
+        if (j + 5 <= n && in.compare(j, 5, "false") == 0 &&
+            (j + 5 == n || is_ws(in[j + 5]) || in[j + 5] == ',' || in[j + 5] == '}')) {
+          out += dst_key;
+          out += in.substr(i, j - i);
+          out += "0";
+          i = j + 5;
+          continue;
+        }
+      }
+    }
+    out += token;
+  }
+  return out;
+}
+
+std::string LowerAscii(std::string s) {
+  for (char& c : s) {
+    if (c >= 'A' && c <= 'Z') {
+      c = static_cast<char>(c - 'A' + 'a');
+    }
+  }
+  return s;
+}
+
+// 校验并解析 POST /xyl/servers/set 的 {"servers":[...]} 全量列表。
+// 校验项：最多 50 条；name/host 去首尾空白且不能为空、不能含控制字符；host <=253；
+// port 1..65535 整数（缺省 25565）；favorite 必须是布尔（缺省 false）；host+port 去重（host 大小写不敏感）。
+bool ParseServersPayload(const std::string& req, std::vector<xyl::ServerEntry>& out,
+                         std::string& error) {
+  out.clear();
+  error.clear();
+  const std::string rewritten = RewriteFavoriteBooleans(req);
+  char parse_err[256] = {};
+  void* root = xyjson_parse(rewritten.c_str(), parse_err, sizeof(parse_err));
+  if (root == nullptr) {
+    error = "请求体不是合法 JSON: " + std::string(parse_err);
+    return false;
+  }
+  if (xyjson_type(root) != 5) {
+    xyjson_free(root);
+    error = "请求体必须是 JSON 对象";
+    return false;
+  }
+  void* arr = xyjson_find(root, "servers");
+  if (arr == nullptr || xyjson_type(arr) != 4) {
+    xyjson_free(root);
+    error = "缺少 servers 数组";
+    return false;
+  }
+  const int count = xyjson_size(arr);
+  if (count > 50) {
+    xyjson_free(root);
+    error = "服务器数量最多 50 条（当前 " + std::to_string(count) + " 条）";
+    return false;
+  }
+  std::map<std::string, int> seen;
+  for (int i = 0; i < count; ++i) {
+    const std::string row = "第 " + std::to_string(i + 1) + " 条";
+    void* item = xyjson_at(arr, i);
+    auto fail = [&root, &error](const std::string& why) {
+      error = why;
+      xyjson_free(root);
+      return false;
+    };
+    if (item == nullptr || xyjson_type(item) != 5) {
+      return fail(row + "不是 JSON 对象");
+    }
+    bool name_found = false;
+    bool host_found = false;
+    std::string name = GetStringField(item, "name", name_found);
+    std::string host = GetStringField(item, "host", host_found);
+    if (!name_found) return fail(row + "的 name 必须是字符串");
+    if (!host_found) return fail(row + "的 host 必须是字符串");
+    name = TrimText(name);
+    host = TrimText(host);
+    if (name.empty()) return fail(row + "的 name 不能为空");
+    if (HasControlChar(name)) return fail(row + "的 name 含控制字符");
+    if (host.empty()) return fail(row + "的 host 不能为空");
+    if (HasControlChar(host)) return fail(row + "的 host 含控制字符");
+    if (host.size() > 253) return fail(row + "的 host 不能超过 253 字符");
+
+    int port = 25565;
+    if (xyjson_has(item, "port")) {
+      int port_ok = 0;
+      const long long p = xyjson_get_int(item, "port", &port_ok);
+      if (!port_ok || p < 1 || p > 65535) {
+        return fail(row + "的 port 必须是 1-65535 的整数");
+      }
+      port = static_cast<int>(p);
+    }
+
+    bool favorite = false;
+    if (xyjson_has(item, "favorite")) {
+      return fail(row + "的 favorite 必须是布尔值");
+    }
+    if (xyjson_has(item, kFavoriteSentinelKey)) {
+      int fav_ok = 0;
+      const long long fav = xyjson_get_int(item, kFavoriteSentinelKey, &fav_ok);
+      if (!fav_ok || (fav != 0 && fav != 1)) {
+        return fail(row + "的 favorite 必须是布尔值");
+      }
+      favorite = (fav == 1);
+    }
+
+    const std::string dup_key = LowerAscii(host) + ":" + std::to_string(port);
+    if (seen.find(dup_key) != seen.end()) {
+      return fail(row + "与前面的条目重复（host+port 相同，host 不区分大小写）: " +
+                  host + ":" + std::to_string(port));
+    }
+    seen[dup_key] = i;
+
+    xyl::ServerEntry entry;
+    entry.name = name;
+    entry.host = host;
+    entry.port = port;
+    entry.favorite = favorite;
+    out.push_back(entry);
+  }
+  xyjson_free(root);
+  return true;
+}
+
+std::string BuildServersDataJson(const std::vector<xyl::ServerEntry>& servers) {
+  std::string out = "{\"servers\":[";
+  for (size_t i = 0; i < servers.size(); ++i) {
+    if (i > 0) out += ",";
+    const xyl::ServerEntry& s = servers[i];
+    out += "{\"name\":\"" + JsonEscape(s.name) + "\"";
+    out += ",\"host\":\"" + JsonEscape(s.host) + "\"";
+    out += ",\"port\":" + std::to_string(s.port);
+    out += ",\"favorite\":";
+    out += (s.favorite ? "true" : "false");
+    out += "}";
+  }
+  out += "]}";
+  return out;
+}
+
+// 安装完成/失败/取消后通知页面（页面可能尚未实现该函数：&& 守卫短路为空语句）。
+// 不发送 __XYL_LAUNCH_OK__ / __XYL_LAUNCH_FAILED__（那是 /xyl/launch 专用标记）。
+void EmitInstallDone(const std::string& version, bool ok, bool cancelled,
+                     const std::string& message) {
+  std::string js = "window.__xylInstallDone && window.__xylInstallDone({";
+  js += "\"version\":\"" + JsonEscape(version) + "\"";
+  js += ",\"ok\":";
+  js += (ok ? "true" : "false");
+  js += ",\"cancelled\":";
+  js += (cancelled ? "true" : "false");
+  js += ",\"message\":\"" + JsonEscape(message) + "\"});";
+  xycef_execute_in_page(js.c_str());
+}
+
+// 安装 worker：只下载核心文件（复用 EnsureGameFiles），不探测/不启动 Java、不拉起游戏。
+void RunInstallWorker(std::string version_id) {
+  // 第一行接管：所有 return 都会经 ~LaunchGuard 复位共享互斥闸门/任务类型/开始时间。
+  LaunchGuard guard;
+  xyl::LogSink sink = [](const std::string& line) {
+    xycef_push_log(line.c_str());
+  };
+  sink("开始安装版本 " + version_id);
+
+  if (xyl::IsDownloadCancelled()) {
+    sink("[x] 已取消安装");
+    EmitInstallDone(version_id, false, true, "已取消安装");
+    return;
+  }
+
+  std::string version_json;
+  std::string error;
+  if (!LoadVersionJson(version_id, version_json, error)) {
+    sink("[x] 安装失败: " + error);
+    EmitInstallDone(version_id, false, false,
+                    error.empty() ? "获取版本信息失败" : error);
+    return;
+  }
+
+  xyl::McVersion ver;
+  if (!xyl::ParseVersionJson(version_json, ver, error)) {
+    sink("[x] 版本解析失败: " + error);
+    EmitInstallDone(version_id, false, false,
+                    error.empty() ? "版本解析失败" : error);
+    return;
+  }
+
+  xyl::LaunchOptions opt;
+  opt.version_id = ver.id;
+  // 安装只准备 <exe>/.minecraft/{versions,libraries,assets}；实例目录与 Java 不参与。
+  opt.game_dir = xyl::JoinPath(xyl::JoinPath(xyl::GameRoot(), "instances"), ver.id);
+
+  if (!xyl::EnsureGameFiles(opt, ver, sink, error)) {
+    const bool cancelled = error == "已取消下载" || xyl::IsDownloadCancelled();
+    if (cancelled) {
+      sink("[x] 已取消安装");
+      EmitInstallDone(version_id, false, true, "已取消安装");
+    } else {
+      sink("[x] 安装失败: " + error);
+      EmitInstallDone(version_id, false, false, error.empty() ? "安装失败" : error);
+    }
+    return;
+  }
+
+  const std::string ok_msg = "版本 " + version_id + " 核心文件已下载完成";
+  sink("[ok] " + ok_msg);
+  EmitInstallDone(version_id, true, false, ok_msg);
+}
+
+// 探活结果回传页面：window.__xylServerStatus && window.__xylServerStatus({...})；
+// 所有字符串 JsonEscape；由后台线程调用 xycef_execute_in_page（内部排队到 UI 线程）。
+void EmitServerStatus(const std::string& host, int port, const xyl::ServerPingResult& r) {
+  std::string js = "window.__xylServerStatus && window.__xylServerStatus({";
+  js += "\"host\":\"" + JsonEscape(host) + "\"";
+  js += ",\"port\":" + std::to_string(port);
+  js += ",\"online\":";
+  js += (r.online ? "true" : "false");
+  js += ",\"latencyMs\":" + std::to_string(r.latency_ms);
+  js += ",\"playersOnline\":" + std::to_string(r.players_online);
+  js += ",\"playersMax\":" + std::to_string(r.players_max);
+  js += ",\"version\":\"" + JsonEscape(r.version) + "\"";
+  js += ",\"motd\":\"" + JsonEscape(r.motd) + "\"";
+  js += ",\"error\":\"" + JsonEscape(r.error) + "\"});";
+  xycef_execute_in_page(js.c_str());
+}
+
+void RunServerPingWorker(std::string host, int port) {
+  const xyl::ServerPingResult r = xyl::PingServer(host, port, 2000);
+  EmitServerStatus(host, port, r);
+  XY::Log::Write(XY::Log::kInfo, "servers",
+                 ("服务器探活完成: " + host + ":" + std::to_string(port) +
+                  (r.online ? " 在线" : " 离线/失败") +
+                  (r.error.empty() ? std::string() : "（" + r.error + "）"))
+                     .c_str(),
+                 false);
+}
+
+// 扫描 <exe>/.minecraft/versions：<id>/<id>.json 与 <id>/client.jar 都存在才算已安装
+// （"核心文件已下载"语义，不保证 assets 完整）。目录名按 IsSafeVersionId 过滤，结果升序排序。
+std::vector<std::string> ListInstalledVersions() {
+  std::vector<std::string> out;
+  const std::string versions_root = xyl::JoinPath(xyl::GameRoot(), "versions");
+  const std::wstring pattern =
+      xyl::Utf8ToWide(xyl::JoinPath(versions_root, "*"));
+  if (pattern.empty()) return out;
+  WIN32_FIND_DATAW fd = {};
+  HANDLE find = ::FindFirstFileW(pattern.c_str(), &fd);
+  if (find == INVALID_HANDLE_VALUE) return out;
+  do {
+    if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) continue;
+    const std::string name = xyl::WideToUtf8(std::wstring(fd.cFileName));
+    if (!IsSafeVersionId(name)) continue;
+    const std::string dir = xyl::JoinPath(versions_root, name);
+    if (XY::OS::FileExists(xyl::JoinPath(dir, name + ".json")) &&
+        XY::OS::FileExists(xyl::JoinPath(dir, "client.jar"))) {
+      out.push_back(name);
+    }
+  } while (::FindNextFileW(find, &fd));
+  ::FindClose(find);
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+// 解析 /xyl/launch 的可选 joinServer/joinPort；false = 参数非法（调用方回 BAD_REQUEST）。
+// 空 body / 非 JSON 对象按"未提供"处理（保持既有 launch 请求的宽松行为）；
+// 合法 JSON 对象里字段类型错 / 端口非法则拒绝。
+bool TryParseJoinRequest(const std::string& req, std::string& join_host, int& join_port,
+                         std::string& error) {
+  join_host.clear();
+  join_port = 25565;
+  error.clear();
+  if (TrimText(req).empty()) return true;
+  char parse_err[256] = {};
+  void* root = xyjson_parse(req.c_str(), parse_err, sizeof(parse_err));
+  if (root == nullptr) return true;
+  if (xyjson_type(root) != 5) {
+    xyjson_free(root);
+    return true;
+  }
+  if (xyjson_has(root, "joinServer")) {
+    bool found = false;
+    const std::string raw = GetStringField(root, "joinServer", found);
+    if (!found) {
+      xyjson_free(root);
+      error = "joinServer 必须是字符串";
+      return false;
+    }
+    const std::string trimmed = TrimText(raw);
+    if (!trimmed.empty()) {
+      std::string host;
+      if (!NormalizeHostField(trimmed, host, error)) {
+        xyjson_free(root);
+        error = "joinServer " + error;
+        return false;
+      }
+      join_host = host;
+    }
+  }
+  if (xyjson_has(root, "joinPort")) {
+    std::string perr;
+    if (!ParsePortFromObject(root, "joinPort", true, join_port, perr)) {
+      xyjson_free(root);
+      error = "joinPort " + perr;
+      return false;
+    }
+  }
+  xyjson_free(root);
+  return true;
+}
+
+// 固定目录路径（诊断/打开目录用；不接受任何用户路径参数）。
+std::string ConfigDirPath() { return XY::OS::ConfigDir(); }
+std::string GameDirPath() { return xyl::GameRoot(); }
+
+// 复用 /xyl/open-log-dir 的 explorer.exe 方式打开目录（不引入 shell32 链接依赖、不弹控制台）。
+bool StartExplorerForDir(const std::string& dir) {
+  if (dir.empty()) return false;
+  const std::wstring wdir = xyl::Utf8ToWide(dir);
+  if (wdir.empty()) return false;
+  std::wstring cmd = L"explorer.exe \"" + wdir + L"\"";
+  STARTUPINFOW si = {};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi = {};
+  const BOOL started = ::CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, 0,
+                                       nullptr, nullptr, &si, &pi);
+  if (started == FALSE) return false;
+  ::CloseHandle(pi.hThread);
+  ::CloseHandle(pi.hProcess);
+  return true;
+}
+
 void RunLaunchWorker(std::string version_id, std::string username,
-                     std::string uuid, std::string access_token) {
+                     std::string uuid, std::string access_token,
+                     std::string join_host, int join_port) {
   // 第一行就接管：下面所有 return（含未来新增的分支）都会经过 ~LaunchGuard。
   LaunchGuard guard;
   xyl::LogSink sink = [](const std::string& line) {
@@ -1511,6 +2009,12 @@ void RunLaunchWorker(std::string version_id, std::string username,
   // （X-Authlib-Injector-API-Location），injector 会自己发现真正的 API 地址。
   opt.auth_server_url = base;
   sink("认证服务器: " + opt.auth_server_url);
+  // 一键进服（可选）：join_host 非空时 BuildArguments 在 game 参数末尾追加 --server/--port。
+  opt.join_server = join_host;
+  opt.join_port = join_port;
+  if (!opt.join_server.empty()) {
+    sink("一键进服: " + opt.join_server + ":" + std::to_string(opt.join_port));
+  }
 
   if (opt.java_exe.empty()) {
     sink("[x] 找不到 Java 运行时");
@@ -1666,10 +2170,211 @@ extern "C" int xyl_launch_command(const char* path, const char* body,
     return 1;
   }
 
+  // ---- 第一版：安装核心文件（下载页用；不启动 Java、不拉起游戏） ----
+  if (p == "/xyl/install") {
+    // 与 /xyl/launch 共用互斥闸门；抢闸在解析请求体之前（与 launch 一致）。
+    if (g_launching.exchange(true)) {
+      const long long started = g_launch_started_ms.load();
+      if (started > 0) {
+        XY::Log::Write(XY::Log::kWarn, "install",
+                       ("拒绝重复安装请求：上一轮已进行 " +
+                        std::to_string((MonotonicMs() - started) / 1000) + " 秒")
+                           .c_str(),
+                       false);
+      }
+      RespondCommandError(respond, respond_ctx, "BUSY",
+                          "正在准备/安装/启动中，请等待当前流程结束");
+      return 1;
+    }
+    g_active_kind.store(kTaskInstall);
+    // 新一轮安装开始前清掉上一轮残留的取消标志。
+    xyl::ResetDownloadCancel();
+
+    const std::string req = (body != nullptr) ? body : "";
+    const std::string version = ExtractStringField(req, "version");
+    if (version.empty()) {
+      ReleaseLaunchGate();
+      XY::Log::Write(XY::Log::kWarn, "install", "安装请求缺少 version", false);
+      RespondCommandError(respond, respond_ctx, "BAD_REQUEST",
+                          "缺少 version 字段（应为字符串且非空）");
+      return 1;
+    }
+    if (!IsSafeVersionId(version)) {
+      ReleaseLaunchGate();
+      XY::Log::Write(XY::Log::kWarn, "install",
+                     ("安装请求 version 非法: " + version).c_str(), false);
+      RespondCommandError(respond, respond_ctx, "BAD_REQUEST",
+                          "version 非法（仅允许 1-64 位字母、数字与 . _ + -，不能含路径穿越）");
+      return 1;
+    }
+
+    g_launch_started_ms.store(MonotonicMs());
+    const std::string accepted =
+        "{\"ok\":true,\"data\":{\"accepted\":true,\"version\":\"" +
+        JsonEscape(version) + "\"}}";
+    respond(respond_ctx, 1, accepted.c_str());
+
+    // 与 launch 相同的"先回响应、再起后台线程"模型；线程创建失败要手动复位闸门并通知页面。
+    try {
+      std::thread worker(RunInstallWorker, version);
+      worker.detach();
+    } catch (const std::exception& e) {
+      ReleaseLaunchGate();
+      const std::string msg = "无法启动安装线程: " + std::string(e.what());
+      XY::Log::Write(XY::Log::kError, "install", msg.c_str(), true);
+      xycef_push_log(("[x] " + msg).c_str());
+      EmitInstallDone(version, false, false, msg);
+    }
+    return 1;
+  }
+
+  // ---- 第一版：取消安装（只影响安装任务；launch 进行中时不误取消） ----
+  if (p == "/xyl/install/cancel") {
+    const bool active = (g_active_kind.load() == kTaskInstall);
+    if (active) {
+      xyl::RequestDownloadCancel();
+    }
+    XY::Log::Write(XY::Log::kInfo, "install",
+                   active ? "收到安装取消请求（安装流程进行中，将尽快中止）"
+                          : "收到安装取消请求（当前无安装流程）",
+                   true);
+    RespondCommandOk(respond, respond_ctx,
+                     std::string("{\"active\":") + (active ? "true" : "false") + "}");
+    return 1;
+  }
+
+  // ---- 第一版：本地已安装版本（核心文件语义：<id>/<id>.json 与 <id>/client.jar 都存在） ----
+  if (p == "/xyl/versions/local") {
+    const std::vector<std::string> versions = ListInstalledVersions();
+    std::string arr = "[";
+    for (size_t i = 0; i < versions.size(); ++i) {
+      if (i > 0) arr += ",";
+      arr += "\"" + JsonEscape(versions[i]) + "\"";
+    }
+    arr += "]";
+    RespondCommandOk(respond, respond_ctx, "{\"versions\":" + arr + "}");
+    return 1;
+  }
+
+  // ---- 第一版：服务器列表（数据由 xyl_servers 模块读写） ----
+  if (p == "/xyl/servers/get") {
+    std::vector<xyl::ServerEntry> servers;
+    std::string error;
+    if (!xyl::LoadServers(servers, error)) {
+      XY::Log::Write(XY::Log::kWarn, "servers",
+                     ("读取服务器列表失败: " + error).c_str(), false);
+      RespondCommandError(respond, respond_ctx, "LOAD_FAILED",
+                          error.empty() ? "读取服务器列表失败" : error);
+      return 1;
+    }
+    RespondCommandOk(respond, respond_ctx, BuildServersDataJson(servers));
+    return 1;
+  }
+
+  if (p == "/xyl/servers/set") {
+    const std::string req = (body != nullptr) ? body : "";
+    std::vector<xyl::ServerEntry> servers;
+    std::string error;
+    if (!ParseServersPayload(req, servers, error)) {
+      XY::Log::Write(XY::Log::kWarn, "servers",
+                     ("服务器列表校验失败: " + error).c_str(), false);
+      RespondCommandError(respond, respond_ctx, "BAD_REQUEST", error);
+      return 1;
+    }
+    // 保存前先读取现有文件：损坏/读取失败时不得静默覆盖（保留现场，交给用户处理/备份）。
+    {
+      std::vector<xyl::ServerEntry> existing;
+      std::string load_error;
+      if (!xyl::LoadServers(existing, load_error)) {
+        XY::Log::Write(XY::Log::kError, "servers",
+                       ("现有服务器列表损坏，拒绝覆盖: " + load_error).c_str(), false);
+        RespondCommandError(respond, respond_ctx, "LOAD_FAILED",
+                            load_error.empty() ? "现有服务器列表损坏，拒绝覆盖" : load_error);
+        return 1;
+      }
+    }
+    if (!xyl::SaveServers(servers, error)) {
+      XY::Log::Write(XY::Log::kError, "servers",
+                     ("保存服务器列表失败: " + error).c_str(), false);
+      RespondCommandError(respond, respond_ctx, "SAVE_FAILED",
+                          error.empty() ? "保存服务器列表失败" : error);
+      return 1;
+    }
+    std::vector<xyl::ServerEntry> saved;
+    if (!xyl::LoadServers(saved, error)) {
+      XY::Log::Write(XY::Log::kError, "servers",
+                     ("保存后回读服务器列表失败: " + error).c_str(), false);
+      RespondCommandError(respond, respond_ctx, "LOAD_FAILED",
+                          error.empty() ? "保存后回读服务器列表失败" : error);
+      return 1;
+    }
+    RespondCommandOk(respond, respond_ctx, BuildServersDataJson(saved));
+    return 1;
+  }
+
+  // ---- 第一版：服务器状态 Ping（立即回 accepted；后台线程 2s 探活后回调页面） ----
+  if (p == "/xyl/servers/ping") {
+    const std::string req = (body != nullptr) ? body : "";
+    std::string host;
+    int port = 25565;
+    std::string error;
+    bool input_ok = false;
+    char parse_err[256] = {};
+    void* root = xyjson_parse(req.c_str(), parse_err, sizeof(parse_err));
+    if (root == nullptr) {
+      error = "请求体不是合法 JSON: " + std::string(parse_err);
+    } else if (xyjson_type(root) != 5) {
+      xyjson_free(root);
+      error = "请求体必须是 JSON 对象";
+    } else {
+      bool host_found = false;
+      const std::string raw_host = GetStringField(root, "host", host_found);
+      if (!host_found) {
+        error = "host 必须是字符串";
+      } else if (!NormalizeHostField(raw_host, host, error)) {
+        // error 已写入
+      } else if (xyjson_has(root, "port")) {
+        std::string perr;
+        if (!ParsePortFromObject(root, "port", true, port, perr)) {
+          error = perr;
+        } else {
+          input_ok = true;
+        }
+      } else {
+        input_ok = true;  // 缺省 25565
+      }
+      xyjson_free(root);
+    }
+    if (!input_ok) {
+      XY::Log::Write(XY::Log::kWarn, "servers",
+                     ("ping 请求被拒绝: " + error).c_str(), false);
+      RespondCommandError(respond, respond_ctx, "BAD_REQUEST", error);
+      return 1;
+    }
+    RespondCommandOk(respond, respond_ctx,
+                     "{\"accepted\":true,\"host\":\"" + JsonEscape(host) +
+                         "\",\"port\":" + std::to_string(port) + "}");
+    // 探活在独立后台线程执行；该线程不持有/不调用 respond 回调。
+    try {
+      std::thread worker(RunServerPingWorker, host, port);
+      worker.detach();
+    } catch (const std::exception& e) {
+      xyl::ServerPingResult failed;
+      failed.online = false;
+      failed.error = "无法启动服务器探活线程: " + std::string(e.what());
+      XY::Log::Write(XY::Log::kError, "servers", failed.error.c_str(), false);
+      EmitServerStatus(host, port, failed);
+    }
+    return 1;
+  }
+
   // ---- R3-N2：取消当前下载/准备（POST，幂等；没有启动流程时也返回 ok）----
   if (p == "/xyl/launch/cancel") {
-    xyl::RequestDownloadCancel();
-    const bool active = g_launching.load();
+    // 只取消 launch 任务；安装进行中时不误取消安装（g_launching 互斥保证只有一个任务）。
+    const bool active = (g_active_kind.load() == kTaskLaunch);
+    if (active) {
+      xyl::RequestDownloadCancel();
+    }
     XY::Log::Write(XY::Log::kInfo, "launch",
                    active ? "收到下载取消请求（启动流程进行中，将尽快中止）"
                           : "收到下载取消请求（当前无启动流程）",
@@ -1693,7 +2398,9 @@ extern "C" int xyl_launch_command(const char* path, const char* body,
         JsonEscape(ClientVersionString()) + "\",\"cefVersion\":\"" +
         JsonEscape(cef_version) + "\",\"logPath\":\"" +
         JsonEscape(LogFilePath()) + "\",\"cefLogPath\":\"" +
-        JsonEscape(CefLogFilePath()) + "\"}}";
+        JsonEscape(CefLogFilePath()) + "\",\"configDir\":\"" +
+        JsonEscape(ConfigDirPath()) + "\",\"gameDir\":\"" +
+        JsonEscape(GameDirPath()) + "\"}}";
     respond(respond_ctx, 1, json.c_str());
     return 1;
   }
@@ -1730,6 +2437,28 @@ extern "C" int xyl_launch_command(const char* path, const char* body,
     return 1;
   }
 
+  // ---- 第一版：打开固定目录（不接受任何路径参数；配置目录 / 游戏根 .minecraft） ----
+  if (p == "/xyl/open-config-dir" || p == "/xyl/open-game-dir") {
+    const bool is_config = (p == "/xyl/open-config-dir");
+    const std::string dir = is_config ? ConfigDirPath() : GameDirPath();
+    const char* label = is_config ? "配置目录" : "游戏目录";
+    if (dir.empty()) {
+      RespondCommandError(respond, respond_ctx, "OPEN_FAILED",
+                          std::string("无法确定") + label);
+      return 1;
+    }
+    XY::OS::EnsureDir(dir);
+    if (!StartExplorerForDir(dir)) {
+      RespondCommandError(respond, respond_ctx, "OPEN_FAILED",
+                          std::string("打开") + label +
+                              "失败（explorer.exe 启动失败）");
+      return 1;
+    }
+    RespondCommandOk(respond, respond_ctx,
+                     "{\"opened\":true,\"path\":\"" + JsonEscape(dir) + "\"}");
+    return 1;
+  }
+
   if (p != "/xyl/launch") {
     return 0;  // 不是本处理器负责的命令
   }
@@ -1753,7 +2482,8 @@ extern "C" int xyl_launch_command(const char* path, const char* body,
     return 1;
   }
 
-  // R3-N2：新的一轮启动开始前清掉上一轮残留的取消标志；此后到达的取消请求会被本轮看到。
+  // 标记本轮为 launch 任务（取消端点据此只影响 launch）；并清掉上一轮残留的取消标志。
+  g_active_kind.store(kTaskLaunch);
   xyl::ResetDownloadCancel();
 
   const std::string req = (body != nullptr) ? body : "";
@@ -1764,6 +2494,16 @@ extern "C" int xyl_launch_command(const char* path, const char* body,
   if (version.empty()) {
     version = "1.20.1";
   }
+  // 安全：version 会用于拼版本缓存/落盘路径（LoadVersionJson），与 /xyl/install 一样
+  // 拒绝路径穿越/非法字符；非法时释放共享闸门并回 BAD_REQUEST（不进入 accepted/后台线程）。
+  if (!IsSafeVersionId(version)) {
+    ReleaseLaunchGate();
+    XY::Log::Write(XY::Log::kWarn, "launch",
+                   ("启动请求 version 非法: " + version).c_str(), false);
+    RespondCommandError(respond, respond_ctx, "BAD_REQUEST",
+                        "version 非法（仅允许 1-64 位字母、数字与 . _ + -，不能含路径穿越）");
+    return 1;
+  }
   if (username.empty()) {
     username = "Player";
   }
@@ -1772,6 +2512,19 @@ extern "C" int xyl_launch_command(const char* path, const char* body,
   }
   if (token.empty()) {
     token = "0";
+  }
+
+  // 一键进服可选参数：joinServer 非空时校验 host，joinPort 兼容数字/字符串（默认 25565）；
+  // 参数非法回 BAD_REQUEST 并释放共享闸门，不进入启动流程。
+  std::string join_host;
+  int join_port = 25565;
+  std::string join_error;
+  if (!TryParseJoinRequest(req, join_host, join_port, join_error)) {
+    ReleaseLaunchGate();
+    XY::Log::Write(XY::Log::kWarn, "launch",
+                   ("拒绝启动请求: " + join_error).c_str(), false);
+    RespondCommandError(respond, respond_ctx, "BAD_REQUEST", join_error);
+    return 1;
   }
 
   // 记下起点：只给 BUSY 分支的日志和排障用，不参与任何判定
@@ -1787,11 +2540,11 @@ extern "C" int xyl_launch_command(const char* path, const char* body,
   // 线程起不来时（std::system_error：句柄/内存耗尽）worker 根本没执行，
   // ~LaunchGuard 不会被触发，必须在这里手动放闸，否则进程内再也启动不了。
   try {
-    std::thread worker(RunLaunchWorker, version, username, uuid, token);
+    std::thread worker(RunLaunchWorker, version, username, uuid, token, join_host,
+                       join_port);
     worker.detach();
   } catch (const std::exception& e) {
-    g_launch_started_ms.store(0);
-    g_launching.store(false);
+    ReleaseLaunchGate();
     XY::Log::Write(XY::Log::kError, "launch",
                    ("创建工作线程失败: " + std::string(e.what())).c_str(), true);
     xycef_push_log("__XYL_LAUNCH_FAILED__");

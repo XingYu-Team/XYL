@@ -978,6 +978,12 @@ std::string BuildArguments(const LaunchOptions& opt, const McVersion& ver) {
   for (const auto& tpl : ver.game_template) {
     append(SubstitutePlaceholders(tpl, vars));
   }
+  // 一键进服：仅当 join_server 非空时，在 game 参数末尾追加 --server/--port。
+  // 追加在模板参数之后，不改变既有参数顺序/占位符/注入逻辑；不传时行为完全不变。
+  if (!opt.join_server.empty()) {
+    args += " --server " + QuoteArg(opt.join_server);
+    args += " --port " + std::to_string(opt.join_port > 0 ? opt.join_port : 25565);
+  }
   return args;
 }
 

@@ -5,6 +5,7 @@
 > **v2 服务端权威入口**：`XingYu-Launcher-Server/`（.NET 10、v0.2.0，自研 Web 层 + 运行时插件，运行 `XingYu-Launcher-Server\build\out\xyl_server.exe`，构建 `build-server.cmd`；默认自包含 → `build\out`，开发/多开 FDD `build-server.cmd fdd` → `build\out-fdd`（同一 SDK + `-r win-x64`；运行需 x64 runtime；不替代发布；守卫见 06 §2））。
 > 设计基线：`D:\Backup\Docs\XingYu-Launcher\server\00-goals.md … 07-migration.md`；构建/运行/已知缺口：`XingYu-Launcher-Server/README.md` 与 `XingYu-Launcher-Server/gaps/`；当前 Wiki：`docs/wiki/`（Getting-Started / Server / Security-and-Deployment / Troubleshooting / Development / API 已更新到 v2）。
 > 本文中的**客户端**构建/布局/路径信息同样属于 v0.1.x 历史；v2 客户端布局（`XYLData/bin`、`XingYu.*.dll`、`WebUI/`、`Tools/`、`Chromium/`）见 `docs/CLIENT-LAYOUT.md` 与根 `README.md`。
+> **v2 客户端第一版（下载 / 服务器 / 设置 / 更多，2026-12-29）** 的能力、内部 RPC 与验证边界见根 `README.md` §7 与 `docs/wiki/Client.md`「UI 五区现状」「第一版」；本文下方客户端清单仅作历史归档。
 >
 > 归档日期：2026-12-24。
 
@@ -58,7 +59,7 @@
 
 **基础设施**：`Features.cs`（反射装配 + Pre/Observe/LogTee 三钩子）、`Metrics.cs`、`Shell.cs`、`SkinStore.cs`、`ServerSecurity.cs`、面板 UI kit、共享原语。
 
-**客户端**（C++/CEF，cmake 编译通过，累计 21 项改进）：Java 候选链与版本预检、退出码监控、RPC 异步化、版本设置（内存/JVM/分辨率）、单实例互斥、assets 体积+sha1 校验、日志轮转、WinINet 超时、跨线程 CEF 收口、启动互斥、serverBase 转义。
+**客户端**（C++/CEF，cmake 编译通过，累计 21 项改进）：Java 候选链与版本预检、退出码监控、RPC 异步化、版本设置（内存/JVM/分辨率）、单实例互斥、assets 体积+sha1 校验、日志轮转、WinINet 超时、跨线程 CEF 收口、启动互斥、serverBase 转义。*（以上为 v0.1.x 历史清单；v2 第一版的下载页、服务器页、设置/更多扩展与内部 RPC 见上述文档，不在本归档内。）*
 
 ## 2. 怎么跑起来（这一步最容易忘）
 

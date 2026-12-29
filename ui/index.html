@@ -252,15 +252,73 @@
       <!-- ---------- 其余页面（占位） ---------- -->
       <section class="page" id="page-download">
         <div class="card">
-          <h2 data-i18n="download.title">下载</h2>
-          <p class="placeholder"><span data-i18n="download.placeholder1">该页面尚未实现。</span><br /><span data-i18n="download.placeholder2">规划内容：版本安装、依赖中心、资源包与模组市场。</span></p>
+          <div class="card-head">
+            <h2 data-i18n="download.title">下载</h2>
+            <button id="dlVersionsRefresh" class="ghost" type="button"><span data-i18n="download.refresh">刷新列表</span></button>
+          </div>
+          <p class="hint" data-i18n="download.desc">本期只提供版本安装（核心文件下载）；模组、资源包与依赖市场后续再开放。安装无需登录。</p>
+          <div class="toolbar">
+            <input id="dlSearch" type="search" autocomplete="off" spellcheck="false"
+                   placeholder="按版本 id 搜索…" data-i18n-placeholder="download.search"
+                   aria-label="按版本 id 搜索" data-i18n-aria-label="download.search">
+            <label class="check-inline"><input id="dlReleaseOnly" type="checkbox" checked><span data-i18n="download.releaseOnly">仅正式版</span></label>
+          </div>
+          <p class="hint" id="dlHint" role="status" aria-live="polite"></p>
+          <p class="hint" id="dlListHint" role="status" aria-live="polite"></p>
+          <div id="dlVersionList" class="version-list dl-version-list" role="group" aria-label="可安装版本" data-i18n-aria-label="download.listAria"></div>
+        </div>
+        <div class="card dl-card hidden" id="dlPageCard" role="region" aria-label="安装进度" data-i18n-aria-label="download.progressTitle">
+          <div class="card-head">
+            <h2 data-i18n="download.progressTitle">安装进度</h2>
+            <div class="dl-head-right">
+              <span class="dl-percent" id="dlPagePercent">0%</span>
+              <button class="ghost dl-cancel" id="dlPageCancel" type="button" data-i18n="progress.cancel">取消</button>
+            </div>
+          </div>
+          <div class="bar dl-bar" id="dlPageBarTrack" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="安装进度" data-i18n-aria-label="download.progressTitle"><i id="dlPageBar"></i></div>
+          <div class="dl-steps" id="dlPageSteps">
+            <span class="dl-step" data-stage="client" data-i18n="progress.stage.client">下载客户端</span>
+            <span class="dl-step" data-stage="libraries" data-i18n="progress.stage.libraries">下载依赖库</span>
+            <span class="dl-step" data-stage="assetIndex" data-i18n="progress.stage.assetIndex">下载资源索引</span>
+            <span class="dl-step" data-stage="assets" data-i18n="progress.stage.assets">下载资源文件</span>
+          </div>
+          <div class="dl-meta">
+            <span class="dl-stage" id="dlPageStage" data-i18n="progress.preparing">准备中…</span>
+            <span class="dl-detail" id="dlPageDetail"></span>
+          </div>
         </div>
       </section>
 
       <section class="page" id="page-server">
         <div class="card">
-          <h2 data-i18n="server.title">服务器</h2>
-          <p class="placeholder"><span data-i18n="server.placeholder1">该页面尚未实现。</span><br /><span data-i18n="server.placeholder2">规划内容：服务器列表、收藏、状态检测、一键加入。</span></p>
+          <div class="card-head">
+            <h2 data-i18n="server.title">服务器</h2>
+            <div class="row">
+              <button id="srvRefresh" class="ghost" type="button"><span data-i18n="server.refresh">刷新</span></button>
+              <button id="srvPingAll" class="ghost" type="button"><span data-i18n="server.pingAll">全部检测</span></button>
+            </div>
+          </div>
+          <p class="hint" data-i18n="server.desc">管理常用服务器；状态检测与一键进服会使用当前登录账号与已选版本。</p>
+          <div id="srvList" class="srv-list" role="status" aria-live="polite"></div>
+          <p class="hint" id="srvHint" role="status" aria-live="polite"></p>
+        </div>
+        <div class="card">
+          <h2 data-i18n="server.form.title">添加 / 编辑服务器</h2>
+          <p class="hint" id="srvEditHint" role="status" aria-live="polite"></p>
+          <form id="srvForm">
+            <label><span data-i18n="server.form.name">名称</span>
+              <input id="srvName" type="text" maxlength="32" autocomplete="off" spellcheck="false"></label>
+            <label><span data-i18n="server.form.host">地址（域名或 IP）</span>
+              <input id="srvHost" type="text" maxlength="255" autocomplete="off" spellcheck="false" placeholder="play.example.com"></label>
+            <label><span data-i18n="server.form.port">端口</span>
+              <input id="srvPort" type="number" min="1" max="65535" step="1" value="25565"></label>
+            <label class="check-inline"><input id="srvFav" type="checkbox"><span data-i18n="server.form.favorite">收藏</span></label>
+            <div class="row mt">
+              <button id="srvSave" class="primary" type="submit"><span data-i18n="common.save">保存</span></button>
+              <button id="srvClear" class="ghost" type="button"><span data-i18n="server.form.clear">清空</span></button>
+            </div>
+          </form>
+          <p class="hint" id="srvFormHint" role="status" aria-live="polite"></p>
         </div>
       </section>
 
@@ -311,8 +369,26 @@
           <p class="hint" data-i18n="settings.language.hint">切换后立即生效，并记住选择。</p>
         </div>
         <div class="card">
-          <h2 data-i18n="settings.other">其他设置</h2>
-          <p class="placeholder"><span data-i18n="settings.other.placeholder1">该页面尚未实现。</span><br /><span data-i18n="settings.other.placeholder2">规划内容：下载源、代理。</span></p>
+          <h2 data-i18n="settings.dirs.title">数据与目录</h2>
+          <div id="dirInfo" class="kv" role="status" aria-live="polite">加载中…</div>
+          <div class="row mt">
+            <button id="openConfigDir" class="ghost" type="button"><span data-i18n="settings.dirs.openConfig">打开配置目录</span></button>
+            <button id="openGameDir" class="ghost" type="button"><span data-i18n="settings.dirs.openGame">打开游戏目录</span></button>
+            <button id="openLogDirBtn" class="ghost" type="button"><span data-i18n="settings.dirs.openLog">打开日志目录</span></button>
+          </div>
+          <p class="hint" id="dirHint" role="status" aria-live="polite"></p>
+        </div>
+        <div class="card">
+          <h2 data-i18n="settings.launch.title">游戏启动</h2>
+          <div id="launchSummary" class="kv" role="status" aria-live="polite">加载中…</div>
+          <div class="row mt">
+            <button id="goVersionSettings" class="ghost" type="button"><span data-i18n="settings.launch.go">前往版本设置</span></button>
+          </div>
+          <p class="hint" id="launchHint" role="status" aria-live="polite"></p>
+        </div>
+        <div class="card">
+          <h2 data-i18n="settings.network.title">网络与下载（当前行为）</h2>
+          <p class="placeholder" data-i18n="settings.network.body">版本与依赖直接从 Mojang 官方源下载；登录、版本元数据与皮肤等请求走当前服务端；网络请求跟随 Windows 系统代理。本期不提供单独的下载源或代理开关。</p>
         </div>
       </section>
 
@@ -325,9 +401,15 @@
           <div id="diagInfo" class="kv" role="status" aria-live="polite"></div>
           <div class="row mt">
             <button id="diagOpenLog" class="ghost" type="button"><span data-i18n="more.openLogDir">打开日志目录</span></button>
+            <button id="diagOpenConfig" class="ghost" type="button"><span data-i18n="more.openConfigDir">打开配置目录</span></button>
+            <button id="diagOpenGame" class="ghost" type="button"><span data-i18n="more.openGameDir">打开游戏目录</span></button>
             <button id="diagCopy" class="ghost" type="button"><span data-i18n="more.copyDiag">复制诊断信息</span></button>
           </div>
           <p class="hint" id="diagHint" role="status" aria-live="polite"></p>
+        </div>
+        <div class="card">
+          <h2 data-i18n="more.about.title">关于</h2>
+          <div id="aboutInfo" class="kv" role="status" aria-live="polite">加载中…</div>
         </div>
         <div class="card">
           <h2 data-i18n="more.diag.title">诊断信息</h2>

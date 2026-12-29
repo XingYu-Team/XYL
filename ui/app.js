@@ -52,7 +52,45 @@
     diagText: $('diagText'),
     diagRefresh: $('diagRefresh'),
     diagOpenLog: $('diagOpenLog'),
+    diagOpenConfig: $('diagOpenConfig'),
+    diagOpenGame: $('diagOpenGame'),
     diagCopy: $('diagCopy'),
+    aboutInfo: $('aboutInfo'),
+    dlVersionsRefresh: $('dlVersionsRefresh'),
+    dlSearch: $('dlSearch'),
+    dlReleaseOnly: $('dlReleaseOnly'),
+    dlHint: $('dlHint'),
+    dlListHint: $('dlListHint'),
+    dlVersionList: $('dlVersionList'),
+    dlPageCard: $('dlPageCard'),
+    dlPagePercent: $('dlPagePercent'),
+    dlPageBar: $('dlPageBar'),
+    dlPageBarTrack: $('dlPageBarTrack'),
+    dlPageStage: $('dlPageStage'),
+    dlPageDetail: $('dlPageDetail'),
+    dlPageSteps: $('dlPageSteps'),
+    dlPageCancel: $('dlPageCancel'),
+    srvRefresh: $('srvRefresh'),
+    srvPingAll: $('srvPingAll'),
+    srvList: $('srvList'),
+    srvHint: $('srvHint'),
+    srvEditHint: $('srvEditHint'),
+    srvForm: $('srvForm'),
+    srvName: $('srvName'),
+    srvHost: $('srvHost'),
+    srvPort: $('srvPort'),
+    srvFav: $('srvFav'),
+    srvSave: $('srvSave'),
+    srvClear: $('srvClear'),
+    srvFormHint: $('srvFormHint'),
+    dirInfo: $('dirInfo'),
+    openConfigDir: $('openConfigDir'),
+    openGameDir: $('openGameDir'),
+    openLogDirBtn: $('openLogDirBtn'),
+    dirHint: $('dirHint'),
+    launchSummary: $('launchSummary'),
+    goVersionSettings: $('goVersionSettings'),
+    launchHint: $('launchHint'),
     log: $('log'),
   };
 
@@ -84,6 +122,26 @@
   const LOG_MAX_LINES = 2000;  // 日志区最多保留约 2000 行（超出移除最旧，保留 1800 行）
   const LOG_KEEP_LINES = 1800;
   let logLineCount = 0;
+  let dlActiveKind = 'launch';     // 'launch' | 'install'：进度卡取消按钮按此分派
+  let dlInstalling = false;
+  let dlInstallingVersion = '';
+  let dlVersionItems = [];
+  let dlLocalVersions = {};
+  let dlVersionsLoaded = false;
+  let dlVersionsLoading = false;
+  let dlVersionsError = '';
+  let dlLocalLoaded = false;
+  let dlLocalError = false;
+  let servers = [];
+  let serversLoaded = false;
+  let serversLoading = false;
+  let serverEditingKey = '';
+  let srvConfirmDeleteKey = '';
+  let serverPingState = {};
+  let serverPingTimers = {};
+  let pingAllRunning = false;
+  let settingsDirs = null;
+  let launchSettings = null;
 
   window.xylLog = function (msg) { log(msg); };
 
@@ -103,6 +161,54 @@
         });
     log(hint);
     return true;
+  };
+
+  // 安装完成/失败/取消回调（native /xyl/install 后台流程；无需登录）
+  window.__xylInstallDone = function (e) {
+    const ev = e || {};
+    const version = ev.version ? String(ev.version) : '';
+    dlInstalling = false;
+    dlInstallingVersion = '';
+    dlHide();
+    if (ev.ok === true) {
+      setHint(el.dlHint, t('download.installDone', { v: version }), 'ok');
+      log(t('log.installDone', { v: version }));
+    } else if (ev.cancelled) {
+      setHint(el.dlHint, t('download.installCancelled', { v: version }), 'ok');
+      log(t('log.installCancelled', { v: version }));
+    } else {
+      const msg = ev.message ? String(ev.message) : t('common.unknown');
+      setHint(el.dlHint, t('download.installFailed', { v: version, msg: msg }), 'err');
+      log(t('log.installFailed', { v: version, msg: msg }));
+    }
+    loadDownloadLocal(true);
+  };
+
+  // 服务器检测结果回调（按 host:port 匹配；大小写/已删除对象容错）
+  window.__xylServerStatus = function (e) {
+    if (!e || typeof e !== 'object') return;
+    const key = srvKey(e.host, e.port);
+    let found = false;
+    for (let i = 0; i < servers.length; i++) {
+      if (srvKeyOf(servers[i]) === key) { found = true; break; }
+    }
+    if (!found) return;
+    if (serverPingTimers[key]) { clearTimeout(serverPingTimers[key]); serverPingTimers[key] = null; }
+    if (e.online === true) {
+      serverPingState[key] = {
+        status: 'online',
+        data: {
+          latencyMs: e.latencyMs,
+          playersOnline: e.playersOnline,
+          playersMax: e.playersMax,
+          version: e.version,
+          motd: e.motd,
+        },
+      };
+    } else {
+      serverPingState[key] = { status: 'offline', error: e.error ? String(e.error) : '' };
+    }
+    srvRenderList();
   };
 
   function log(msg) {
@@ -266,6 +372,11 @@
     }
     refreshVersionBadges();
     if (el.diagInfo && el.diagInfo.firstChild) renderDiagInfo();
+    if (el.aboutInfo && el.aboutInfo.firstChild) renderAbout();
+    if (settingsDirs) renderSettingsDirs();
+    if (launchSettings) renderLaunchSummary();
+    if (dlVersionsLoaded || dlVersionsLoading) dlRenderList();
+    if (serversLoaded) srvRenderList();
     dlRepaint();
   }
 
@@ -333,13 +444,11 @@
     }
   }
 
-  // ---------------- 下载进度（A5） ----------------
-  // native（src/main/xyl_launch.cpp）经 window.__xylDownloadProgress 上报：
+  // ---------------- 下载 / 安装进度（A5 + 第一版下载页） ----------------
+  // native 经 window.__xylDownloadProgress 上报（launch 与 install 复用同一事件）：
   //   {active, stage:'client'|'libraries'|'assetIndex'|'assets', file, unit:'bytes'|'files',
   //    received, total, percent, index, count}
-  // client/libraries/assetIndex：unit=bytes，received/total 为当前文件字节，percent=-1 表示 total 未知；
-  // assets：unit=files，按对象数聚合（每 25 个或结束时上报一次，total 可能为 0，此时回退 index/count）。
-  // 本块刻意用 ES5 写法（var/function），无框架；DOM 更新节流 100ms，active=false / 启动失败立即收起。
+  // 同时驱动游戏页进度卡与下载页进度卡；active=false 立即收起；DOM 刷新 100ms 节流。
   var DL_THROTTLE_MS = 100;
   var dlState = null;
   var dlLastPaint = 0;
@@ -364,7 +473,6 @@
     if (isFinite(total) && total > 0 && isFinite(received)) {
       return Math.max(0, Math.min(100, received * 100 / total));
     }
-    // assets：total=0 / 缺失时回退 index/count
     var count = Number(ev.count);
     var index = Number(ev.index);
     if (isFinite(count) && count > 0 && isFinite(index)) {
@@ -375,12 +483,20 @@
 
   var DL_STAGES = ['client', 'libraries', 'assetIndex', 'assets'];
 
-  // 阶段分段指示：已过阶段 done、当前阶段 current（顺序 client → libraries → assetIndex → assets）。
-  function dlMarkSteps(stage) {
-    if (!el.dlSteps || !el.dlSteps.querySelectorAll) return;
+  // 两张进度卡（游戏页 + 下载页）共用同一套 DOM 结构
+  function dlTargets() {
+    return [
+      { card: el.dlCard, percent: el.dlPercent, bar: el.dlBar, track: el.dlBarTrack, stage: el.dlStage, detail: el.dlDetail, steps: el.dlSteps, cancel: el.dlCancel },
+      { card: el.dlPageCard, percent: el.dlPagePercent, bar: el.dlPageBar, track: el.dlPageBarTrack, stage: el.dlPageStage, detail: el.dlPageDetail, steps: el.dlPageSteps, cancel: el.dlPageCancel },
+    ];
+  }
+
+  function dlMarkSteps(stage, stepsEl) {
+    var host = stepsEl || el.dlSteps;
+    if (!host || !host.querySelectorAll) return;
     var cur = String(stage || '');
     var curIdx = DL_STAGES.indexOf(cur);
-    var nodes = el.dlSteps.querySelectorAll('.dl-step');
+    var nodes = host.querySelectorAll('.dl-step');
     for (var i = 0; i < nodes.length; i++) {
       var s = String(nodes[i].getAttribute('data-stage') || '');
       var sIdx = DL_STAGES.indexOf(s);
@@ -403,16 +519,12 @@
 
   function dlPaint() {
     var ev = dlState;
-    if (!ev || !el.dlCard) return;
+    if (!ev) return;
     var pct = dlPercentOf(ev);
-    if (el.dlStage) el.dlStage.textContent = t(dlStageKey(ev.stage));
-    if (el.dlPercent) {
-      el.dlPercent.textContent = pct >= 0
-        ? t('progress.percent', { percent: Math.round(pct) })
-        : t('progress.percentUnknown');
-    }
-    if (el.dlBar) el.dlBar.style.width = (pct >= 0 ? pct : 0) + '%';
-    dlMarkSteps(ev.stage);
+    var stageText = t(dlStageKey(ev.stage));
+    var percentText = pct >= 0
+      ? t('progress.percent', { percent: Math.round(pct) })
+      : t('progress.percentUnknown');
 
     var detail = '';
     var isFiles = ev.unit === 'files' || ev.stage === 'assets';
@@ -430,46 +542,62 @@
       detail = t('progress.bytesUnknown', { received: dlFormatBytes(received) });
     }
     if (ev.file) detail = detail ? String(ev.file) + ' · ' + detail : String(ev.file);
-    if (el.dlDetail) el.dlDetail.textContent = detail;
 
-    // 进度条 ARIA：已知百分比给 aria-valuenow；否则只给 valuetext（阶段 + 详情）
-    if (el.dlBarTrack) {
-      if (pct >= 0) el.dlBarTrack.setAttribute('aria-valuenow', String(Math.round(pct)));
-      else el.dlBarTrack.removeAttribute('aria-valuenow');
-      var stageText = el.dlStage ? el.dlStage.textContent : '';
-      el.dlBarTrack.setAttribute('aria-valuetext', stageText + (detail ? ' · ' + detail : ''));
+    var targets = dlTargets();
+    for (var ti = 0; ti < targets.length; ti++) {
+      var tg = targets[ti];
+      if (!tg.card) continue;
+      if (tg.stage) tg.stage.textContent = stageText;
+      if (tg.percent) tg.percent.textContent = percentText;
+      if (tg.bar) tg.bar.style.width = (pct >= 0 ? pct : 0) + '%';
+      dlMarkSteps(ev.stage, tg.steps);
+      if (tg.detail) tg.detail.textContent = detail;
+      if (tg.track) {
+        if (pct >= 0) tg.track.setAttribute('aria-valuenow', String(Math.round(pct)));
+        else tg.track.removeAttribute('aria-valuenow');
+        tg.track.setAttribute('aria-valuetext', stageText + (detail ? ' · ' + detail : ''));
+      }
     }
   }
 
   function dlRepaint() {
-    if (dlState && el.dlCard && !el.dlCard.classList.contains('hidden')) dlPaint();
+    if (!dlState) return;
+    if ((el.dlCard && !el.dlCard.classList.contains('hidden')) ||
+        (el.dlPageCard && !el.dlPageCard.classList.contains('hidden'))) dlPaint();
   }
 
   function dlHide() {
     dlState = null;
     dlPending = false;
     if (dlTimer) { clearTimeout(dlTimer); dlTimer = null; }
-    if (el.dlCard) el.dlCard.classList.add('hidden');
-    if (el.dlBar) el.dlBar.style.width = '0%';
-    if (el.dlStage) el.dlStage.textContent = t('progress.preparing');
-    if (el.dlDetail) el.dlDetail.textContent = '';
-    if (el.dlPercent) el.dlPercent.textContent = t('progress.percentUnknown');
-    dlMarkSteps('');
-    if (el.dlBarTrack) {
-      el.dlBarTrack.removeAttribute('aria-valuenow');
-      el.dlBarTrack.setAttribute('aria-valuetext', '');
+    var targets = dlTargets();
+    for (var ti = 0; ti < targets.length; ti++) {
+      var tg = targets[ti];
+      if (tg.card) tg.card.classList.add('hidden');
+      if (tg.bar) tg.bar.style.width = '0%';
+      if (tg.stage) tg.stage.textContent = t('progress.preparing');
+      if (tg.detail) tg.detail.textContent = '';
+      if (tg.percent) tg.percent.textContent = t('progress.percentUnknown');
+      dlMarkSteps('', tg.steps);
+      if (tg.track) {
+        tg.track.removeAttribute('aria-valuenow');
+        tg.track.setAttribute('aria-valuetext', '');
+      }
+      if (tg.cancel) tg.cancel.disabled = false;
     }
-    if (el.dlCancel) el.dlCancel.disabled = false;
+    dlActiveKind = 'launch';
   }
 
-  // 消费 native 事件：active=false 立即收起；active=true 显示并按 100ms 节流刷新 DOM。
   function dlHandleProgress(e) {
     if (!e || typeof e !== 'object') return;
     if (e.active === false) { dlHide(); return; }
     if (e.active !== true) return;
     dlState = e;
-    if (el.dlCard) el.dlCard.classList.remove('hidden');
-    if (el.dlCancel) el.dlCancel.disabled = false;
+    var targets = dlTargets();
+    for (var ti = 0; ti < targets.length; ti++) {
+      if (targets[ti].card) targets[ti].card.classList.remove('hidden');
+      if (targets[ti].cancel) targets[ti].cancel.disabled = false;
+    }
     var now = Date.now();
     if (now - dlLastPaint >= DL_THROTTLE_MS) {
       dlLastPaint = now;
@@ -495,21 +623,30 @@
   window.__xylDownloadProgress = dlHandleProgress;
 
   // ---------------- 导航 ----------------
+  function activatePage(page) {
+    document.querySelectorAll('.nav-item').forEach((n) => {
+      const active = n.dataset.page === page;
+      n.classList.toggle('active', active);
+      if (active) n.setAttribute('aria-current', 'page'); else n.removeAttribute('aria-current');
+    });
+    document.querySelectorAll('.page').forEach((p) => {
+      p.classList.toggle('active', p.id === 'page-' + page);
+    });
+    if (page !== 'server') srvConfirmDeleteKey = '';
+    if (page === 'settings') { loadServerConfig(); loadSettingsDirs(); loadLaunchSummary(); }
+    if (page === 'more') loadDiagnostics();
+    if (page === 'download') loadDownloadPage();
+    if (page === 'server') loadServers();
+  }
+
+
+
+  // ---------------- 导航 ----------------
   function initNavigation() {
     el.mainnav.addEventListener('click', (e) => {
       const btn = e.target.closest('.nav-item');
       if (!btn) return;
-      const page = btn.dataset.page;
-      document.querySelectorAll('.nav-item').forEach((n) => {
-        const active = n === btn;
-        n.classList.toggle('active', active);
-        if (active) n.setAttribute('aria-current', 'page'); else n.removeAttribute('aria-current');
-      });
-      document.querySelectorAll('.page').forEach((p) => {
-        p.classList.toggle('active', p.id === 'page-' + page);
-      });
-      if (page === 'settings') loadServerConfig();
-      if (page === 'more') loadDiagnostics();
+      activatePage(btn.dataset.page);
     });
 
     // 左侧三个按钮 = 右侧子页切换
@@ -942,7 +1079,7 @@
   }
 
   function renderVersions() {
-    el.versionList.innerHTML = '';
+    clearNode(el.versionList);
     versions.forEach((v) => {
       // 版本项用原生 button：天然可 Tab 聚焦、Enter/Space 触发，无需额外键盘补丁
       const item = document.createElement('button');
@@ -993,7 +1130,7 @@
   }
 
   // ---------------- 启动 ----------------
-  async function doLaunch() {
+  async function doLaunch(join) {
     if (launching) return;
     if (!session) { setHero(t('hero.needLogin'), false); showSubPage('start', el.btnStart); return; }
     if (!selectedVersion) { setHero(t('hero.needVersion'), false); showSubPage('versions', el.btnVersions); return; }
@@ -1011,16 +1148,24 @@
     }
 
     launching = true;
+    dlActiveKind = 'launch';
     el.btnStart.disabled = true;
     setHero(t('hero.preparing', { v: selectedVersion }), null);
     log(t('log.launchReq', { v: selectedVersion }));
+    const launchPayload = {
+      version: selectedVersion,
+      username: session.username,
+      uuid: session.uuid,
+      accessToken: session.accessToken,
+    };
+    // 一键进服：仅当传入了非空 host 与合法数字端口时才附带 joinServer/joinPort
+    if (join && join.joinServer && isFinite(Number(join.joinPort))) {
+      launchPayload.joinServer = String(join.joinServer);
+      launchPayload.joinPort = Number(join.joinPort);
+      log(t('log.joinServer', { host: String(join.joinServer), port: Number(join.joinPort) }));
+    }
     try {
-      const res = await rpc('/xyl/launch', 'POST', {
-        version: selectedVersion,
-        username: session.username,
-        uuid: session.uuid,
-        accessToken: session.accessToken,
-      });
+      const res = await rpc('/xyl/launch', 'POST', launchPayload);
       const json = res.json || {};
       if (json.ok) {
         log(t('log.launchAccepted'));
@@ -1053,8 +1198,765 @@
     if (el.dlCancel) el.dlCancel.disabled = false;
   }
 
+  // 取消当前进度：安装走 /xyl/install/cancel，游戏启动走 /xyl/launch/cancel
+  async function cancelCurrentProgress() {
+    if (dlActiveKind === 'install') { await cancelInstall(); return; }
+    await cancelDownload();
+  }
+
+  async function cancelInstall() {
+    if (el.dlPageCancel) el.dlPageCancel.disabled = true;
+    if (el.dlCancel) el.dlCancel.disabled = true;
+    let ok = false;
+    try {
+      const res = await rpc('/xyl/install/cancel', 'POST', {});
+      const json = res.json || {};
+      ok = !!json.ok;
+      if (ok) {
+        log(t('log.installCancelRequested'));
+      } else {
+        setHint(el.dlHint, t('download.cancelFailed', { msg: (json.error && json.error.message) || t('common.unknown') }), 'err');
+      }
+    } catch (e) {
+      setHint(el.dlHint, t('download.cancelFailed', { msg: e && e.message ? e.message : t('common.unknown') }), 'err');
+    }
+    if (ok) {
+      dlInstalling = false;
+      dlInstallingVersion = '';
+      dlHide();
+      setHint(el.dlHint, t('download.cancelled'), 'ok');
+      dlRenderList();
+    }
+    if (el.dlPageCancel) el.dlPageCancel.disabled = false;
+    if (el.dlCancel) el.dlCancel.disabled = false;
+  }
+
+  // ---------------- 通用 DOM 小工具（客户端页新代码用） ----------------
+  function mkEl(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = String(text);
+    return e;
+  }
+
+  function clearNode(node) {
+    if (!node) return;
+    while (node.firstChild) node.removeChild(node.firstChild);
+  }
+
+  function renderKv(node, rows) {
+    if (!node) return;
+    clearNode(node);
+    node.className = 'kv';
+    rows.forEach((row) => {
+      const k = document.createElement('div');
+      k.className = 'k';
+      k.textContent = row[0];
+      const v = document.createElement('div');
+      v.className = 'mono path-line';
+      v.textContent = row[1] === undefined || row[1] === null ? '-' : String(row[1]);
+      node.appendChild(k);
+      node.appendChild(v);
+    });
+  }
+
+  // ---------------- 下载页（第一版） ----------------
+  function dlIsInstalled(id) {
+    return !!dlLocalVersions[String(id)];
+  }
+
+  function dlVersionDate(v) {
+    const raw = String((v && (v.releaseTime || v.time)) || '');
+    return raw ? raw.slice(0, 10) : '-';
+  }
+
+  function dlSortedVersions() {
+    return dlVersionItems.slice().sort((a, b) => {
+      const da = Date.parse((a && (a.releaseTime || a.time)) || '') || 0;
+      const db = Date.parse((b && (b.releaseTime || b.time)) || '') || 0;
+      if (db !== da) return db - da;
+      return String((b && b.id) || '').localeCompare(String((a && a.id) || ''));
+    });
+  }
+
+  function dlApplyFilters() {
+    const q = String(el.dlSearch ? el.dlSearch.value : '').trim().toLowerCase();
+    const releaseOnly = !!(el.dlReleaseOnly && el.dlReleaseOnly.checked);
+    return dlSortedVersions().filter((v) => {
+      if (!v || !v.id) return false;
+      if (releaseOnly && String(v.type || '') !== 'release') return false;
+      if (q && String(v.id).toLowerCase().indexOf(q) < 0) return false;
+      return true;
+    });
+  }
+
+  function dlRenderList() {
+    if (!el.dlVersionList) return;
+    clearNode(el.dlVersionList);
+
+    if (dlVersionsLoading) {
+      setHint(el.dlListHint, t('download.loading'), '');
+      return;
+    }
+    if (dlVersionsError) {
+      setHint(el.dlListHint, t('download.loadFailedDetail', { msg: dlVersionsError }), 'err');
+      return;
+    }
+    if (!dlVersionsLoaded) {
+      setHint(el.dlListHint, t('download.loading'), '');
+      return;
+    }
+
+    const matched = dlApplyFilters();
+    const limit = 200;
+    const shown = matched.slice(0, limit);
+
+    if (dlLocalError) {
+      setHint(el.dlListHint, t('download.localFailed'), 'warn');
+    } else if (matched.length === 0) {
+      setHint(el.dlListHint, t('download.empty'), '');
+    } else if (matched.length > shown.length) {
+      setHint(el.dlListHint, t('download.showing', { matched: matched.length, shown: shown.length }), '');
+    } else {
+      setHint(el.dlListHint, t('download.count', { n: matched.length }), '');
+    }
+
+    if (!shown.length) {
+      el.dlVersionList.appendChild(mkEl('div', 'empty-line', t('download.empty')));
+      return;
+    }
+
+    shown.forEach((v) => {
+      const row = mkEl('div', 'dl-version-row');
+      row.dataset.id = v.id;
+      const main = mkEl('div', 'dl-version-main');
+      main.appendChild(mkEl('span', 'version-id', v.id));
+      if (v.type) {
+        main.appendChild(mkEl('span', 'badge ' + (v.type === 'release' ? 'info' : 'warn'), v.type));
+      }
+      if (dlIsInstalled(v.id)) {
+        main.appendChild(mkEl('span', 'badge ok', t('download.installed')));
+      }
+      row.appendChild(main);
+      row.appendChild(mkEl('span', 'dl-version-date', dlVersionDate(v)));
+      const installingThis = dlInstalling && dlInstallingVersion === v.id;
+      const btn = mkEl('button', 'ghost dl-install-btn', installingThis ? t('download.installing') : (dlIsInstalled(v.id) ? t('download.reinstall') : t('download.install')));
+      btn.type = 'button';
+      btn.disabled = installingThis;
+      btn.setAttribute('aria-label', t('download.installAria', { v: v.id }));
+      btn.addEventListener('click', () => { startInstall(v.id); });
+      row.appendChild(btn);
+      el.dlVersionList.appendChild(row);
+    });
+  }
+
+  function loadDownloadVersions(force) {
+    if (dlVersionsLoading) return Promise.resolve();
+    if (dlVersionsLoaded && !force) { dlRenderList(); return Promise.resolve(); }
+    dlVersionsLoading = true;
+    dlVersionsError = '';
+    dlRenderList();
+    return rpc('/api/v1/meta/versions').then((res) => {
+      dlVersionsLoading = false;
+      const json = res.json || {};
+      if (!json.ok) {
+        dlVersionsLoaded = false;
+        dlVersionItems = [];
+        dlVersionsError = (json.error && json.error.message) || t('common.unknown');
+        dlRenderList();
+        return;
+      }
+      const data = json.data || {};
+      dlVersionItems = Array.isArray(data.versions) ? data.versions : [];
+      dlVersionsLoaded = true;
+      dlVersionsError = '';
+      dlRenderList();
+    }).catch((e) => {
+      dlVersionsLoading = false;
+      dlVersionsLoaded = false;
+      dlVersionItems = [];
+      dlVersionsError = e && e.message ? e.message : t('common.unknown');
+      dlRenderList();
+    });
+  }
+
+  function loadDownloadLocal(force) {
+    if (dlLocalLoaded && !force) return Promise.resolve();
+    return rpc('/xyl/versions/local').then((res) => {
+      const json = res.json || {};
+      dlLocalLoaded = true;
+      if (!json.ok) {
+        dlLocalError = true;
+        dlLocalVersions = {};
+        dlRenderList();
+        return;
+      }
+      const data = json.data || {};
+      const list = Array.isArray(data.versions) ? data.versions : [];
+      const map = {};
+      list.forEach((id) => { if (id) map[String(id)] = true; });
+      dlLocalVersions = map;
+      dlLocalError = false;
+      dlRenderList();
+    }).catch(() => {
+      dlLocalLoaded = true;
+      dlLocalError = true;
+      dlLocalVersions = {};
+      dlRenderList();
+    });
+  }
+
+  function loadDownloadPage(force) {
+    loadDownloadVersions(force);
+    loadDownloadLocal(force);
+  }
+
+  async function startInstall(id) {
+    if (!id) return;
+    if (dlInstalling) {
+      setHint(el.dlHint, t('download.busy'), 'warn');
+      return;
+    }
+    // 先占用安装槽（防止预检期间重复点击）；预检失败/启动失败时释放
+    dlInstalling = true;
+    dlInstallingVersion = id;
+    dlActiveKind = 'install';
+    setHint(el.dlHint, t('versions.check.loading'), '');
+    dlRenderList();
+    // 先用现有版本预检拦掉 26.x / 旧版不可用
+    let check = versionChecks[id];
+    if (!check) {
+      check = await checkVersion(id);
+    } else if (check.status === 'checking' && check.promise) {
+      check = await check.promise;
+    }
+    if (versionBlocked(id)) {
+      dlInstalling = false;
+      dlInstallingVersion = '';
+      dlActiveKind = 'launch';
+      setHint(el.dlHint, t('download.blocked', { v: id, reason: versionBlockedMessage(id) }), 'err');
+      log(t('log.installBlocked', { v: id, reason: versionBlockedMessage(id) }));
+      dlRenderList();
+      return;
+    }
+
+    setHint(el.dlHint, t('download.starting', { v: id }), '');
+    try {
+      const res = await rpc('/xyl/install', 'POST', { version: id });
+      const json = res.json || {};
+      if (json.ok && json.data && json.data.accepted) {
+        log(t('log.installStarted', { v: id }));
+      } else {
+        dlInstalling = false;
+        dlInstallingVersion = '';
+        dlActiveKind = 'launch';
+        const msg = (json.error && json.error.message) || t('common.unknown');
+        setHint(el.dlHint, t('download.startFailed', { v: id, msg: msg }), 'err');
+        log(t('log.installStartFailed', { v: id, msg: msg }));
+        dlRenderList();
+      }
+    } catch (e) {
+      dlInstalling = false;
+      dlInstallingVersion = '';
+      dlActiveKind = 'launch';
+      const msg = e && e.message ? e.message : t('common.unknown');
+      setHint(el.dlHint, t('download.startFailed', { v: id, msg: msg }), 'err');
+      log(t('log.installStartFailed', { v: id, msg: msg }));
+      dlRenderList();
+    }
+  }
+
+  // ---------------- 服务器页（第一版） ----------------
+  function srvKey(host, port) {
+    return String(host == null ? '' : host).trim().toLowerCase() + ':' + Number(port);
+  }
+
+  function srvKeyOf(s) {
+    return srvKey(s && s.host, s && s.port);
+  }
+
+  function srvNormalize(list) {
+    const out = [];
+    if (!Array.isArray(list)) return out;
+    list.forEach((raw) => {
+      if (!raw || !raw.host) return;
+      const host = String(raw.host).trim();
+      if (!host) return;
+      const portNum = Number(raw.port);
+      const port = isFinite(portNum) && portNum >= 1 && portNum <= 65535 ? Math.floor(portNum) : 25565;
+      out.push({
+        name: raw.name ? String(raw.name).trim() : host,
+        host: host,
+        port: port,
+        favorite: raw.favorite === true,
+      });
+    });
+    return out;
+  }
+
+  function srvStatusInfo(s) {
+    const st = serverPingState[srvKeyOf(s)] || { status: 'idle' };
+    if (st.status === 'pinging') return { cls: 'pinging', text: t('server.status.pinging') };
+    if (st.status === 'online') {
+      const d = st.data || {};
+      let text = t('server.status.online');
+      const parts = [];
+      if (d.latencyMs !== undefined && d.latencyMs !== null) parts.push(String(d.latencyMs) + ' ms');
+      if (d.playersOnline !== undefined && d.playersOnline !== null && d.playersMax !== undefined && d.playersMax !== null) {
+        parts.push(t('server.players', { online: d.playersOnline, max: d.playersMax }));
+      }
+      if (d.version) parts.push(String(d.version));
+      if (d.motd) parts.push(String(d.motd));
+      if (parts.length) text += ' · ' + parts.join(' · ');
+      return { cls: 'online', text: text };
+    }
+    if (st.status === 'offline') {
+      return { cls: 'offline', text: t('server.status.offline') + (st.error ? ' · ' + st.error : '') };
+    }
+    return { cls: 'idle', text: t('server.status.idle') };
+  }
+
+  function srvRenderList() {
+    if (!el.srvList) return;
+    clearNode(el.srvList);
+    if (!serversLoaded) {
+      el.srvList.appendChild(mkEl('div', 'empty-line', t('server.loading')));
+      return;
+    }
+    if (!servers.length) {
+      el.srvList.appendChild(mkEl('div', 'empty-line', t('server.empty')));
+      return;
+    }
+    servers.forEach((s, i) => {
+      const row = mkEl('div', 'srv-row');
+      row.dataset.key = srvKeyOf(s);
+      const main = mkEl('div', 'srv-row-main');
+      const star = mkEl('button', 'srv-star' + (s.favorite ? ' on' : ''), s.favorite ? '★' : '☆');
+      star.type = 'button';
+      star.setAttribute('aria-pressed', s.favorite ? 'true' : 'false');
+      star.setAttribute('aria-label', t('server.favoriteToggle', { name: s.name }));
+      star.addEventListener('click', () => { srvToggleFavorite(i); });
+      main.appendChild(star);
+      main.appendChild(mkEl('span', 'srv-name', s.name));
+      main.appendChild(mkEl('span', 'mono srv-addr', s.host + ':' + s.port));
+      row.appendChild(main);
+
+      const st = srvStatusInfo(s);
+      row.appendChild(mkEl('div', 'srv-status ' + st.cls, st.text));
+
+      const actions = mkEl('div', 'srv-actions');
+      const rowKey = srvKeyOf(s);
+      if (srvConfirmDeleteKey === rowKey) {
+        // 页面内两步确认（CEF 未实现 JSDialogHandler，原生确认框不可靠）
+        const confirmBox = mkEl('div', 'srv-confirm');
+        confirmBox.setAttribute('role', 'status');
+        confirmBox.setAttribute('aria-live', 'polite');
+        confirmBox.appendChild(mkEl('span', 'srv-confirm-text', t('server.deleteConfirm', { name: s.name, host: s.host, port: s.port })));
+        const yesBtn = mkEl('button', 'ghost srv-btn srv-btn-danger srv-confirm-del', t('server.deleteConfirmBtn'));
+        yesBtn.type = 'button';
+        yesBtn.dataset.key = rowKey;
+        yesBtn.setAttribute('aria-label', t('server.deleteConfirmAria', { name: s.name }));
+        yesBtn.addEventListener('click', () => { srvDeleteConfirmed(rowKey); });
+        const noBtn = mkEl('button', 'ghost srv-btn srv-confirm-cancel', t('server.cancel'));
+        noBtn.type = 'button';
+        noBtn.dataset.key = rowKey;
+        noBtn.setAttribute('aria-label', t('server.cancelDeleteAria', { name: s.name }));
+        noBtn.addEventListener('click', () => { srvCancelDelete(rowKey); });
+        confirmBox.appendChild(yesBtn);
+        confirmBox.appendChild(noBtn);
+        actions.appendChild(confirmBox);
+      } else {
+        const pingBtn = mkEl('button', 'ghost srv-btn', t('server.ping'));
+        pingBtn.type = 'button';
+        pingBtn.disabled = st.cls === 'pinging';
+        pingBtn.setAttribute('aria-label', t('server.pingAria', { name: s.name }));
+        pingBtn.addEventListener('click', () => { srvPingServer(s); });
+        actions.appendChild(pingBtn);
+
+        const joinBtn = mkEl('button', 'primary srv-btn', t('server.join'));
+        joinBtn.type = 'button';
+        joinBtn.setAttribute('aria-label', t('server.joinAria', { name: s.name }));
+        joinBtn.addEventListener('click', () => { srvJoin(s); });
+        actions.appendChild(joinBtn);
+
+        const editBtn = mkEl('button', 'ghost srv-btn', t('server.edit'));
+        editBtn.type = 'button';
+        editBtn.setAttribute('aria-label', t('server.editAria', { name: s.name }));
+        editBtn.addEventListener('click', () => { srvFillForm(s); });
+        actions.appendChild(editBtn);
+
+        const delBtn = mkEl('button', 'ghost srv-btn srv-btn-danger srv-del-btn', t('server.delete'));
+        delBtn.type = 'button';
+        delBtn.dataset.key = rowKey;
+        delBtn.setAttribute('aria-label', t('server.deleteAria', { name: s.name }));
+        delBtn.addEventListener('click', () => { srvDelete(i); });
+        actions.appendChild(delBtn);
+      }
+
+      row.appendChild(actions);
+      el.srvList.appendChild(row);
+    });
+  }
+
+  function loadServers(force) {
+    if (serversLoading) return;
+    if (serversLoaded && !force) { srvRenderList(); return; }
+    serversLoading = true;
+    srvConfirmDeleteKey = '';
+    setHint(el.srvHint, t('server.loading'), '');
+    rpc('/xyl/servers/get').then((res) => {
+      serversLoading = false;
+      const json = res.json || {};
+      if (!json.ok) {
+        serversLoaded = false;
+        setHint(el.srvHint, t('server.loadFailed', { msg: (json.error && json.error.message) || t('common.unknown') }), 'err');
+        srvRenderList();
+        return;
+      }
+      const data = json.data || {};
+      servers = srvNormalize(data.servers);
+      serversLoaded = true;
+      serverPingState = {};
+      srvRenderList();
+      setHint(el.srvHint, '', '');
+    }).catch((e) => {
+      serversLoading = false;
+      serversLoaded = false;
+      setHint(el.srvHint, t('server.loadFailed', { msg: e && e.message ? e.message : t('common.unknown') }), 'err');
+      srvRenderList();
+    });
+  }
+
+  function srvPersist(next, okMsg) {
+    return rpc('/xyl/servers/set', 'POST', { servers: next }).then((res) => {
+      const json = res.json || {};
+      if (!json.ok) {
+        setHint(el.srvHint, t('server.saveFailed', { msg: (json.error && json.error.message) || t('common.unknown') }), 'err');
+        return false;
+      }
+      const data = json.data || {};
+      servers = srvNormalize(data.servers || next);
+      serversLoaded = true;
+      srvRenderList();
+      setHint(el.srvHint, okMsg || t('server.saved'), 'ok');
+      return true;
+    }).catch((e) => {
+      setHint(el.srvHint, t('server.saveFailed', { msg: e && e.message ? e.message : t('common.unknown') }), 'err');
+      return false;
+    });
+  }
+
+  function srvClearForm() {
+    serverEditingKey = '';
+    if (el.srvName) el.srvName.value = '';
+    if (el.srvHost) el.srvHost.value = '';
+    if (el.srvPort) el.srvPort.value = '25565';
+    if (el.srvFav) el.srvFav.checked = false;
+    setHint(el.srvEditHint, '', '');
+    setHint(el.srvFormHint, '', '');
+  }
+
+  function srvFillForm(s) {
+    if (!s) return;
+    serverEditingKey = srvKeyOf(s);
+    if (el.srvName) el.srvName.value = s.name || '';
+    if (el.srvHost) el.srvHost.value = s.host || '';
+    if (el.srvPort) el.srvPort.value = String(s.port || 25565);
+    if (el.srvFav) el.srvFav.checked = s.favorite === true;
+    setHint(el.srvEditHint, t('server.editing', { name: s.name }), '');
+    setHint(el.srvFormHint, '', '');
+    if (el.srvName && el.srvName.focus) el.srvName.focus();
+  }
+
+  function srvValidateForm() {
+    const name = String(el.srvName ? el.srvName.value : '').trim();
+    const host = String(el.srvHost ? el.srvHost.value : '').trim();
+    const portRaw = String(el.srvPort ? el.srvPort.value : '').trim();
+    const fav = !!(el.srvFav && el.srvFav.checked);
+    if (!name) return { error: t('server.err.name') };
+    if (name.length > 32) return { error: t('server.err.nameLong') };
+    if (!host) return { error: t('server.err.host') };
+    if (host.length > 255 || /[\s/]/.test(host) || host.indexOf('://') >= 0) return { error: t('server.err.hostInvalid') };
+    if (!/^\d+$/.test(portRaw)) return { error: t('server.err.port') };
+    const port = Number(portRaw);
+    if (port < 1 || port > 65535) return { error: t('server.err.port') };
+    const key = srvKey(host, port);
+    for (let i = 0; i < servers.length; i++) {
+      if (srvKeyOf(servers[i]) === key && srvKeyOf(servers[i]) !== serverEditingKey) {
+        return { error: t('server.err.dup') };
+      }
+    }
+    return { server: { name: name, host: host, port: port, favorite: fav } };
+  }
+
+  async function srvSaveForm(e) {
+    if (e && e.preventDefault) e.preventDefault();
+    const v = srvValidateForm();
+    if (v.error) {
+      setHint(el.srvFormHint, v.error, 'err');
+      return;
+    }
+    const next = servers.slice();
+    let idx = -1;
+    if (serverEditingKey) {
+      for (let i = 0; i < next.length; i++) {
+        if (srvKeyOf(next[i]) === serverEditingKey) { idx = i; break; }
+      }
+    }
+    if (idx >= 0) next[idx] = v.server; else next.push(v.server);
+    const ok = await srvPersist(next, serverEditingKey ? t('server.updated') : t('server.added'));
+    if (ok) {
+      srvClearForm();
+      setHint(el.srvFormHint, '', '');
+    }
+  }
+
+  async function srvToggleFavorite(i) {
+    if (i < 0 || i >= servers.length) return;
+    const next = servers.map((s, j) => ({
+      name: s.name,
+      host: s.host,
+      port: s.port,
+      favorite: j === i ? !s.favorite : s.favorite,
+    }));
+    await srvPersist(next, t('server.saved'));
+  }
+
+  // 两步确认：首次点删除只切换为行内“确认删除 / 取消”，不弹原生确认框
+  function srvFocusByKey(key, cls) {
+    if (!el.srvList || !el.srvList.querySelectorAll) return;
+    const list = el.srvList.querySelectorAll('.' + cls);
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].dataset.key === key && list[i].focus) { list[i].focus(); return; }
+    }
+  }
+
+  function srvDelete(i) {
+    if (i < 0 || i >= servers.length) return;
+    const key = srvKeyOf(servers[i]);
+    srvConfirmDeleteKey = key;
+    srvRenderList();
+    srvFocusByKey(key, 'srv-confirm-del');
+  }
+
+  function srvCancelDelete(key) {
+    if (!key) return;
+    srvConfirmDeleteKey = '';
+    srvRenderList();
+    srvFocusByKey(key, 'srv-del-btn');
+  }
+
+  async function srvDeleteConfirmed(key) {
+    if (!key) return;
+    let idx = -1;
+    for (let i = 0; i < servers.length; i++) {
+      if (srvKeyOf(servers[i]) === key) { idx = i; break; }
+    }
+    if (idx < 0) {
+      srvConfirmDeleteKey = '';
+      srvRenderList();
+      return;
+    }
+    const next = servers.filter((x, j) => j !== idx);
+    const ok = await srvPersist(next, t('server.deleted'));
+    if (ok) {
+      srvConfirmDeleteKey = '';
+      if (serverEditingKey === key) srvClearForm();
+      delete serverPingState[key];
+      if (serverPingTimers[key]) { clearTimeout(serverPingTimers[key]); delete serverPingTimers[key]; }
+    }
+  }
+
+  function srvPingServer(s) {
+    const key = srvKeyOf(s);
+    const cur = serverPingState[key];
+    if (cur && cur.status === 'pinging') return;
+    if (serverPingTimers[key]) { clearTimeout(serverPingTimers[key]); serverPingTimers[key] = null; }
+    serverPingState[key] = { status: 'pinging' };
+    srvRenderList();
+    serverPingTimers[key] = setTimeout(function () {
+      serverPingTimers[key] = null;
+      const st = serverPingState[key];
+      if (st && st.status === 'pinging') {
+        serverPingState[key] = { status: 'offline', error: t('server.status.timeout') };
+        srvRenderList();
+      }
+    }, 8000);
+    rpc('/xyl/servers/ping', 'POST', { host: s.host, port: Number(s.port) }).then((res) => {
+      const json = res.json || {};
+      if (!json.ok) {
+        if (serverPingTimers[key]) { clearTimeout(serverPingTimers[key]); serverPingTimers[key] = null; }
+        serverPingState[key] = { status: 'offline', error: (json.error && json.error.message) || t('common.unknown') };
+        srvRenderList();
+      }
+    }).catch((e) => {
+      if (serverPingTimers[key]) { clearTimeout(serverPingTimers[key]); serverPingTimers[key] = null; }
+      serverPingState[key] = { status: 'offline', error: e && e.message ? e.message : t('common.unknown') };
+      srvRenderList();
+    });
+  }
+
+  function srvPingAll() {
+    if (pingAllRunning || !servers.length) return;
+    pingAllRunning = true;
+    const list = servers.slice();
+    let i = 0;
+    (function next() {
+      if (i >= list.length) { pingAllRunning = false; return; }
+      const s = list[i++];
+      srvPingServer(s);
+      setTimeout(next, 150);
+    })();
+  }
+
+  function srvJoin(s) {
+    if (!s) return;
+    if (!session) {
+      activatePage('game');
+      showSubPage('start', el.btnStart);
+      setHero(t('hero.needLoginSide'), false);
+      return;
+    }
+    if (!selectedVersion) {
+      activatePage('game');
+      showSubPage('start', el.btnStart);
+      setHero(t('hero.needVersionSide'), false);
+      return;
+    }
+    activatePage('game');
+    showSubPage('start', el.btnStart);
+    doLaunch({ joinServer: s.host, joinPort: Number(s.port) });
+  }
+
+  // ---------------- 设置页：目录 / 启动摘要 / 更多页：关于与目录 ----------------
+  function renderSettingsDirs() {
+    if (!el.dirInfo || !settingsDirs) return;
+    renderKv(el.dirInfo, [
+      [t('settings.dirs.configDir'), diagValue(settingsDirs.configDir, t('more.diag.unavailable'))],
+      [t('settings.dirs.gameDir'), diagValue(settingsDirs.gameDir, t('more.diag.unavailable'))],
+      [t('settings.dirs.logPath'), diagValue(settingsDirs.logPath, t('more.diag.unavailable'))],
+    ]);
+  }
+
+  function loadSettingsDirs() {
+    if (!el.dirInfo) return;
+    setHint(el.dirHint, '', '');
+    el.dirInfo.className = 'muted';
+    el.dirInfo.textContent = t('settings.dirs.loading');
+    rpc('/xyl/diag/info').then((res) => {
+      const json = res.json || {};
+      if (!json.ok || !json.data) {
+        settingsDirs = null;
+        el.dirInfo.className = 'muted';
+        el.dirInfo.textContent = t('settings.dirs.loadFailed');
+        return;
+      }
+      const d = json.data || {};
+      diagState.configDir = normalizeDiagValue(d.configDir);
+      diagState.gameDir = normalizeDiagValue(d.gameDir);
+      diagState.logPath = normalizeDiagValue(d.logPath);
+      settingsDirs = {
+        configDir: diagState.configDir,
+        gameDir: diagState.gameDir,
+        logPath: diagState.logPath,
+      };
+      renderSettingsDirs();
+    }).catch(() => {
+      settingsDirs = null;
+      el.dirInfo.className = 'muted';
+      el.dirInfo.textContent = t('settings.dirs.loadFailed');
+    });
+  }
+
+  function renderLaunchSummary() {
+    if (!el.launchSummary || !launchSettings) return;
+    const d = launchSettings;
+    let javaText = d.javaAuto === false ? t('settings.launch.javaManual') : t('settings.launch.javaAuto');
+    if (d.javaExe) javaText += ' · ' + String(d.javaExe);
+    const mem = d.memoryMb !== undefined && d.memoryMb !== null ? String(d.memoryMb) + ' MB' : '-';
+    const res = d.width && d.height ? String(d.width) + ' × ' + String(d.height) : '-';
+    renderKv(el.launchSummary, [
+      [t('settings.launch.java'), javaText],
+      [t('settings.launch.memory'), mem],
+      [t('settings.launch.resolution'), res],
+    ]);
+  }
+
+  function loadLaunchSummary() {
+    if (!el.launchSummary) return;
+    setHint(el.launchHint, '', '');
+    el.launchSummary.className = 'muted';
+    el.launchSummary.textContent = t('settings.launch.loading');
+    rpc('/xyl/settings/get').then((res) => {
+      const json = res.json || {};
+      if (!json.ok || !json.data) {
+        launchSettings = null;
+        el.launchSummary.className = 'muted';
+        el.launchSummary.textContent = t('settings.launch.loadFailed');
+        return;
+      }
+      const d = json.data || {};
+      launchSettings = {
+        javaAuto: d.javaAuto,
+        javaExe: d.javaExe,
+        memoryMb: d.memoryMb,
+        width: d.width,
+        height: d.height,
+      };
+      renderLaunchSummary();
+    }).catch(() => {
+      launchSettings = null;
+      el.launchSummary.className = 'muted';
+      el.launchSummary.textContent = t('settings.launch.loadFailed');
+    });
+  }
+
+  function renderAbout() {
+    if (!el.aboutInfo) return;
+    const serverVer = lastHealth && lastHealth.ok ? (lastHealth.version || '?') : t('more.diag.unavailable');
+    renderKv(el.aboutInfo, [
+      [t('more.about.project'), t('more.about.projectName')],
+      [t('more.about.client'), diagValue(diagState.clientVersion, t('more.diag.unknown'))],
+      [t('more.about.cef'), diagValue(diagCefVersion(), t('more.diag.unknown'))],
+      [t('more.about.server'), serverVer],
+    ]);
+  }
+
+  function goVersionSettings() {
+    activatePage('game');
+    showSubPage('versionsettings', el.btnVersionSettings);
+    vsEnter();
+  }
+
+  // 打开固定目录（配置/游戏/日志）；失败显示可读错误与路径
+  async function openFixedDir(kind, hintEl) {
+    const map = {
+      config: { rpc: '/xyl/open-config-dir', path: diagState.configDir || '' },
+      game: { rpc: '/xyl/open-game-dir', path: diagState.gameDir || '' },
+      log: { rpc: '/xyl/open-log-dir', path: diagState.logPath || '' },
+    };
+    const cfg = map[kind];
+    if (!cfg) return;
+    setHint(hintEl, t('settings.dirs.opening'), '');
+    try {
+      const res = await rpc(cfg.rpc, 'POST', {});
+      const json = res.json || {};
+      if (json.ok) {
+        setHint(hintEl, t('settings.dirs.opened'), 'ok');
+        return;
+      }
+      const msg = (json.error && json.error.message) || t('common.unknown');
+      setHint(hintEl, t('settings.dirs.openFail', { msg: msg, path: diagValue(cfg.path, t('more.diag.unavailable')) }), 'err');
+    } catch (e) {
+      setHint(hintEl, t('settings.dirs.openFail', {
+        msg: e && e.message ? e.message : t('common.unknown'),
+        path: diagValue(cfg.path, t('more.diag.unavailable')),
+      }), 'err');
+    }
+  }
+
   // ---------------- 诊断（R3-N3，“更多”页最小切片） ----------------
-  let diagState = { clientVersion: '', cefVersion: '', logPath: '', cefLogPath: '' };
+  let diagState = { clientVersion: '', cefVersion: '', logPath: '', cefLogPath: '', configDir: '', gameDir: '' };
   const DIAG_LOG_TAIL_LINES = 40;
 
   function chromeVersionFromUa() {
@@ -1122,6 +2024,7 @@
       el.diagInfo.appendChild(v);
     });
     if (el.diagText) el.diagText.textContent = buildDiagText();
+    renderAbout();
   }
 
   // native 取不到版本时可能返回字符串 "unknown"；统一按空串走 i18n 的“未知”/UA 回退
@@ -1135,7 +2038,7 @@
     if (!el.diagInfo) return;
     setHint(el.diagHint, t('more.diag.loading'), '');
     await checkHealth(true); // 静默刷新 health，供诊断页显示服务端版本（不追加日志）
-    let info = { clientVersion: '', cefVersion: '', logPath: '', cefLogPath: '' };
+    let info = { clientVersion: '', cefVersion: '', logPath: '', cefLogPath: '', configDir: '', gameDir: '' };
     try {
       const res = await rpc('/xyl/diag/info');
       const json = res.json || {};
@@ -1145,6 +2048,8 @@
           cefVersion: normalizeDiagValue(json.data.cefVersion),
           logPath: normalizeDiagValue(json.data.logPath),
           cefLogPath: normalizeDiagValue(json.data.cefLogPath),
+          configDir: normalizeDiagValue(json.data.configDir),
+          gameDir: normalizeDiagValue(json.data.gameDir),
         };
       }
     } catch (e) { /* 诊断接口不可用：回落 UA / 占位 */ }
@@ -1659,6 +2564,13 @@
   }
 
   function bind() {
+    document.addEventListener('keydown', function (e) {
+      if (!srvConfirmDeleteKey) return;
+      if (e.key === 'Escape' || e.keyCode === 27) {
+        if (e.preventDefault) e.preventDefault();
+        srvCancelDelete(srvConfirmDeleteKey);
+      }
+    });
     el.loginBtn.addEventListener('click', doLogin);
     el.password.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') doLogin();
@@ -1674,13 +2586,58 @@
       el.logoutBtn.addEventListener('click', doLogout);
     }
     if (el.dlCancel) {
-      el.dlCancel.addEventListener('click', cancelDownload);
+      el.dlCancel.addEventListener('click', cancelCurrentProgress);
+    }
+    if (el.dlPageCancel) {
+      el.dlPageCancel.addEventListener('click', cancelCurrentProgress);
+    }
+    if (el.dlVersionsRefresh) {
+      el.dlVersionsRefresh.addEventListener('click', () => { loadDownloadPage(true); });
+    }
+    if (el.dlSearch) {
+      el.dlSearch.addEventListener('input', dlRenderList);
+    }
+    if (el.dlReleaseOnly) {
+      el.dlReleaseOnly.addEventListener('change', dlRenderList);
+    }
+    if (el.srvRefresh) {
+      el.srvRefresh.addEventListener('click', () => { loadServers(true); });
+    }
+    if (el.srvPingAll) {
+      el.srvPingAll.addEventListener('click', srvPingAll);
+    }
+    if (el.srvForm) {
+      el.srvForm.addEventListener('submit', srvSaveForm);
+    }
+    if (el.srvClear) {
+      el.srvClear.addEventListener('click', function () {
+        srvClearForm();
+        setHint(el.srvFormHint, '', '');
+      });
+    }
+    if (el.openConfigDir) {
+      el.openConfigDir.addEventListener('click', () => { openFixedDir('config', el.dirHint); });
+    }
+    if (el.openGameDir) {
+      el.openGameDir.addEventListener('click', () => { openFixedDir('game', el.dirHint); });
+    }
+    if (el.openLogDirBtn) {
+      el.openLogDirBtn.addEventListener('click', () => { openFixedDir('log', el.dirHint); });
+    }
+    if (el.goVersionSettings) {
+      el.goVersionSettings.addEventListener('click', goVersionSettings);
     }
     if (el.diagRefresh) {
       el.diagRefresh.addEventListener('click', loadDiagnostics);
     }
     if (el.diagOpenLog) {
       el.diagOpenLog.addEventListener('click', openLogDir);
+    }
+    if (el.diagOpenConfig) {
+      el.diagOpenConfig.addEventListener('click', () => { openFixedDir('config', el.diagHint); });
+    }
+    if (el.diagOpenGame) {
+      el.diagOpenGame.addEventListener('click', () => { openFixedDir('game', el.diagHint); });
     }
     if (el.diagCopy) {
       el.diagCopy.addEventListener('click', copyDiagnostics);

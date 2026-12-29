@@ -384,6 +384,8 @@ button.block { width: 100%; }
 #page-download, #page-server, #page-settings, #page-more {
   padding: 14px 16px;
   overflow-y: auto;
+  flex-direction: column;
+  align-items: stretch;
 }
 
 /* ---------------- 卡片 ---------------- */
@@ -649,3 +651,37 @@ input.vs-range:focus-visible { outline: 2px solid var(--accent-sky); outline-off
     animation-duration: .01ms !important;
   }
 }
+
+/* ---------------- 第一版四页（下载 / 服务器 / 设置 / 更多） ---------------- */
+.empty-line { padding: 10px 0; color: var(--text-dim); font-size: 13px; }
+.path-line { word-break: break-all; overflow-wrap: anywhere; }
+.check-inline { display: inline-flex; align-items: center; gap: 6px; margin: 0; color: var(--text-muted); font-size: calc(13px * var(--font-scale)); cursor: pointer; }
+.check-inline input { width: auto; margin: 0; }
+
+/* 下载页 */
+.dl-version-list { max-height: 480px; overflow-y: auto; padding-right: 4px; }
+.dl-version-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 4px; border-bottom: 1px solid rgb(var(--line-rgb) / .12); }
+.dl-version-row:last-child { border-bottom: 0; }
+.dl-version-main { display: flex; align-items: center; gap: 6px; flex: 1 1 220px; min-width: 0; }
+.dl-version-main .version-id { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dl-version-date { color: var(--text-dim); font-size: calc(12px * var(--font-scale)); white-space: nowrap; }
+.dl-install-btn { padding: 4px 10px; font-size: calc(12px * var(--font-scale)); white-space: nowrap; }
+
+/* 服务器页 */
+.srv-list { display: flex; flex-direction: column; }
+.srv-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 4px; border-bottom: 1px solid rgb(var(--line-rgb) / .12); }
+.srv-row:last-child { border-bottom: 0; }
+.srv-row-main { display: flex; align-items: center; gap: 8px; flex: 1 1 240px; min-width: 0; }
+.srv-star { background: transparent; border: 0; padding: 2px 4px; font-size: 16px; color: var(--text-dim); cursor: pointer; line-height: 1; }
+.srv-star.on { color: var(--warn); }
+.srv-name { font-weight: 600; color: var(--text-title); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.srv-addr { color: var(--text-dim); font-size: calc(12px * var(--font-scale)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.srv-status { flex: 1 1 100%; font-size: calc(12px * var(--font-scale)); color: var(--text-dim); padding-left: 30px; overflow-wrap: anywhere; }
+.srv-status.online { color: var(--ok); }
+.srv-status.offline { color: var(--err); }
+.srv-status.pinging { color: var(--warn); }
+.srv-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+.srv-btn { padding: 4px 10px; font-size: calc(12px * var(--font-scale)); white-space: nowrap; }
+.srv-btn-danger { color: var(--err); }
+.srv-confirm { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 1 1 100%; justify-content: flex-end; }
+.srv-confirm-text { font-size: calc(12px * var(--font-scale)); color: var(--err); overflow-wrap: anywhere; }

@@ -52,12 +52,20 @@ C++17 + CEF 109。UI 是普通 HTML/CSS/JS，通过自定义协议 `xyl-app://` 
 | `/xyl/config/get` `/xyl/config/set` | 服务端地址（落 `XYLData/Config/server.txt`） |
 | `/xyl/settings/get` `/xyl/settings/set` | 版本设置（`client.json`：内存/JVM 参数/分辨率/Java 路径） |
 | `/xyl/java/candidates` | Java 候选链探测结果（只读缓存，不现场探测） |
-| `/xyl/launch` | 启动游戏 |
+| `/xyl/launch` | 启动游戏；可选 `joinServer`/`joinPort` 用于一键进服（追加 `--server`/`--port`） |
+| `/xyl/launch/cancel` | 取消 launch 流程的下载/准备（不杀已启动的游戏进程） |
+| `/xyl/install` `/xyl/install/cancel` | 安装版本核心文件（`client.jar` + 版本 json）/取消安装；完成回调 `window.__xylInstallDone` |
+| `/xyl/versions/local` | 本地已安装版本（核心文件语义，见「第一版」） |
+| `/xyl/servers/get` `/xyl/servers/set` `/xyl/servers/ping` | 服务器列表读写（`XYLData/Config/servers.json`）/异步 SLP 探活（2s）；结果回调 `window.__xylServerStatus` |
+| `/xyl/diag/info` | 诊断快照（客户端/CEF 版本、日志路径、`configDir`、`gameDir`） |
+| `/xyl/open-log-dir` `/xyl/open-config-dir` `/xyl/open-game-dir` | 打开固定目录（日志/配置/游戏根；不接受路径参数） |
 
 **其余 `/api/*`（含 `/api/v1/*` 与 `/api/yggdrasil/*`）一律透传给服务端**，自动拼 `ServerBase()`；Bearer 令牌由 native 侧缓存（Yggdrasil 登录/刷新成功后同步，logout/invalidate 清除）。RPC 与下载统一走 **WinINet**（回环直连、非回环走系统代理）。
 
 > **RPC 已异步化**：HTTP 请求在后台线程执行，结果通过 `CefPostTask(TID_UI)` 回到 UI 线程。
 > 早期版本是同步阻塞，服务端没起时窗口会假死最多 15 秒。
+
+> 上表为客户端**内部本地 RPC**（进程内命令，非公开 HTTP API）；参数与错误码以源码为准。客户端第一版新增/扩展：`/xyl/install`、`/xyl/servers/*`、`/xyl/versions/local`、`/xyl/open-config-dir`、`/xyl/open-game-dir`、`/xyl/diag/info` 的 `configDir`/`gameDir`、`/xyl/launch` 的 `joinServer`/`joinPort`。
 
 ## UI 五区现状
 
@@ -65,10 +73,27 @@ C++17 + CEF 109。UI 是普通 HTML/CSS/JS，通过自定义协议 `xyl-app://` 
 |---|---|
 | **游戏** | 可用。登录走 `/api/yggdrasil/authserver/authenticate`（v2 前缀；未知用户名自动注册）、版本列表（含预检 blocked 标记与禁用开始）、`开始游戏`、下载进度卡（进度 + 失败重试 3 次 + **取消下载**）、日志区（约 2000 行上限）；非回环明文 HTTP 有安全提示 |
 | 游戏 → **版本设置** | 可用。内存滑条（512–16384）、Java 路径（自动探测下拉/恢复自动）、JVM 参数、分辨率 |
-| 下载 | **占位**（独立"下载"页未实现；启动流水线的下载/校验已有进度卡、重试与取消） |
-| 服务器 | **占位**（未实现） |
-| 设置 | 可用：服务端地址（只填根地址、不要带 `/api/yggdrasil/`）、主题（暗色/浅色/跟随系统）、字体缩放（90/100/115/130%）、界面语言（zh-CN/en，切换即生效并记忆）；"其他设置"（下载源/代理）占位 |
-| 更多 | 可用：诊断信息（客户端/CEF 版本、服务端 health 版本、日志路径）、打开日志目录、复制诊断信息、刷新（不含诊断 zip 导出/CEF 崩溃处理/窗口尺寸持久化） |
+| 下载 | 可用：版本列表、按版本 id 搜索、仅正式版、已安装标记、预检、版本安装、安装进度与取消（`/xyl/install`、`/xyl/install/cancel`、`/xyl/versions/local`、`__xylInstallDone`）；**无需登录**；只做版本安装（核心文件 `client.jar`+版本 json），不做依赖中心/资源包/模组市场 |
+| 服务器 | 可用：本地 `servers.json` 列表（≤50、name/host/port/favorite、`host:port` 去重）、1.7+ 直连 SLP 检测（2s、无 SRV/legacy/Query）、全部检测、一键进服（需登录+已选可用版本；追加 `--server`/`--port`，不写 `servers.dat`） |
+| 设置 | 可用：服务端地址（只填根地址、不要带 `/api/yggdrasil/`）、主题、字体缩放、界面语言；新增「数据与目录」（配置/游戏/日志目录与打开按钮）、「游戏启动」摘要（Java/内存/分辨率）、「网络与下载（当前行为）」只读说明（本期无下载源/代理开关） |
+| 更多 | 可用：诊断信息（客户端/CEF 版本、服务端 health 版本、日志路径）、打开日志/配置/游戏目录、复制诊断信息、刷新；新增「关于」与目录快捷打开；不含更新检查/反馈入口/诊断 zip 导出/CEF 崩溃处理/窗口尺寸持久化 |
+
+## 第一版：下载 / 服务器（2026-12-29）
+
+> 内部 RPC 的请求/响应均为本地 JSON 信封 `{ok:true,data}` / `{ok:false,error}`；页面事件以 `window.__xyl*` 回调。下列为源码口径（`src/main/xyl_command.cpp`、`src/main/xyl_servers.cpp`、`ui/app.js`）。
+
+- **下载页**（无需登录）：
+  - 版本列表走透传 `GET /api/v1/meta/versions`；按版本 id 搜索、仅正式版（默认勾选）；匹配超过 200 条只显示前 200 并提示。
+  - **已安装**：`/xyl/versions/local` 扫描 `<exe>/.minecraft/versions/<id>/`，`<id>.json` 与 `client.jar` 同时存在才计入（**核心文件语义**，不保证 assets 完整）；目录名按安全版本 id 过滤、升序。
+  - **安装**：`POST /xyl/install {version}` 先回 `{accepted:true,version}` 再后台下载核心文件；与 `/xyl/launch` 共用互斥闸门（进行中再请求 → `BUSY`）；安装前同样做版本预检，blocked 版本不安装；只准备版本核心文件（不探测/不启动 Java、不拉起游戏）；完成/失败/取消经 `window.__xylInstallDone({version, ok, cancelled, message})` 通知页面。
+  - **取消**：`POST /xyl/install/cancel` → `{active}`；只影响安装任务，不会误取消 launch。
+  - **不提供**依赖中心 / 资源包 / 模组市场。
+- **服务器页**：
+  - 数据在 `XYLData/Config/servers.json`（UTF-8 无 BOM、原子写）；条目 `{name, host, port, favorite}`；经 `/xyl/servers/set` 保存时最多 50 条；手工编辑 `servers.json` 读取时不强制此上限，再次通过接口保存会按该规则校验；name/host 去首尾空白、非空、不含控制字符，host ≤253；`port` 1–65535（缺省 25565）；`host:port` 去重（host 不区分大小写）；文件损坏/结构非法 → `LOAD_FAILED`，且保存前拒绝覆盖现有文件。
+  - **检测**：`POST /xyl/servers/ping {host, port?}` 先回 `{accepted:true,host,port}`，后台直连 `host:port` 做 Minecraft Java 1.7+ SLP（handshake next state=1 + status，建连与收发合计 2s；DNS 解析受系统解析器约束，不计入该 deadline；**不做 SRV / legacy / Query / RCON**；响应 >1MB 视为协议错误），结果经 `window.__xylServerStatus({host,port,online,latencyMs,playersOnline,playersMax,version,motd,error})` 回传；页面按 host:port 匹配并设 8s 兜底超时；「全部检测」串行发起（间隔 150ms）。
+  - **一键进服**：需已登录且已选可用版本（预检 blocked 则拒绝）；`POST /xyl/launch {version, username, uuid, accessToken, joinServer?, joinPort?}`，native 在 game 参数末尾追加 `--server <joinServer> --port <joinPort>`（joinServer 为空不追加；joinPort 缺省 25565；非法 host/端口 → `BAD_REQUEST`）；**不写游戏 `servers.dat`**。
+- **设置 / 更多**：设置页新增「数据与目录」（`/xyl/diag/info` + `/xyl/open-config-dir`、`/xyl/open-game-dir`、`/xyl/open-log-dir`）、「游戏启动」摘要（`/xyl/settings/get` 的 Java/内存/分辨率）、「网络与下载（当前行为）」只读说明；更多页新增「关于」与配置/游戏目录快捷打开。**无更新检查、无反馈入口、无诊断 zip**。
+- **验证边界（2026-12-29）**：`build.cmd` 构建通过（exit 0）；下载/服务器/设置/更多四页 UI 假 DOM 自测复跑 **53/53** 通过（此前回报 49/49 为旧脚本口径）；**真实 GUI/点击/一键进服连接真实服务器未实测**（留给用户）。
 
 ## 启动流水线（做了哪些"不那么显然"的事）
 
@@ -90,7 +115,7 @@ C++17 + CEF 109。UI 是普通 HTML/CSS/JS，通过自定义协议 `xyl-app://` 
    `g_launching` 原子闸门 + RAII 守卫（6 条退出路径全部收口）。
 8. **版本预检**：选中版本时 dry-run 解析版本 JSON（`GET /api/v1/meta/version/{id}`）；缺 `arguments.game`（1.13 之前）或 26.x 判为不可用 → 版本项加 blocked 标记、禁用「开始游戏」、`doLaunch` 前再次检查并拒绝；结果按 id 缓存，失败回退并提示。1.20.1 等正常版本不受影响。
 9. **下载取消**：`/xyl/launch/cancel`；native 在阶段边界与下载循环检查取消标志（`RunLaunchWorker`/`EnsureGameFiles`），半截文件由下载层错误路径清理；取消后 UI 立即收起进度并允许再次启动，不杀已启动的游戏进程。
-10. **诊断与日志上限**：`GET /xyl/diag/info`（客户端/CEF 版本、日志路径、health）、`/xyl/open-log-dir`、复制诊断信息；日志区最多保留约 2000 行（超出移除最旧、保留 1800 行）；状态点约 30s 静默刷新（单 timer、防叠跑、页面卸载清理）。
+10. **诊断与日志上限**：`GET /xyl/diag/info`（客户端/CEF 版本、日志路径、health，2026-12-29 起含 `configDir`/`gameDir`）、`/xyl/open-log-dir`、`/xyl/open-config-dir`、`/xyl/open-game-dir`、复制诊断信息；日志区最多保留约 2000 行（超出移除最旧、保留 1800 行）；状态点约 30s 静默刷新（单 timer、防叠跑、页面卸载清理）。
 
 ## 只读 CLI（自动化/排障）
 
@@ -111,16 +136,17 @@ C++17 + CEF 109。UI 是普通 HTML/CSS/JS，通过自定义协议 `xyl-app://` 
 
 ## 已知边界
 
-- 导航的"下载"/"服务器"两区仍是占位；**更多页已实现诊断**（版本/日志路径/打开日志目录/复制诊断信息/刷新）；不含诊断 zip 导出、CEF 主框架加载失败重试页/渲染进程崩溃处理、顶层异常兜底、窗口尺寸/位置持久化（backlog）。
-- 启动流水线的下载/校验已有进度卡、失败重试 3 次与**取消**（`/xyl/launch/cancel`，见「启动流水线」§9），但仍无**断点续传 / 并发**（下载层 `CREATE_ALWAYS` 直写、无 Range/206；全局 `g_download_ctx` 单例，并发前需改为每下载上下文）。
-- 游戏根目录实际为 `<exe目录>/.minecraft`（`src/main/xyl_launch.h` 的 `GameRoot` 注释仍写旧的 `mc/`，以 `xyl_launch.cpp` 实现为准）；`.minecraft` 在 v2 新布局中保持 exe 同级不动。
+- **第一版范围**：五区均已实现；下载页只做版本安装（不做依赖中心/资源包/模组市场）；服务器页列表 ≤50、仅 1.7+ 直连 SLP（无 SRV/legacy/Query/RCON），一键进服不写 `servers.dat`；不含更新检查、反馈入口、诊断 zip 导出、CEF 主框架加载失败重试页/渲染进程崩溃处理、顶层异常兜底、窗口尺寸/位置持久化（backlog）。
+- 启动流水线/安装的下载与校验已有进度卡、失败重试 3 次与**取消**（`/xyl/launch/cancel`、`/xyl/install/cancel`，见「启动流水线」§9 与「第一版」），但仍无**断点续传 / 并发**（下载层 `CREATE_ALWAYS` 直写、无 Range/206；全局 `g_download_ctx` 单例，并发前需改为每下载上下文）；安装与启动共用互斥闸门，同一时刻只跑一个。
+- 游戏根目录实际为 `<exe目录>/.minecraft`；`.minecraft` 在 v2 新布局中保持 exe 同级不动。
 - **布局迁移**：旧布局（≤v0.1.0）→ v2 新布局不做全量自动迁移——`ChromiumData→Chromium` 为 best-effort 自动重命名，其余靠 `build.cmd clean`；构建期白名单清理旧根目录产物；`.minecraft`/`XYLData/Config` 不动（`docs/CLIENT-LAYOUT.md` §8）。
-- 版本列表一次渲染全部条目（数量以运行时 Mojang 清单为准，约 900+ 条 DOM），无搜索与虚拟滚动；**预检已支持**（缺 `arguments.game` 的 1.13 之前与 26.x 判 blocked、禁用开始并缓存），旧版与 26.x 仍**未真正支持**（只做预检/标注，未做 natives/新 asset index/Java 21 适配）。
+- 游戏页版本列表一次渲染全部条目（数量以运行时 Mojang 清单为准，约 900+ 条 DOM），无搜索与虚拟滚动；下载页支持搜索/仅正式版并最多显示前 200 条匹配项。**预检已支持**（缺 `arguments.game` 的 1.13 之前与 26.x 判 blocked、禁用开始并缓存），旧版与 26.x 仍**未真正支持**（只做预检/标注，未做 natives/新 asset index/Java 21 适配）。
 - 最大化按钮图标随状态在 `□`/`❐` 间切换，系统快捷键触发的情况靠 1.2s 轮询兜底（窗口不可见时仍在轮询）。
 - 日志区已加**约 2000 行上限**（超出移除最旧、保留 1800 行），长会话不再无限撑大 DOM。
-- **i18n**：zh-CN / en 两字典（223 键），设置页显式切换并记忆（`localStorage`）；英文模式下仍有少量日志/退出码/WinINet 证书错误等原生中文文案（CEF locale 固定 zh-CN；native/CEF 本地化为 backlog）。
+- **i18n**：zh-CN / en 两字典（325 键，2026-12-29 统计），设置页显式切换并记忆（`localStorage`）；英文模式下仍有少量日志/退出码/WinINet 证书错误等原生中文文案（CEF locale 固定 zh-CN；native/CEF 本地化为 backlog）。
 - **外观与无障碍**：主题 暗色/浅色/跟随系统、字体缩放 90/100/115/130%（`localStorage` 记忆）；skip link、`:focus-visible`、按钮/导航/进度条 `aria-label`/`role`/`aria-live`、日志区 `role=log`。主题皮肤系统/自定义 CSS 不做。
 - **多副本**：单实例互斥按 exe 目录 + 用户名区分；退出清理**已修（R2-B1）**——不再按映像名杀全部 `XYL.exe`，只终止从自身 PID 扩展出的后代中与当前 exe 同映像的进程（保留清理本副本 CEF 子进程，不误杀其它目录副本与 java 游戏进程）。
 - **HTTPS / A2**：RPC 与下载统一走 WinINet（回环直连、非回环走系统代理）；证书由 WinINet 校验，自签证书需先导入系统信任，证书不受信任/握手失败显示可读错误，**不提供关闭校验的开关**；非回环明文 `http://` 在保存/连接时有安全警告。
 - **版本号**：客户端 `0.1.0`（CMake 项目版本）与服务端 `0.2.0` 尚未统一；客户端版本硬编码在三处：`src/main/xy_main.cpp`（CLI `kClientVersion`）、`src/main/xyl_command.cpp`（`ClientVersionString`）、`src/main/xyl_launch.cpp`（`launcher_version`）；**统一版本来源（单一常量/构建注入）为 backlog**（`--version`/`--diagnose` 使用前者，`/xyl/diag/info` 使用 `ClientVersionString`）。
 - 服务端必须是 v2（`XingYu-Launcher-Server`，Yggdrasil 前缀 `/api/yggdrasil/`）；旧 C++/C# 服务端与旧客户端不兼容（见根 README §6）。
+- **第一版验证边界（2026-12-29）**：`build.cmd` 构建通过（exit 0）；下载/服务器/设置/更多四页 UI 假 DOM 自测复跑 **53/53** 通过（此前回报 49/49 为旧脚本口径）；**真实 GUI 点击与一键进服连接真实服务器未实测**（运行测试留给用户）；本页第一版能力按源码与该自测口径记录，不构成真机通过声明。
