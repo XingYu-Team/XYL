@@ -1,80 +1,79 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="a-title a-desc">
-  <title id="a-title">XYL · 星轨 X</title>
-  <desc id="a-desc">深空圆角方形底，两条天蓝到紫的弧形星轨交叉成 X，交点为四角星。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="b-title b-desc">
+  <title id="b-title">XYL · 星穹徽记（六棱星版）</title>
+  <desc id="b-desc">深空圆角方形底上的宇宙徽记：中心六尖角星（顶部尖端朝上）、双层环、倾斜轨道环与一颗小行星。</desc>
   <defs>
-    <linearGradient id="a-bg" x1="0" y1="0" x2="1" y2="1">
+    <linearGradient id="b-bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#0d1526"/>
-      <stop offset="0.55" stop-color="#0a1020"/>
+      <stop offset="0.6" stop-color="#0a1020"/>
       <stop offset="1" stop-color="#070b14"/>
     </linearGradient>
-    <radialGradient id="a-nebula" cx="128" cy="112" r="132" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#2f5fa6" stop-opacity=".38"/>
-      <stop offset="0.55" stop-color="#1a2a52" stop-opacity=".16"/>
+    <radialGradient id="b-nebula" cx="128" cy="128" r="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4a3b8a" stop-opacity=".32"/>
+      <stop offset="0.5" stop-color="#1d2a55" stop-opacity=".16"/>
       <stop offset="1" stop-color="#070b14" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="a-trail" x1="44" y1="52" x2="212" y2="204" gradientUnits="userSpaceOnUse">
+    <linearGradient id="b-ring" x1="44" y1="44" x2="212" y2="212" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#7cc4ff"/>
-      <stop offset="0.48" stop-color="#9bb9ff"/>
       <stop offset="1" stop-color="#a98bff"/>
     </linearGradient>
-    <linearGradient id="a-trail2" x1="44" y1="204" x2="212" y2="52" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#a98bff"/>
-      <stop offset="0.52" stop-color="#9bb9ff"/>
-      <stop offset="1" stop-color="#7cc4ff"/>
+    <linearGradient id="b-orbit" x1="48" y1="128" x2="208" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7cc4ff"/>
+      <stop offset="0.55" stop-color="#93a8ff"/>
+      <stop offset="1" stop-color="#a98bff"/>
     </linearGradient>
-    <linearGradient id="a-star" x1="128" y1="94" x2="128" y2="162" gradientUnits="userSpaceOnUse">
+    <linearGradient id="b-star" x1="128" y1="72" x2="128" y2="184" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#ffffff"/>
-      <stop offset="0.6" stop-color="#eaf2ff"/>
-      <stop offset="1" stop-color="#c3e4ff"/>
+      <stop offset="0.58" stop-color="#eaf2ff"/>
+      <stop offset="1" stop-color="#c1e2ff"/>
     </linearGradient>
-    <radialGradient id="a-core" cx="128" cy="128" r="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#eaf2ff" stop-opacity=".48"/>
-      <stop offset="0.42" stop-color="#7cc4ff" stop-opacity=".16"/>
+    <radialGradient id="b-glow" cx="128" cy="128" r="70" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#eaf2ff" stop-opacity=".32"/>
+      <stop offset="0.42" stop-color="#7cc4ff" stop-opacity=".14"/>
       <stop offset="1" stop-color="#7cc4ff" stop-opacity="0"/>
     </radialGradient>
-    <clipPath id="a-clip"><rect x="8" y="8" width="240" height="240" rx="56"/></clipPath>
+    <radialGradient id="b-planet" cx="187" cy="74" r="13" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.32" stop-color="#cfe9ff"/>
+      <stop offset="0.7" stop-color="#7cc4ff"/>
+      <stop offset="1" stop-color="#4a8fe0"/>
+    </radialGradient>
+    <clipPath id="b-clip"><rect x="8" y="8" width="240" height="240" rx="56"/></clipPath>
   </defs>
-  <g clip-path="url(#a-clip)">
-    <rect x="8" y="8" width="240" height="240" fill="url(#a-bg)"/>
-    <rect x="8" y="8" width="240" height="240" fill="url(#a-nebula)"/>
+  <g clip-path="url(#b-clip)">
+    <rect x="8" y="8" width="240" height="240" fill="url(#b-bg)"/>
+    <rect x="8" y="8" width="240" height="240" fill="url(#b-nebula)"/>
 
-    <!-- 稀疏星点 -->
+    <!-- 星点 -->
     <g fill="#dcecff">
-      <circle cx="82" cy="118" r="1.7" opacity=".62"/>
-      <circle cx="176" cy="144" r="1.5" opacity=".55"/>
-      <circle cx="70" cy="150" r="1.3" opacity=".48"/>
-      <circle cx="187" cy="96" r="1.2" opacity=".46"/>
-      <circle cx="104" cy="204" r="1.2" opacity=".42"/>
-      <circle cx="164" cy="48" r="1.1" opacity=".42"/>
-    </g>
-    <path d="M128 46 C129.8 51.5 131.8 53.5 138 55 C131.8 56.5 129.8 58.5 128 64 C126.2 58.5 124.2 56.5 118 55 C124.2 53.5 126.2 51.5 128 46 Z" fill="#eaf2ff" opacity=".82"/>
-    <path d="M128 197 C129.3 200.7 130.7 202.1 134.5 203.5 C130.7 204.9 129.3 206.3 128 210 C126.7 206.3 125.3 204.9 121.5 203.5 C125.3 202.1 126.7 200.7 128 197 Z" fill="#bfe0ff" opacity=".62"/>
-
-    <!-- 星轨：外晕 → 主光轨 → 内高光 -->
-    <g fill="none" stroke-linecap="round">
-      <path d="M44 60 C94 74 162 182 212 196" stroke="#4a8fe0" stroke-opacity=".13" stroke-width="38"/>
-      <path d="M44 196 C94 182 162 74 212 60" stroke="#7f6fe0" stroke-opacity=".12" stroke-width="38"/>
-      <path d="M44 60 C94 74 162 182 212 196" stroke="#4a8fe0" stroke-opacity=".21" stroke-width="29"/>
-      <path d="M44 196 C94 182 162 74 212 60" stroke="#8a7bff" stroke-opacity=".19" stroke-width="29"/>
-      <path d="M44 60 C94 74 162 182 212 196" stroke="url(#a-trail)" stroke-width="22"/>
-      <path d="M44 196 C94 182 162 74 212 60" stroke="url(#a-trail2)" stroke-width="22"/>
-      <path d="M44 60 C94 74 162 182 212 196" stroke="#eaf2ff" stroke-opacity=".32" stroke-width="5.5"/>
-      <path d="M44 196 C94 182 162 74 212 60" stroke="#eaf2ff" stroke-opacity=".28" stroke-width="5.5"/>
+      <circle cx="78" cy="88" r="1.7" opacity=".6"/>
+      <circle cx="180" cy="168" r="1.5" opacity=".52"/>
+      <circle cx="86" cy="182" r="1.3" opacity=".46"/>
+      <circle cx="154" cy="56" r="1.2" opacity=".42"/>
+      <circle cx="60" cy="154" r="1.1" opacity=".4"/>
     </g>
 
-    <!-- 轨迹端点星尘 -->
-    <g>
-      <circle cx="44" cy="60" r="4.6" fill="#a9d9ff" opacity=".9"/>
-      <circle cx="212" cy="196" r="4.6" fill="#bfa5ff" opacity=".9"/>
-      <circle cx="44" cy="196" r="4.2" fill="#bfa5ff" opacity=".82"/>
-      <circle cx="212" cy="60" r="4.2" fill="#a9d9ff" opacity=".82"/>
+    <!-- 徽记外环 -->
+    <circle cx="128" cy="128" r="76" fill="none" stroke="url(#b-ring)" stroke-width="3" opacity=".9"/>
+    <circle cx="128" cy="128" r="68" fill="none" stroke="#7cc4ff" stroke-width="1.2" opacity=".15"/>
+
+    <!-- 倾斜轨道环（-28°） -->
+    <g transform="rotate(-28 128 128)" fill="none">
+      <ellipse cx="128" cy="128" rx="94" ry="35" stroke="#7cc4ff" stroke-opacity=".12" stroke-width="8"/>
+      <ellipse cx="128" cy="128" rx="94" ry="35" stroke="url(#b-orbit)" stroke-width="3" opacity=".9"/>
     </g>
 
-    <!-- 交点星核 -->
-    <circle cx="128" cy="128" r="48" fill="url(#a-core)"/>
-    <path d="M128 88 C133 110 142 119 164 128 C142 137 133 146 128 168 C123 146 114 137 92 128 C114 119 123 110 128 88 Z" fill="#7cc4ff" opacity=".24"/>
-    <path d="M128 94 C132 113 139 121 158 128 C139 135 132 143 128 162 C124 143 117 135 98 128 C117 121 124 113 128 94 Z" fill="url(#a-star)"/>
+    <!-- 小行星与远侧小卫星 -->
+    <circle cx="187" cy="74" r="15" fill="#7cc4ff" opacity=".14"/>
+    <circle cx="187" cy="74" r="9.5" fill="url(#b-planet)"/>
+    <circle cx="187" cy="74" r="9.5" fill="none" stroke="#eaf2ff" stroke-opacity=".35" stroke-width="1"/>
+    <circle cx="69" cy="182" r="3.2" fill="#b79aff" opacity=".85"/>
+
+    <!-- 中心六尖角星：顶部尖端朝正上方（12 点方向） -->
+    <circle cx="128" cy="128" r="70" fill="url(#b-glow)"/>
+    <path d="M128 64.5 Q139.34 85.69 140.25 106.78 Q158.97 97.03 182.99 96.25 Q170.31 116.66 152.5 128 Q170.31 139.34 182.99 159.75 Q158.97 158.97 140.25 149.22 Q139.34 170.31 128 191.5 Q116.66 170.31 115.75 149.22 Q97.03 158.97 73.01 159.75 Q85.69 139.34 103.5 128 Q85.69 116.66 73.01 96.25 Q97.03 97.03 115.75 106.78 Q116.66 85.69 128 64.5 Z" fill="#7cc4ff" opacity=".2"/>
+    <path d="M128 72 Q137.86 91.2 138.75 109.38 Q154.94 101.06 176.5 100 Q164.8 118.14 149.5 128 Q164.8 137.86 176.5 156 Q154.94 154.94 138.75 146.62 Q137.86 164.8 128 184 Q118.14 164.8 117.25 146.62 Q101.06 154.94 79.5 156 Q91.2 137.86 106.5 128 Q91.2 118.14 79.5 100 Q101.06 101.06 117.25 109.38 Q118.14 91.2 128 72 Z" fill="url(#b-star)"/>
+    <path d="M128 103 Q132.27 112.06 132.25 120.64 Q139.67 116.33 149.65 115.5 Q143.94 123.73 136.5 128 Q143.94 132.27 149.65 140.5 Q139.67 139.67 132.25 135.36 Q132.27 143.94 128 153 Q123.73 143.94 123.75 135.36 Q116.33 139.67 106.35 140.5 Q112.06 132.27 119.5 128 Q112.06 123.73 106.35 115.5 Q116.33 116.33 123.75 120.64 Q123.73 112.06 128 103 Z" fill="url(#b-orbit)" opacity=".55"/>
   </g>
-  <rect x="8.75" y="8.75" width="238.5" height="238.5" rx="55.25" fill="none" stroke="#7cc4ff" stroke-opacity=".16" stroke-width="1.5"/>
+  <rect x="8.75" y="8.75" width="238.5" height="238.5" rx="55.25" fill="none" stroke="#a98bff" stroke-opacity=".16" stroke-width="1.5"/>
 </svg>
