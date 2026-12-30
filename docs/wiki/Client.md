@@ -19,7 +19,7 @@ C++17 + CEF 109。UI 是普通 HTML/CSS/JS，通过自定义协议 `xyl-app://` 
 1. **`/MT` 静态 CRT，绝不跨 DLL 边界传 `std::string` 或 STL 容器**。跨模块一律用头文件级的
    `XY::String`，或用"调用方提供缓冲区 / 模块自己分配自己释放"。
 2. **只有 `XingYu.CEF.API` 碰 CEF**。`CefExecuteProcess` / `CefRunMessageLoop` 都封装成
-   `xycef_*` 由它导出；`XYL.exe` 连 `XingYu.*` DLL 都不静态依赖（动态加载）。`XingYu.Core` 不得反向依赖 `XingYu.CEF.API`；任何模块不得依赖 exe；不得循环依赖。
+   `xycef_*` 由它导出；`XYL.exe` 连 `XingYu.*` DLL 都不静态依赖（动态加载）。**保留两条分层约束**：`XingYu.Core` 不得依赖 `XingYu.CEF.API`（核心库不得知道 CEF）；任何模块不得依赖 exe。**模块间允许反向/双向依赖（依赖图允许环），但函数调用图必须无环**——禁止 `AAA → BBB → AAA` 循环调用；双向 include/类型引用本身不等于调用环。
 
 ## 目录布局（v2 新布局）
 

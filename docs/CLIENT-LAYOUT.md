@@ -38,18 +38,23 @@
 
 ## 2. 模块职责与依赖方向（v2 命名）
 
-依赖只允许**单向**（左依赖右；箭头 = 依赖）。出现反向依赖视为设计错误。
+下图是当前模块的**主要依赖方向**（箭头 = 依赖；不是强制单向）。**允许模块反向依赖**（双向 include、类型引用或单向调用都算依赖），**依赖图允许有环**；但**函数调用图必须无环**——禁止 `AAA → BBB → AAA` 这种循环调用。
 
 ```text
 XYL.exe                    （薄壳：不静态链接任何 XYL/XingYu DLL；运行时 LoadLibraryExW 加载 XingYu.Main.dll）
 XingYu.Main.dll        →   XingYu.CEF.API, XingYu.Core, XingYu.Logger, API.OS
-XingYu.CEF.API.dll     →   XingYu.Core, XingYu.Logger, API.OS        (不依赖 XingYu.Main)
+XingYu.CEF.API.dll     →   XingYu.Core, XingYu.Logger, API.OS        (当前不依赖 XingYu.Main；反向依赖允许，但不得形成调用环)
 XingYu.Core.dll        →   XingYu.Logger, API.OS                     (不碰 Win32 之外的平台细节)
 XingYu.Logger.dll      →   API.OS
 API.OS.dll             →   （不依赖任何 XYL/XingYu 模块，仅系统库）
 ```
 
-**禁止**：`XingYu.Core` 反向依赖 `XingYu.CEF.API`（核心库不得知道 CEF）；任何模块依赖 `XYL.exe`；循环依赖。
+**保留的两条分层约束**：① 任何模块不得依赖 `XYL.exe`；② `XingYu.Core` 不得依赖 `XingYu.CEF.API`（核心库不得知道 CEF）。
+
+**环的判定（区分依赖环与调用环）**：
+- **允许**：`A` 调用 `B`，`B` 只引用 `A` 的头文件/类型（双向 include 或类型引用使依赖图成环），但 `B` 不直接/间接回调 `A` —— 依赖图有环、函数调用图无环，允许。
+- **禁止**：`A` 调用 `B`，且 `B`（直接或间接）再调用 `A` —— 形成 `AAA → BBB → AAA` 的循环调用。
+- 评审时看**函数调用图**是否有环；不要仅因 include/类型依赖图有环判错。
 
 ### 2.1 模块与产物名对照
 
