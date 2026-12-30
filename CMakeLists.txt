@@ -89,6 +89,35 @@ if(XYL_BUILD_CLIENT)
     COMMENT "清理 out 根目录旧布局产物（白名单）"
     VERBATIM)
 
+  # ---- zlib 1.3.1（静态库 /MT）：内嵌 bin 解包（inflate + CRC）与构建辅助 ----
+  set(XYL_ZLIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib")
+  add_library(xyl_zlib STATIC
+    "${XYL_ZLIB_DIR}/adler32.c"
+    "${XYL_ZLIB_DIR}/compress.c"
+    "${XYL_ZLIB_DIR}/crc32.c"
+    "${XYL_ZLIB_DIR}/deflate.c"
+    "${XYL_ZLIB_DIR}/infback.c"
+    "${XYL_ZLIB_DIR}/inffast.c"
+    "${XYL_ZLIB_DIR}/inflate.c"
+    "${XYL_ZLIB_DIR}/inftrees.c"
+    "${XYL_ZLIB_DIR}/trees.c"
+    "${XYL_ZLIB_DIR}/zutil.c"
+  )
+  target_include_directories(xyl_zlib PUBLIC "${XYL_ZLIB_DIR}")
+  target_compile_definitions(xyl_zlib PRIVATE _CRT_SECURE_NO_WARNINGS)
+  set_target_properties(xyl_zlib PROPERTIES C_STANDARD 99)
+  # 纯静态库（不新增运行时 DLL）；/MT 由全局 CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded 统一。
+
+  # ---- 构建辅助：把 rc.zip 作为 RCDATA 101 注入 XYL.exe（UpdateResourceW，避开 link 大资源）----
+  # 输出到 build/xyl_tools，不进 out 根（out 根只允许 XYL.exe）。
+  add_executable(xyl_resource_inject "${CMAKE_CURRENT_SOURCE_DIR}/tools/xyl_resource_inject.cpp")
+  target_compile_features(xyl_resource_inject PRIVATE cxx_std_17)
+  target_compile_definitions(xyl_resource_inject PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+  target_compile_options(xyl_resource_inject PRIVATE /utf-8 /W3)
+  set_target_properties(xyl_resource_inject PROPERTIES
+    MSVC_RUNTIME_LIBRARY "MultiThreaded"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/xyl_tools")
+
   # 拆分后的模块：按依赖顺序
   add_subdirectory(src/api)
   add_subdirectory(src/logger)

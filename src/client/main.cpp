@@ -10,6 +10,8 @@
 
 #include <string>
 
+#include "bin_extractor.h"
+
 namespace {
 
 using XylMainRunFn = int (*)(void*);  // int xylmain_run(void* hinstance)
@@ -41,6 +43,18 @@ int APIENTRY wWinMain(HINSTANCE hInstance,
     ::MessageBoxW(nullptr, L"无法确定 XYL.exe 所在目录。", L"XYL",
                   MB_ICONERROR | MB_OK);
     return 1;
+  }
+
+  // 首次运行（XYLData\bin 不存在）时，把 XYL.exe 内嵌的 RCDATA 101（rc.zip）解包到
+  // XYLData\bin；必须在 SetDllDirectoryW / LoadLibraryExW 之前完成。已存在 bin 目录时直接继续。
+  {
+    std::wstring extract_error;
+    if (!EnsureEmbeddedBin(exe_dir, extract_error)) {
+      const std::wstring msg =
+          L"无法准备运行时目录 XYLData\\bin：\n" + extract_error;
+      ::MessageBoxW(nullptr, msg.c_str(), L"XYL", MB_ICONERROR | MB_OK);
+      return 1;
+    }
   }
 
   const std::wstring bin_dir = exe_dir + L"\\XYLData\\bin";
