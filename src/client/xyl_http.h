@@ -1,4 +1,4 @@
-// XYL 客户端 · 同步 HTTP（转发层，实现已迁至 API.OS.dll 的 WinHTTP 部分）
+// XYL 客户端 · 同步 HTTP（转发层，实现已迁至 API.OS.dll 的 WinINet 部分）
 #pragma once
 
 #include <string>

@@ -76,7 +76,7 @@ XYOS_API bool xyos_download_file(const char* url, const char* dest,
                                  int timeout_ms, long long* out_bytes, char* err,
                                  size_t err_cap);
 
-// ---------------- 网络：WinHTTP（仅用于本机明文 http 服务端）----------------
+// ---------------- 网络：WinINet HTTP 请求（RPC 用；https + 遵循系统代理）----------------
 // extra_headers 形如 "K: V\r\nK2: V2"，可为 null。
 // 成功时 *out_body 由本模块分配，必须 xyos_free。
 XYOS_API bool xyos_http_request(const char* url, const char* method,

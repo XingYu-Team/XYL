@@ -1,4 +1,4 @@
-// XYL · XY.Core.dll —— JSON C 接口实现
+// XYL · XingYu.Core.dll —— JSON C 接口实现
 //
 // 所有权模型：
 //   xyjson_parse 产出的根节点由本模块的保活表（map）持有，调用方拿到的

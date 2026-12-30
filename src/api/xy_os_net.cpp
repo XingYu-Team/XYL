@@ -1,8 +1,8 @@
 // XYL · API.OS.dll —— 网络：WinINet（https 下载）
 //
 // 注意：wininet.h 与 winhttp.h 存在重复定义（URL_COMPONENTS、INTERNET_SCHEME_*
-// 等），**不能放在同一个编译单元**。因此 WinINet 实现在本文件，
-// WinHTTP 实现见 xy_os_http.cpp。
+// 等），**不能放在同一个编译单元**。本文件只包含 wininet.h；RPC 用的 WinINet
+// HTTP 请求实现见 xy_os_http.cpp（同样只包含 wininet.h）。
 //
 // 为什么用 WinINet 下载：本机 Windows 7 SP1 的 winhttp.dll(6.1.7600) 不支持
 // TLS 1.2，访问任何 https 都会 12175 SECURE_FAILURE；WinINet 走系统 SChannel，
@@ -148,7 +148,7 @@ const int kDefaultTransferTimeoutMs = 30000;  // send / recv 的默认档
 const int kDefaultTotalTimeoutMs = 600000;    // timeout_ms<=0 时的总时限
 const int kConnectTimeoutCapMs = 30000;       // 建连单独收口，见下
 
-// 调试输出一行 WARN。本模块不依赖 XY.Logger.dll（os 是底层模块，不能反过来
+// 调试输出一行 WARN。本模块不依赖 XingYu.Logger.dll（os 是底层模块，不能反过来
 // 拉日志依赖），所以走 OutputDebugString：看不见也不影响下载，只在有人挂
 // 调试器 / DebugView 时能看到"超时到底设上了没"。
 void InetWarn(const std::string& text) {

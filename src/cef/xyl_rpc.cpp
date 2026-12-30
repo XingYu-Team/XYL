@@ -18,7 +18,7 @@
 #include "xy_cef_internal.h"
 #include "xyl_common.h"
 #include "xyl_http.h"
-#include "xyl_log.h"
+#include "../logger/xy_logger.h"
 
 namespace xyl {
 namespace {
@@ -350,7 +350,7 @@ class RpcDoneTask : public CefTask {
       // 排队期间又被取消或进程要退出了：在本线程放掉唯一持有的引用即退出，
       // 不再调用 Success/Failure（CEF 明确禁止在取消后调用）。
       query_->callback = nullptr;
-      xyl::LogFormat("[rpc] 放弃迟到响应 query=%lld path=%s\n",
+      XY::Log::Writef("[rpc] 放弃迟到响应 query=%lld path=%s\n",
                      static_cast<long long>(query_id_), path_.c_str());
       return;
     }

@@ -1,4 +1,4 @@
-// XYL · XY.Core.dll 对外接口
+// XYL · XingYu.Core.dll 对外接口
 //
 // 跨 DLL 铁律：不传 STL 对象，不要求调用方释放本模块内部结构。
 // JSON 的句柄统一是 `void*`（内部即 JsonValue*）：

@@ -32,27 +32,6 @@
 #include "xy_cef.h"
 #include "xy_cef_internal.h"
 
-// 本 DLL 内部使用的日志格式化实现。
-// 注意：它不导出（无 XYCEF_API），因此与 exe 中的同名实现互不干扰；
-// 将来 XingYu.Main 也独立成 DLL 时，应把该函数上移到 XingYu.Logger 统一提供。
-namespace xyl {
-void LogFormat(const char* fmt, ...) {
-  char buf[2048] = {};
-  va_list ap;
-  va_start(ap, fmt);
-  vsnprintf(buf, sizeof(buf) - 1, fmt, ap);
-  va_end(ap);
-  size_t len = 0;
-  while (buf[len] != '\0') {
-    ++len;
-  }
-  while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r')) {
-    buf[--len] = '\0';
-  }
-  XY::Log::Write(XY::Log::kInfo, "", buf, true);
-}
-}  // namespace xyl
-
 namespace {
 
 CefRefPtr<xyl::XylApp> g_app;
@@ -389,7 +368,7 @@ void xycef_execute_in_page(const char* js) {
   CefRefPtr<XyExecJsTask> task = new XyExecJsTask(browser, code);
   if (!CefPostTask(TID_UI, task)) {
     // 消息循环已停止：只记一行告警，本线程不做任何补救性的 CEF 调用。
-    xyl::LogFormat(
+    XY::Log::Writef(
         "[cef] WARN CefPostTask(TID_UI) 失败，丢弃一次 ExecuteJavaScript\n");
   }
 }

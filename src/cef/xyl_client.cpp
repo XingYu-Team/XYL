@@ -7,7 +7,7 @@
 #include "include/cef_app.h"
 #include "include/wrapper/cef_helpers.h"
 #include "xyl_rpc.h"
-#include "xyl_log.h"
+#include "../logger/xy_logger.h"
 
 namespace xyl {
 namespace {
@@ -32,11 +32,11 @@ const char* SeverityName(cef_log_severity_t level) {
 }  // namespace
 
 XylClient::XylClient() {
-  xyl::LogFormat("[dbg] XylClient ctor\n");
+  XY::Log::Writef("[dbg] XylClient ctor\n");
   router_ = CefMessageRouterBrowserSide::Create(MakeRouterConfig());
   rpc_handler_ = CreateRpcHandler();
   if (!router_->AddHandler(rpc_handler_.get(), false)) {
-    xyl::LogFormat("[warn] RPC handler registration failed (router=%p handler=%p)\n", (void*)router_.get(), (void*)rpc_handler_.get());
+    XY::Log::Writef("[warn] RPC handler registration failed (router=%p handler=%p)\n", (void*)router_.get(), (void*)rpc_handler_.get());
   }
 }
 
@@ -58,7 +58,7 @@ bool XylClient::OnProcessMessageReceived(CefRefPtr<CefBrowser> browser,
 void XylClient::OnAfterCreated(CefRefPtr<CefBrowser> browser) {
   CEF_REQUIRE_UI_THREAD();
   browser_ = browser;
-  xyl::LogFormat("[ui] browser created\n");
+  XY::Log::Writef("[ui] browser created\n");
 }
 
 bool XylClient::DoClose(CefRefPtr<CefBrowser> browser) {
@@ -85,7 +85,7 @@ bool XylClient::OnConsoleMessage(CefRefPtr<CefBrowser> browser,
                                  const CefString& source,
                                  int line) {
   (void)browser;
-  xyl::LogFormat("[js/%s] %s  (%s:%d)\n", SeverityName(level),
+  XY::Log::Writef("[js/%s] %s  (%s:%d)\n", SeverityName(level),
               message.ToString().c_str(), source.ToString().c_str(), line);
   return false;
 }
@@ -145,7 +145,7 @@ void XylClient::OnLoadError(CefRefPtr<CefBrowser> browser,
   if (!frame->IsMain()) {
     return;
   }
-  xyl::LogFormat("[ui] main frame load failed code=%d url=%s err=%s\n",
+  XY::Log::Writef("[ui] main frame load failed code=%d url=%s err=%s\n",
               static_cast<int>(error_code), failed_url.ToString().c_str(),
               error_text.ToString().c_str());
 }

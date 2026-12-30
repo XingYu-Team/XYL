@@ -1,4 +1,4 @@
-// XYL · XY.Logger.dll —— 分级日志
+// XYL · XingYu.Logger.dll —— 分级日志
 //
 // 跨 DLL 只用 const char*，内部由本模块分配/释放。
 #pragma once
@@ -21,6 +21,11 @@ XYLOGGER_API void Shutdown();
 // flush: 立即落盘（错误路径建议 true）
 XYLOGGER_API void Write(int level, const char* tag, const char* text,
                         bool flush);
+
+// printf 风格日志：2048 字节缓冲 -> vsnprintf -> 去掉尾部 CR/LF -> Write(kInfo, "", buf, true)。
+// 与旧拷贝版本（原在 xy_cef.cpp / xy_main.cpp 各一份，现已删除）行为逐字节一致；
+// 由 Logger 统一导出，避免各 DLL 各自实现一份。
+XYLOGGER_API void Writef(const char* fmt, ...);
 
 XYLOGGER_API void SetMinLevel(int level);
 XYLOGGER_API void SetConsoleMirror(bool on);

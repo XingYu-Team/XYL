@@ -1,8 +1,8 @@
 // XYL · API.OS.dll —— 服务端地址配置
 //
 // 取值优先级：环境变量 XYL_SERVER > XYLData/Config/server.txt > 内置默认
-// 之所以放在 API.OS 而不是 XY.Core：这里需要 GetEnvironmentVariableW 与文件
-// 读写，都属于 OS 层；XY.Core 保持"与平台无关"的定位。
+// 之所以放在 API.OS 而不是 XingYu.Core：这里需要 GetEnvironmentVariableW 与文件
+// 读写，都属于 OS 层；XingYu.Core 保持"与平台无关"的定位。
 #define XY_MODULE_OS
 #define XYL_SHARED_BUILD
 

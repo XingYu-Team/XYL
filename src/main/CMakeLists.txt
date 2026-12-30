@@ -29,7 +29,7 @@ target_compile_options(XingYu.Main PRIVATE
   /wd4100 /wd4127 /wd4244 /wd4324 /wd4512 /wd4701 /wd4702 /wd4996
 )
 
-# xyl_common.h / xyl_hash.h / xyl_net.h / xyl_http.h / xyl_log.h 仍放在 src/client
+# xyl_common.h / xyl_hash.h / xyl_net.h / xyl_http.h 仍放在 src/client
 target_include_directories(XingYu.Main PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/../client
 )

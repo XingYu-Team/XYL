@@ -18,32 +18,10 @@
 #include "xyl_common.h"
 #include "xyl_host.h"
 #include "xyl_launch.h"
-#include "xyl_log.h"
 #include "xyl_mc.h"
 #include "xyl_net.h"
 
 namespace xyl {
-
-// printf 风格日志：格式化后交给 XingYu.Logger（失败时仍会镜像到 stdout）。
-// 必须 flush=true：stdout 被重定向到文件时是全缓冲，不刷就看不到输出
-// （这也是原先每个 printf 后面都跟 fflush(stdout) 的原因）。
-void LogFormat(const char* fmt, ...) {
-  char buf[2048] = {};
-  va_list ap;
-  va_start(ap, fmt);
-  vsnprintf(buf, sizeof(buf) - 1, fmt, ap);
-  va_end(ap);
-  // 调用点的格式串普遍自带 '\n'，这里去掉行尾换行，避免日志里出现空行
-  // （XY::Log::Write 会统一补行尾）。
-  size_t len = 0;
-  while (buf[len] != '\0') {
-    ++len;
-  }
-  while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r')) {
-    buf[--len] = '\0';
-  }
-  XY::Log::Write(XY::Log::kInfo, "", buf, true);
-}
 
 namespace {
 
@@ -68,7 +46,7 @@ HWND g_main_hwnd = nullptr;
 // CEF 的 App/Client 现在由 XingYu.CEF.API 内部持有，这里不再直接访问。
 
 void Log(const char* text) {
-  xyl::LogFormat("%s\n", text);
+  XY::Log::Writef("%s\n", text);
 }
 
 // 解析器自测：设置环境变量 XYL_PARSE_TEST 后，解析 testdata/1.20.1.json
@@ -87,17 +65,17 @@ void RunNetSelfTest() {
   std::string body;
   std::string err;
   const bool ok = FetchToString(kUrl, 30000, body, err);
-  xyl::LogFormat("[test-net] FetchToString ok=%d bytes=%zu err=%s\n", ok ? 1 : 0,
+  XY::Log::Writef("[test-net] FetchToString ok=%d bytes=%zu err=%s\n", ok ? 1 : 0,
               body.size(), err.c_str());
 
   const std::string out = JoinPath(JoinPath(ExeDir(), "data"), "net_test.json");
   const DownloadResult r = DownloadToFile(kUrl, out, 30000, nullptr);
-  xyl::LogFormat("[test-net] DownloadToFile ok=%d bytes=%lld err=%s\n",
+  XY::Log::Writef("[test-net] DownloadToFile ok=%d bytes=%lld err=%s\n",
               r.ok ? 1 : 0, static_cast<long long>(r.bytes), r.error.c_str());
   if (r.ok) {
     std::vector<char> disk;
     if (ReadFileBytes(out, disk)) {
-      xyl::LogFormat("[test-net] file on disk = %zu bytes\n", disk.size());
+      XY::Log::Writef("[test-net] file on disk = %zu bytes\n", disk.size());
     }
   }
 }
@@ -117,13 +95,13 @@ void RunLaunchSelfTest() {
       JoinPath(JoinPath(ExeDir(), "testdata"), "1.20.1.json");
   std::vector<char> raw;
   if (!ReadFileBytes(json_path, raw)) {
-    xyl::LogFormat("[test-launch] read version json failed\n");
+    XY::Log::Writef("[test-launch] read version json failed\n");
     return;
   }
   McVersion ver;
   std::string err;
   if (!ParseVersionJson(std::string(raw.begin(), raw.end()), ver, err)) {
-    xyl::LogFormat("[test-launch] parse failed: %s\n", err.c_str());
+    XY::Log::Writef("[test-launch] parse failed: %s\n", err.c_str());
     return;
   }
 
@@ -143,34 +121,34 @@ void RunLaunchSelfTest() {
   if (GetEnvironmentVariableW(L"XYL_AUTH_URL", auth_url,
                               static_cast<DWORD>(_countof(auth_url))) > 0) {
     opt.auth_server_url = WideToUtf8(auth_url);
-    xyl::LogFormat("[test-launch] authServer=%s\n", opt.auth_server_url.c_str());
+    XY::Log::Writef("[test-launch] authServer=%s\n", opt.auth_server_url.c_str());
   }
 
   LogSink sink = [](const std::string& line) {
-    xyl::LogFormat("[mc] %s\n", line.c_str());
+    XY::Log::Writef("[mc] %s\n", line.c_str());
   };
 
-  xyl::LogFormat("[test-launch] java=%s\n", opt.java_exe.c_str());
-  xyl::LogFormat("[test-launch] gameDir=%s\n", opt.game_dir.c_str());
+  XY::Log::Writef("[test-launch] java=%s\n", opt.java_exe.c_str());
+  XY::Log::Writef("[test-launch] gameDir=%s\n", opt.game_dir.c_str());
   if (!EnsureGameFiles(opt, ver, sink, err)) {
-    xyl::LogFormat("[test-launch] EnsureGameFiles failed: %s\n", err.c_str());
+    XY::Log::Writef("[test-launch] EnsureGameFiles failed: %s\n", err.c_str());
     return;
   }
 
   const std::string args = BuildArguments(opt, ver);
-  xyl::LogFormat("[test-launch] === command line (%zu bytes) ===\n", args.size());
-  xyl::LogFormat("[test-launch] %s\n", args.c_str());
+  XY::Log::Writef("[test-launch] === command line (%zu bytes) ===\n", args.size());
+  XY::Log::Writef("[test-launch] %s\n", args.c_str());
 
   if (mode_str != "run") {
-    xyl::LogFormat("[test-launch] prepare mode done (not launched)\n");
+    XY::Log::Writef("[test-launch] prepare mode done (not launched)\n");
     return;
   }
 
   if (!LaunchGame(opt, ver, sink, err)) {
-    xyl::LogFormat("[test-launch] LaunchGame failed: %s\n", err.c_str());
+    XY::Log::Writef("[test-launch] LaunchGame failed: %s\n", err.c_str());
     return;
   }
-  xyl::LogFormat("[test-launch] process created\n");
+  XY::Log::Writef("[test-launch] process created\n");
 }
 
 void RunParseSelfTest() {
@@ -183,29 +161,29 @@ void RunParseSelfTest() {
       JoinPath(JoinPath(ExeDir(), "testdata"), "1.20.1.json");
   std::vector<char> raw;
   if (!ReadFileBytes(path, raw)) {
-    xyl::LogFormat("[test] read failed: %s\n", path.c_str());
+    XY::Log::Writef("[test] read failed: %s\n", path.c_str());
     return;
   }
   McVersion ver;
   std::string err;
   if (!ParseVersionJson(std::string(raw.begin(), raw.end()), ver, err)) {
-    xyl::LogFormat("[test] parse failed: %s\n", err.c_str());
+    XY::Log::Writef("[test] parse failed: %s\n", err.c_str());
     return;
   }
-  xyl::LogFormat("[test] id=%s mainClass=%s assets=%s java=%d\n", ver.id.c_str(),
+  XY::Log::Writef("[test] id=%s mainClass=%s assets=%s java=%d\n", ver.id.c_str(),
               ver.main_class.c_str(), ver.assets_id.c_str(), ver.java_major);
-  xyl::LogFormat("[test] client size=%lld sha1=%s\n",
+  XY::Log::Writef("[test] client size=%lld sha1=%s\n",
               static_cast<long long>(ver.client_size), ver.client_sha1.c_str());
-  xyl::LogFormat("[test] libraries=%zu jvmArgs=%zu gameArgs=%zu\n",
+  XY::Log::Writef("[test] libraries=%zu jvmArgs=%zu gameArgs=%zu\n",
               ver.libraries.size(), ver.jvm_template.size(),
               ver.game_template.size());
   if (!ver.libraries.empty()) {
-    xyl::LogFormat("[test] lib[0]=%s path=%s\n", ver.libraries.front().name.c_str(),
+    XY::Log::Writef("[test] lib[0]=%s path=%s\n", ver.libraries.front().name.c_str(),
                 ver.libraries.front().path.c_str());
-    xyl::LogFormat("[test] lib[last]=%s\n", ver.libraries.back().name.c_str());
+    XY::Log::Writef("[test] lib[last]=%s\n", ver.libraries.back().name.c_str());
   }
   for (size_t i = 0; i < ver.game_template.size() && i < 10; ++i) {
-    xyl::LogFormat("[test] game[%zu]=%s\n", i, ver.game_template[i].c_str());
+    XY::Log::Writef("[test] game[%zu]=%s\n", i, ver.game_template[i].c_str());
   }
   // A3 回归断言：1.20.1 的 has_custom_resolution 规则应放行，命令行必须含
   // --width / --height（此前 rules.features 被整体拒绝导致两者被丢）。
@@ -215,10 +193,10 @@ void RunParseSelfTest() {
     if (ver.game_template[i] == "--width") has_width = true;
     if (ver.game_template[i] == "--height") has_height = true;
   }
-  xyl::LogFormat("[test] resolution args: --width=%d --height=%d\n",
+  XY::Log::Writef("[test] resolution args: --width=%d --height=%d\n",
               has_width ? 1 : 0, has_height ? 1 : 0);
   for (size_t i = 0; i < ver.jvm_template.size(); ++i) {
-    xyl::LogFormat("[test] jvm[%zu]=%s\n", i, ver.jvm_template[i].c_str());
+    XY::Log::Writef("[test] jvm[%zu]=%s\n", i, ver.jvm_template[i].c_str());
   }
 }
 
@@ -437,7 +415,7 @@ void HostRequestClose() {
     return;
   }
   requested = true;
-  xyl::LogFormat("[close] close requested\n");
+  XY::Log::Writef("[close] close requested\n");
 
   // 1) 尽力让 CEF 关掉浏览器（渲染进程有机会收尾）。不依赖它完成：
   //    CEF 109 下 CloseBrowser 是异步的，OnBeforeClose 触发时机不可靠。
@@ -831,7 +809,7 @@ extern "C" XYMAIN_API int xylmain_run(void* hinstance_raw) {
     if (single_mutex == nullptr) {
       // 极少见（句柄耗尽等）：只记一行 WARN 后照常启动。
       // 绝不能因为拿不到互斥体就让启动器打不开。
-      xyl::LogFormat("[warn] CreateMutex failed: %lu, continue without single-instance guard\n",
+      XY::Log::Writef("[warn] CreateMutex failed: %lu, continue without single-instance guard\n",
                      static_cast<unsigned long>(GetLastError()));
     } else if (GetLastError() == ERROR_ALREADY_EXISTS) {
       // 已有一个实例。静默激活它的主窗口，然后退出，不弹任何框。
@@ -882,7 +860,7 @@ extern "C" XYMAIN_API int xylmain_run(void* hinstance_raw) {
   // 用裸 GetMessage 循环会导致 CefPostTask 排队的任务永不执行，
   // 表现为 CreateBrowser 返回 true 但浏览器永远不创建（OnAfterCreated 不触发）。
   xycef_run_message_loop();
-  xyl::LogFormat("[boot] CefRunMessageLoop returned\n");
+  XY::Log::Writef("[boot] CefRunMessageLoop returned\n");
 
   // 收尾：正常关闭路径里窗口已在 HostRequestClose 中销毁；
   // 若从别的路径退出了循环而窗口还在，这里补销毁。
@@ -899,7 +877,7 @@ extern "C" XYMAIN_API int xylmain_run(void* hinstance_raw) {
   // （实测 5 秒后仍残留），所以先只清理本进程创建的 CEF 子进程
   // （HostTerminateSiblings：进程树 + 同一映像，不碰其它目录的副本与 java 游戏进程）。
   xyl::HostTerminateSiblings();
-  xyl::LogFormat("[boot] terminating process (TerminateProcess)\n");
+  XY::Log::Writef("[boot] terminating process (TerminateProcess)\n");
   ::TerminateProcess(::GetCurrentProcess(), 0);
   return 0;  // 不可达
 }

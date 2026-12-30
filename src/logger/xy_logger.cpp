@@ -1,4 +1,4 @@
-// XYL · XY.Logger.dll 实现（C++ 流式 IO）
+// XYL · XingYu.Logger.dll 实现（C++ 流式 IO）
 //
 // 关于字符集的选择（有实测依据，别改成 wcout）：
 //   std::wcout 在默认 "C" locale 下无法把宽字符转换到窄流，**中文会被静默丢弃**
@@ -8,6 +8,7 @@
 #define XY_MODULE_LOGGER
 #define XYL_SHARED_BUILD
 
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -285,6 +286,24 @@ void Write(int level, const char* tag, const char* text, bool flush) {
   }
 
   LeaveCriticalSection(&g_lock);
+}
+
+void Writef(const char* fmt, ...) {
+  char buf[2048] = {};
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(buf, sizeof(buf) - 1, fmt, ap);
+  va_end(ap);
+  // 调用点的格式串普遍自带 '\n'，这里去掉行尾换行，避免日志里出现空行
+  // （Write 会统一补行尾）；与旧拷贝版本的裁剪规则完全一致。
+  size_t len = 0;
+  while (buf[len] != '\0') {
+    ++len;
+  }
+  while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r')) {
+    buf[--len] = '\0';
+  }
+  Write(kInfo, "", buf, true);
 }
 
 }  // namespace XY::Log

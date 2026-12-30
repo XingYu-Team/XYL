@@ -4,7 +4,8 @@
 // 访问 https 会 12175 SECURE_FAILURE；WinINet 走系统 SChannel（Win7 可完成 TLS 1.2），
 // 且 InternetOpen(INTERNET_OPEN_TYPE_PRECONFIG) 默认遵循系统/IE 代理与直连配置。
 //
-// 与 xy_os_net.cpp 分开的原因：winhttp.h 与 wininet.h 有重复定义——本文件只包含 wininet.h。
+// 与 xy_os_net.cpp 分开维护（下载 vs RPC 请求）；两者都只包含 wininet.h，不要混入
+// winhttp.h（两者有重复定义）。
 // 回环地址（127.0.0.1/localhost/::1）强制直连（INTERNET_OPEN_TYPE_DIRECT），避免用户设置了
 // 系统代理时把本机 RPC 绕到代理上；非回环地址走 PRECONFIG 遵循系统代理。
 #define XY_MODULE_OS

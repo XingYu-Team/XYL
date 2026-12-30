@@ -22,28 +22,28 @@
 #  define XYOS_API XY_IMPORT
 #endif
 
-// ---- XY.Logger.dll ----
+// ---- XingYu.Logger.dll ----
 #if defined(XY_MODULE_LOGGER)
 #  define XYLOGGER_API XY_EXPORT
 #else
 #  define XYLOGGER_API XY_IMPORT
 #endif
 
-// ---- XY.Core.dll ----
+// ---- XingYu.Core.dll ----
 #if defined(XY_MODULE_CORE)
 #  define XYCORE_API XY_EXPORT
 #else
 #  define XYCORE_API XY_IMPORT
 #endif
 
-// ---- XY.CEF.API.dll ----
+// ---- XingYu.CEF.API.dll ----
 #if defined(XY_MODULE_CEF)
 #  define XYCEF_API XY_EXPORT
 #else
 #  define XYCEF_API XY_IMPORT
 #endif
 
-// ---- XY.Main.dll ----
+// ---- XingYu.Main.dll ----
 #if defined(XY_MODULE_MAIN)
 #  define XYMAIN_API XY_EXPORT
 #else

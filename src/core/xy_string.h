@@ -1,6 +1,6 @@
 // XYL · XY::String —— 跨模块字符串的唯一载体。
 //
-// 为什么是 header-only（不放进 XY.Core.dll 导出）：
+// 为什么是 header-only（不放进 XingYu.Core.dll 导出）：
 //   /MT 静态 CRT 让每个 DLL 各持一份堆。若 String 作为"导出类"由 A.dll 构造、
 //   B.dll 析构，就会用 B 的堆去释放 A 分配的内存，直接堆损坏。
 //   把它做成 header-only 后，每个模块都有一份**完全相同**的内联实现：

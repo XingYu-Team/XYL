@@ -6,7 +6,7 @@
 #include "xyl_host.h"
 #include "xyl_rpc.h"
 #include "xyl_scheme.h"
-#include "xyl_log.h"
+#include "../logger/xy_logger.h"
 
 namespace xyl {
 namespace {
@@ -71,14 +71,14 @@ void XylApp::OnBeforeCommandLineProcessing(
 }
 
 void XylApp::OnRegisterCustomSchemes(CefRawPtr<CefSchemeRegistrar> registrar) {
-  xyl::LogFormat("[dbg] OnRegisterCustomSchemes called registrar=%p\n",
+  XY::Log::Writef("[dbg] OnRegisterCustomSchemes called registrar=%p\n",
               static_cast<const void*>(registrar));
   if (!registrar) {
     return;
   }
   const bool ok =
       registrar->AddCustomScheme(CefString("xyl-app"), kAppSchemeOptions);
-  xyl::LogFormat("[dbg] AddCustomScheme(xyl-app, %d) = %s\n", kAppSchemeOptions,
+  XY::Log::Writef("[dbg] AddCustomScheme(xyl-app, %d) = %s\n", kAppSchemeOptions,
               ok ? "TRUE" : "FALSE");
 }
 
@@ -95,7 +95,7 @@ void XylApp::OnContextInitialized() {
   // 向主窗口发 WM_CLOSE）。因此这里只注册 scheme 工厂，窗口与浏览器统一
   // 由 wWinMain 在 CefInitialize 返回之后创建。
   if (!InstallAppScheme()) {
-    xyl::LogFormat("[warn] xyl-app scheme factory registration failed\n");
+    XY::Log::Writef("[warn] xyl-app scheme factory registration failed\n");
   }
 }
 

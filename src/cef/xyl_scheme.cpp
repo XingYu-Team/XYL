@@ -11,7 +11,7 @@
 #include "include/cef_resource_handler.h"
 #include "include/cef_response.h"
 #include "xyl_common.h"
-#include "xyl_log.h"
+#include "../logger/xy_logger.h"
 
 namespace xyl {
 namespace {
@@ -137,7 +137,7 @@ class AppSchemeFactory : public CefSchemeHandlerFactory {
     const std::string url = request->GetURL().ToString();
     CefURLParts parts;
     if (!CefParseURL(CefString(url), parts)) {
-      xyl::LogFormat("[dbg] scheme Create: %s -> bad url\n", url.c_str());
+      XY::Log::Writef("[dbg] scheme Create: %s -> bad url\n", url.c_str());
       return MakeTextResponse(400, "XYL: 无法解析 URL\n");
     }
 
@@ -147,20 +147,20 @@ class AppSchemeFactory : public CefSchemeHandlerFactory {
     }
 
     if (path.find("..") != std::string::npos) {
-      xyl::LogFormat("[dbg] scheme Create: %s -> forbidden\n", url.c_str());
+      XY::Log::Writef("[dbg] scheme Create: %s -> forbidden\n", url.c_str());
       return MakeTextResponse(403, "XYL: 非法路径\n");
     }
 
     // 新布局：前端静态资源根 = <exe>\\XYLData\\WebUI（URL 仍是 xyl-app://ui/...，host 仅作逻辑标记）
     const std::string webui_root = XY::OS::WebUIDir();
     if (webui_root.empty()) {
-      xyl::LogFormat("[dbg] scheme Create: %s -> webui dir unavailable\n", url.c_str());
+      XY::Log::Writef("[dbg] scheme Create: %s -> webui dir unavailable\n", url.c_str());
       return MakeTextResponse(500, "XYL: WebUI 目录不可用\n");
     }
     const std::string full = JoinPath(webui_root, path);
     std::vector<char> data;
     if (!ReadFileBytes(full, data)) {
-      xyl::LogFormat("[dbg] scheme Create: %s -> 404 (%s)\n", url.c_str(),
+      XY::Log::Writef("[dbg] scheme Create: %s -> 404 (%s)\n", url.c_str(),
                   full.c_str());
       return MakeTextResponse(404, "XYL: 找不到资源 " + path + "\n");
     }
@@ -172,7 +172,7 @@ class AppSchemeFactory : public CefSchemeHandlerFactory {
       content_type = mime + "; charset=utf-8";
     }
 
-    xyl::LogFormat("[dbg] scheme Create: %s -> 200 mime=%s bytes=%zu\n",
+    XY::Log::Writef("[dbg] scheme Create: %s -> 200 mime=%s bytes=%zu\n",
                 url.c_str(), mime.c_str(), data.size());
 
     return new MemoryResourceHandler(200, mime, content_type, std::move(data));
@@ -191,7 +191,7 @@ bool InstallAppScheme() {
   // domain_name 传空表示匹配任意 host 段。
   const bool ok = CefRegisterSchemeHandlerFactory(
       kSchemeName, CefString(), CreateAppSchemeFactory());
-  xyl::LogFormat("[dbg] CefRegisterSchemeHandlerFactory = %s\n",
+  XY::Log::Writef("[dbg] CefRegisterSchemeHandlerFactory = %s\n",
               ok ? "TRUE" : "FALSE");
   return ok;
 }
