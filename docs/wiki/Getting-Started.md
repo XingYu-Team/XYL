@@ -71,19 +71,20 @@ build.cmd
 
 | 产物（相对 `build\out\`） | 作用 |
 |---|---|
-| `XYL.exe`（根目录唯一产物） | 薄壳，不含 CEF；运行时加载 `XYLData\bin\XingYu.Main.dll`（CEF 子进程 `--type=` 同链）；另内嵌 `XYLData\bin` 的 26 个文件（RCDATA 101），`bin` 缺失时启动前解包（见下） |
+| `XYL.exe`（根目录唯一产物） | 薄壳，不含 CEF；运行时加载 `XYLData\bin\XingYu.Main.dll`（CEF 子进程 `--type=` 同链）；另内嵌 `XYLData\bin` 全部文件（RCDATA 101；当前 30 条目），`bin` 缺失时启动前解包（见下） |
 | `XYLData\bin\XingYu.Main.dll` | 窗口、`/xyl/*` 命令、启动流程、版本解析、只读 CLI |
 | `XYLData\bin\XingYu.CEF.API.dll` | 唯一链接 `libcef_dll_wrapper` 的模块 |
 | `XYLData\bin\XingYu.Core.dll` | JSON、`XY::String` |
 | `XYLData\bin\XingYu.Logger.dll` | 分级日志 + 轮转 |
 | `XYLData\bin\API.OS.dll` | 路径/配置/网络/哈希等系统能力（名字不变，位置移到 bin） |
+| `XYLData\bin\pkhost.exe`、`XingYu.Plugin.System.dll` | 首版插件运行时（out-of-process，每插件一个 `pkhost.exe`；无 CEF；C ABI `pkPlugin*`/`PkEmbed*`；详见 `docs/PLUGIN-SYSTEM.md`） |
 | `XYLData\bin\` 其余 | CEF 运行时（`libcef.dll`、`*.pak`、`icudtl.dat`、`locales\` 等）+ `*.dll.manifest` |
 | `XYLData\WebUI\` | 前端（`xyl_ui_sync` 同步 `ui/` → `XYLData/WebUI`；scheme 根，host 仍 `ui`） |
 | `XYLData\Tools\authlib-injector.jar` | 内置认证注入 jar |
-| `XYLData\Plugins\` | 预留空目录（不实现插件系统、不产占位 DLL） |
+| `XYLData\Plugins\` | 插件目录：`<id>\plugin.ini + dll`（首版插件运行时；XYL 不内置示例插件） |
 | `XYLData\Config\`、`XYLData\Chromium\`、`.minecraft\` | 配置/日志、CEF 数据（原 ChromiumData）、游戏根（保持在 exe 同级） |
 
-> **内嵌运行时（2026-12-30）**：`XYL.exe`（110,801,408 B）内嵌 `XYLData/bin` 的 26 个文件（deflate ZIP32，RCDATA 101，`build/xyl_rc/rc.zip`=110,612,508 B），`XYLData\bin` 缺失时在加载 Main 之前解包；**`WebUI`/`Tools`/`Config`/`.minecraft` 不在包内，当前不是完整单文件分发**；真实缺 bin 解包未实测（留给用户/独立验证）。详见 `docs/CLIENT-LAYOUT.md` §1/§6。
+> **内嵌运行时（2026-12-30 23:35 最终重建）**：`XYL.exe`=111,312,384 B，内嵌 `build/xyl_rc/rc.zip`=111,123,621 B（`XYLData/bin` 根 28 文件 + `locales` 2 个 pak = 30 条目；deflate ZIP32，RCDATA 101），`XYLData\bin` 缺失时在加载 Main 之前解包；**`WebUI`/`Tools`/`Config`/`.minecraft` 不在包内，当前不是完整单文件分发**；真实缺 bin 解包未实测（留给用户/独立验证）。详见 `docs/CLIENT-LAYOUT.md` §1/§6。
 > **改了 `ui/` 记得重新构建**：`ui/` 由独立 ALL 目标 `xyl_ui_sync` 复制到 `build\out\XYLData\WebUI`（每次 `cmake --build` 都会同步；只改 ui 无需重新链接 `XYL.exe`，但不要指望不构建就生效）。
 > **旧布局升级**（≤v0.1.0：`XY.*.dll`/CEF 运行时/`ui/` 在 exe 同级）：用 `build.cmd clean` 重建；构建期会白名单清理旧根目录产物，`ChromiumData` 自动 best-effort 改名为 `Chromium`，`.minecraft` 不动（详见 `docs/CLIENT-LAYOUT.md` §8）。
 
@@ -118,10 +119,10 @@ XYL/                        源码
 ├─ XYL.exe                  根目录唯一构建产物（薄壳 + 内嵌 bin 的 rc.zip/RCDATA 101）
 ├─ XYLData/
 │  ├─ Config/               client.json / server.txt / logs/（xyl.log、cef.log）
-│  ├─ bin/                  XingYu.*.dll、API.OS.dll、*.manifest、CEF 运行时（libcef.dll/locales/…）
+│  ├─ bin/                  XingYu.*.dll、API.OS.dll、*.manifest、CEF 运行时（libcef.dll/locales/…）、pkhost.exe、XingYu.Plugin.System.dll
 │  ├─ WebUI/                前端（ui/ 同步产物）
 │  ├─ Tools/                authlib-injector.jar
-│  ├─ Plugins/              预留空目录
+│  ├─ Plugins/              插件目录（<id>/plugin.ini + dll；首版插件运行时）
 │  └─ Chromium/             CEF user-data-dir（原 ChromiumData，best-effort 重命名）
 └─ .minecraft/              游戏根（versions / assets / libraries / instances；保持在 exe 同级）
 ```

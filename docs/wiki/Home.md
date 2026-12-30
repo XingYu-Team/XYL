@@ -17,7 +17,7 @@ Yggdrasil / authlib-injector 服务端，附带一个 37 个功能的内置 Web 
 
 | 部分 | 技术栈 | 产物 |
 |---|---|---|
-| 启动器 | C++17 + CEF 109，UI 用 HTML/CSS/JS 承载在自定义协议 `xyl-app://` 下 | `build\out\XYL.exe`（根目录唯一产物）+ `XYLData/`（`bin/` 5 个 DLL + CEF 运行时、`WebUI/`、`Tools/`、`Config/`、`Chromium/`、`Plugins/` 预留） |
+| 启动器 | C++17 + CEF 109，UI 用 HTML/CSS/JS 承载在自定义协议 `xyl-app://` 下 | `build\out\XYL.exe`（根目录唯一产物）+ `XYLData/`（`bin/` 5 个 DLL + CEF 运行时 + 插件运行时 `pkhost.exe`/`XingYu.Plugin.System.dll`、`WebUI/`、`Tools/`、`Config/`、`Chromium/`、`Plugins/` 插件目录） |
 | 服务端（v2） | .NET 10，自研 Web 层（TCP + SslStream，TLS 1.2）+ 运行时插件（9 包） | `XingYu-Launcher-Server\build\out\xyl_server.exe` + `XingYu.*.dll` + `wwwroot/` + `plugins/` |
 | 管理面板 | 插件化面板（PanelCore + 7 个特性插件），零外部依赖、离线可用；导航由 `panel.js` 读 `/panel/nav` 渲染 | `/admin`、`/admin/plugins`、`/admin/*` 等 37 功能页面 |
 
@@ -62,6 +62,7 @@ build\out\XYL.exe
 - **[Security & Deployment](Security-and-Deployment)** —— 密码哈希、HTTPS、反向代理、限流、自检清单
 - **[Troubleshooting](Troubleshooting)** —— 常见故障与坑（含 Win7 特有）
 - **[Development](Development)** —— v2 插件/功能开发、测试约定、并行协作
+- **[PLUGIN-SYSTEM](PLUGIN-SYSTEM)** —— 客户端插件系统首版：PluginKit v1 移植、out-of-process、C ABI、目录/构建、托管、安全边界与未实现项
 
 v2 服务端设计基线（权威）：`D:\Backup\Docs\XingYu-Launcher\server\00-goals.md … 07-migration.md`；
 协议字段级契约：v2 以设计基线 `03-api-contract.md` 与 `docs/openapi/xyl-v2.yaml` 为准（`docs/API.md` 为 v0.1 历史对照）；构建/发布与已知缺口：`XingYu-Launcher-Server/README.md` 与 `XingYu-Launcher-Server/gaps/`。
@@ -75,7 +76,7 @@ v2 服务端设计基线（权威）：`D:\Backup\Docs\XingYu-Launcher\server\00
 | 面板功能 | 37 个（由 7 个 `feat.*` 插件经 `ctx.Feature()` 登记；`/api/v1/admin/features` 返回 37 条） |
 | 服务端 | v2（v0.2.0）；9 个插件包由宿主装载（`platform` / `panelcore` + 7 个 `feat.*`）；构建/发布与最近验证记录以 `XingYu-Launcher-Server/README.md` 与根 `README.md` 为准 |
 | 服务端构建 | `build-server.cmd` 默认自包含；开发/多开用 `build-server.cmd fdd` → `build/out-fdd`（不替代发布）；本机构建环境与已知 CLR 偶发错误见服务端 README |
-| 客户端 | 新布局构建通过（2026-12-28）；**第一版下载 / 服务器 / 设置 / 更多已落地**（2026-12-29，四页假 DOM 自测 53/53）；内嵌 bin 构建通过（2026-12-30，非 clean exit 0，`XYL.exe` 约 105.67 MiB、内嵌 `rc.zip` 含 26 个 bin 文件）；**真实 GUI 点击/一键进服连接真实服务器/缺 bin 首次解包未实测**（留给用户；详见 [Client](Client) 与根 README §7） |
+| 客户端 | 新布局构建通过（2026-12-28）；**第一版下载 / 服务器 / 设置 / 更多已落地**（2026-12-29，四页假 DOM 自测 53/53）；内嵌 bin 构建通过（2026-12-30 23:35 最终重建，非 clean EXIT=0，`XYL.exe`=111,312,384 B、`rc.zip`=111,123,621 B、30 条目）；**插件运行时（首版）**：真实 XYL 启停 hello、优雅关闭、无残留、KV 状态目录已实测（无服务端/游戏）；嵌入路径 smoke 15/15 PASS（独立 harness，无 CEF）；**缺 bin 首次解包、CEF 插件、沙箱、崩溃重启、业务/UI 桥、真实 GUI 点击/一键进服未实测**（详见 [Client](Client)、[PLUGIN-SYSTEM](PLUGIN-SYSTEM) 与根 README §7） |
 | 回归测试 | `XingYu-Launcher-Server/tests/` 已入树（A1/A2 脚本副本 + `DIFFS.md` + 基线日志）；最近记录见 `tests/README.md`（R3b 终验 2026-12-25：A2 38 PASS、A1 465 PASS/0 FAIL/3 SKIP）；**A3 卸载/泄漏断言、插件单测、Web 协议套件与 CI 尚未入库/接入**（见 [Development](Development) 已知未做） |
 | 目标系统 | Windows 7 SP1 x64 起（开发与验证环境就是 Win7） |
 

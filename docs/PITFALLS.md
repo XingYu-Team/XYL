@@ -423,13 +423,13 @@ DSH 的 pwsh 工具把子进程放在 job 里，pwsh 退出（或异常）时连
 ### 12.1 大 RCDATA 不走 rc.exe + link.exe，改用链接后 UpdateResource 注入
 
 **设计取舍（源码注释口径）**
-运行库包（约 110MB 的 deflate ZIP）作为资源直接走 rc.exe + link.exe 体积/耗时都不合适。现行实现：`cmake/xyl_pack_bin.cmake` 把 `XYLData/bin` 打成 `build/xyl_rc/rc.zip`（deflate ZIP32，26 个文件），再由 `tools/xyl_resource_inject.cpp` 用 `UpdateResourceW` 写入 `XYL.exe` 的 RCDATA 101（type 10）；构建收尾的 `xyl_rc_embed`（自定义目标，不是 `POST_BUILD` 命令）调用 `cmake/xyl_pack_inject.cmake` 完成打包+注入，并用 `xyl_resource_inject.exe --check` 校验资源存在且以 `PK` 开头。
+运行库包（约 111MB 的 deflate ZIP）作为资源直接走 rc.exe + link.exe 体积/耗时都不合适。现行实现：`cmake/xyl_pack_bin.cmake` 把 `XYLData/bin` 打成 `build/xyl_rc/rc.zip`（deflate ZIP32；当前 30 条目 = bin 根 28 文件 + `locales` 2 个 pak，含插件运行时 `pkhost.exe`/`XingYu.Plugin.System.dll`），再由 `tools/xyl_resource_inject.cpp` 用 `UpdateResourceW` 写入 `XYL.exe` 的 RCDATA 101（type 10）；构建收尾的 `xyl_rc_embed`（自定义目标，不是 `POST_BUILD` 命令）调用 `cmake/xyl_pack_inject.cmake` 完成打包+注入，并用 `xyl_resource_inject.exe --check` 校验资源存在且以 `PK` 开头。
 
 **未确认**：本机是否曾因大资源走 rc+link 失败/超时没有留存记录；这里记录的是现有实现与注释依据，不把“必然失败”写成事实。
 
 **注意**
 - `rc.zip` 只含 `XYLData/bin` 的文件（相对 bin 根、无 `bin/` 前缀）；`WebUI`/`Tools`/`Config`/`.minecraft` 不在包内，所以当前**不是完整单文件分发**。
-- 产物同时保留 `XYLData/bin`（26 文件）；`XYL.exe` 只在 `bin` 目录不存在时解包，已存在则**不校验/不覆盖/不删除**；若 bin 已损坏或不完整，自动解包不会修复，需要重新安装/解压或先移除该目录再启动（运行期路径未实测）。
+- 产物同时保留 `XYLData/bin`（当前 bin 根 28 文件 + `locales` 2 个 pak）；`XYL.exe` 只在 `bin` 目录不存在时解包，已存在则**不校验/不覆盖/不删除**；若 bin 已损坏或不完整，自动解包不会修复，需要重新安装/解压或先移除该目录再启动（运行期路径未实测）。
 - 解包发生在 `wWinMain` 的 `SetDllDirectoryW`/`LoadLibraryExW` 之前，因此 `XYLData/bin` 缺失时连只读 CLI（`--version` 等）也会先写 `XYLData/bin`；只有 bin 已存在时“CLI 不写运行数据”才成立。
 
 ### 12.2 指纹只含“名字 + 大小 + mtime”，可能漏重打/漏注入（未确认）

@@ -13,6 +13,7 @@
 | `docs/PITFALLS.md` | 排障 | 历史踩坑记录（含 v1/v2 经验，持续补充） |
 | `docs/HANDOFF.md` | 维护者/对照 | **v0.1.1 历史归档**交接材料（v2 入口见根 README 与 `XingYu-Launcher-Server/README.md`） |
 | `docs/openapi/` | 实现者/集成方 | v2 OpenAPI 描述与校验脚本（派生文件；与 03 冲突以 03 为准） |
+| `docs/PLUGIN-SYSTEM.md` / `sdk/plugin/README.md` | 插件作者/维护者 | **客户端插件系统首版**：PluginKit v1 移植、out-of-process/C ABI、plugin.ini、构建、托管、安全边界与未实现项 |
 
 ## 页面清单
 

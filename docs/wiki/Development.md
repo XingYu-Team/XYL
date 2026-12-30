@@ -144,9 +144,10 @@ REM D:\Backup\dotnet-x64\dotnet.exe build\out-fdd\xyl_server.dll
 - **不要跨 DLL 传 `std::string`/STL 容器**（`/MT` 静态 CRT）。跨模块用 `XY::String` 或调用方缓冲区。
 - 只有 `XingYu.CEF.API` 链接 `libcef_dll_wrapper`；`XYL.exe` 不静态链接任何 XYL DLL、本身 CEF-free（运行时 `LoadLibraryExW` `XYLData\bin\XingYu.Main.dll`，CEF 子进程 `--type=` 同链；另以 `/MT` 静态链接 zlib 1.3.1，仅用于内嵌 bin 解包）。产物名/路径：`XYLData/bin/XingYu.Main.dll`、`XingYu.CEF.API.dll`、`XingYu.Logger.dll`、`XingYu.Core.dll`、`API.OS.dll`；根目录只有 `XYL.exe`（设计权威 `docs/CLIENT-LAYOUT.md` v2 §1/§2.2/§6）。
 - **内嵌 bin 包（2026-12-30）**：`XYLData/bin` 全部文件由 `xyl_rc_embed` 打包为 `build/xyl_rc/rc.zip` 并以 RCDATA 101 注入 `XYL.exe`；改 bin 内容会自动重打/注入（指纹=名字+大小+mtime；极端时间戳/替换 exe 场景可能漏检，见 `docs/PITFALLS.md`）。`XYL.exe` 内嵌包**只有 bin**，`WebUI`/`Tools`/`Config`/`.minecraft` 不内嵌；真实缺 bin 解包未实测。
+- **客户端插件运行时（首版，2026-12-30）**：`XYLData/bin/pkhost.exe` + `XingYu.Plugin.System.dll`（out-of-process，C ABI `pkPlugin*`/`PkEmbed*`）；插件放 `XYLData/Plugins/<id>/plugin.ini + dll`；首版不提供 CEF 集成；XYL 只做运行时托管（启动/停止/日志/状态），业务能力宿主桥/UI 桥/异步 UI→插件本地 RPC 未实现。详见 `docs/PLUGIN-SYSTEM.md` 与 `sdk/plugin/README.md`。
 - **所有 CEF 的 browser/frame 调用必须在 UI 线程**。从 raw 线程调用请走 `CefPostTask(TID_UI)`。
 - 改 `ui/` 后构建会由 `xyl_ui_sync` 同步到 `build\out\XYLData\WebUI`（每次 `cmake --build`；scheme 根为 `XYLData/WebUI`，host 仍 `ui`）；改 DOM 的 id/class 时同步更新 `src/cef/xyl_client.cpp` 的 `kAutoTestJs`。
 - 新增客户端路径/产物：DLL 与 CEF 运行时只进 `XYLData/bin`，前端只进 `XYLData/WebUI`，工具 jar 进 `XYLData/Tools`；路径统一走 `API.OS`（`XY::OS::BinDir()/WebUIDir()/ToolsDir()/ConfigDir()/ChromiumDataDir()`），不要自己拼 exe 路径。旧布局（`XY.*.dll` 在 exe 同级）不再使用；旧根目录产物由构建清理 target 处理（`build.cmd clean` 是旧布局升级的标准路径）。
 - 客户端只读 CLI（`--version`/`--help`/`--diagnose`，退出码 0/2）见 [Client](Client)「只读 CLI」；不要在 CLI 路径引入 CEF/窗口/网络/写运行数据。注意 `XYLData\bin` 缺失时 `XYL.exe` 会在加载 Main 前先解包内嵌 bin，因此“CLI 不写运行数据”只在 bin 已存在时成立。
 - **版本号硬编码（backlog）**：客户端 `0.1.0` 硬编码在三处——`src/main/xy_main.cpp`（CLI `kClientVersion`）、`src/main/xyl_command.cpp`（`ClientVersionString`）、`src/main/xyl_launch.cpp`（`launcher_version`）；服务端为 `0.2.0`。统一版本来源（单一常量/构建注入）列为后续项；新增客户端版本输出请复用其中一处，不要新增第四处。
-- 客户端模块与命令见 [Client](Client) 与 `docs/CLIENT-LAYOUT.md`（T01 已更新）。
+- 客户端模块与命令见 [Client](Client) 与 `docs/CLIENT-LAYOUT.md`。
