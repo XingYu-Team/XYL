@@ -1,5 +1,8 @@
 # 面板功能模块（Panel Features）
 
+> ⚠️ **v0.1 历史文档（已归档，仅作旧 C# 实现对照）**
+> 本文说明旧 C# 服务端（`src/server-cs/`，已 deprecated）的 `Features.cs` / `IFeature` 反射装配机制；v2 服务端已废弃该机制，面板功能以运行时插件交付。v2 机制与新增功能模板见 [Development](wiki/Development.md)、[Server](wiki/Server.md)、[Panel Features](wiki/Panel-Features.md)（设计基线 `D:\Backup\Docs\XingYu-Launcher\server\` 01/02/05）。以下内容不适用于 v2。
+>
 > 本文件说明 `src/server-cs` 内置 Web 面板的**功能模块机制**，以及如何新增/删除一个功能。
 > 面板页面全部内嵌（无 CDN、无外部资源），只依赖 `GET /assets/panel.css`。
 

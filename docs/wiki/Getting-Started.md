@@ -71,7 +71,7 @@ build.cmd
 
 | 产物（相对 `build\out\`） | 作用 |
 |---|---|
-| `XYL.exe`（根目录唯一产物） | 薄壳，不含 CEF；运行时加载 `XYLData\bin\XingYu.Main.dll`（CEF 子进程 `--type=` 同链） |
+| `XYL.exe`（根目录唯一产物） | 薄壳，不含 CEF；运行时加载 `XYLData\bin\XingYu.Main.dll`（CEF 子进程 `--type=` 同链）；另内嵌 `XYLData\bin` 的 26 个文件（RCDATA 101），`bin` 缺失时启动前解包（见下） |
 | `XYLData\bin\XingYu.Main.dll` | 窗口、`/xyl/*` 命令、启动流程、版本解析、只读 CLI |
 | `XYLData\bin\XingYu.CEF.API.dll` | 唯一链接 `libcef_dll_wrapper` 的模块 |
 | `XYLData\bin\XingYu.Core.dll` | JSON、`XY::String` |
@@ -83,6 +83,7 @@ build.cmd
 | `XYLData\Plugins\` | 预留空目录（不实现插件系统、不产占位 DLL） |
 | `XYLData\Config\`、`XYLData\Chromium\`、`.minecraft\` | 配置/日志、CEF 数据（原 ChromiumData）、游戏根（保持在 exe 同级） |
 
+> **内嵌运行时（2026-12-30）**：`XYL.exe`（110,801,408 B）内嵌 `XYLData/bin` 的 26 个文件（deflate ZIP32，RCDATA 101，`build/xyl_rc/rc.zip`=110,612,508 B），`XYLData\bin` 缺失时在加载 Main 之前解包；**`WebUI`/`Tools`/`Config`/`.minecraft` 不在包内，当前不是完整单文件分发**；真实缺 bin 解包未实测（留给用户/独立验证）。详见 `docs/CLIENT-LAYOUT.md` §1/§6。
 > **改了 `ui/` 记得重新构建**：`ui/` 由独立 ALL 目标 `xyl_ui_sync` 复制到 `build\out\XYLData\WebUI`（每次 `cmake --build` 都会同步；只改 ui 无需重新链接 `XYL.exe`，但不要指望不构建就生效）。
 > **旧布局升级**（≤v0.1.0：`XY.*.dll`/CEF 运行时/`ui/` 在 exe 同级）：用 `build.cmd clean` 重建；构建期会白名单清理旧根目录产物，`ChromiumData` 自动 best-effort 改名为 `Chromium`，`.minecraft` 不动（详见 `docs/CLIENT-LAYOUT.md` §8）。
 
@@ -102,7 +103,7 @@ XYL/                        源码
 │  ├─ server/               [deprecated] 旧 C++ 服务端（0.1.0，默认不构建）
 │  └─ server-cs/            [deprecated] 旧 C# 服务端（ASP.NET Core，不再维护；归档见 HANDOFF）
 ├─ docs/                    契约与踩坑（本 Wiki 的源）
-├─ third_party/             authlib-injector.jar
+├─ third_party/             authlib-injector.jar、zlib/（zlib 1.3.1，静态链接，见 LICENSE）
 └─ build/、XingYu-Launcher-Server/build/   构建产物（不入库）
 
 <v2 服务端 exe 目录>/
@@ -114,7 +115,7 @@ XYL/                        源码
 └─ users.json / skins.json / backups/ / cache/ / audit.jsonl / plugins-state.json …（04 §2）
 
 <客户端 exe 目录>/
-├─ XYL.exe                  根目录唯一构建产物（薄壳）
+├─ XYL.exe                  根目录唯一构建产物（薄壳 + 内嵌 bin 的 rc.zip/RCDATA 101）
 ├─ XYLData/
 │  ├─ Config/               client.json / server.txt / logs/（xyl.log、cef.log）
 │  ├─ bin/                  XingYu.*.dll、API.OS.dll、*.manifest、CEF 运行时（libcef.dll/locales/…）

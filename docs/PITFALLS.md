@@ -414,6 +414,30 @@ DSH 的 pwsh 工具把子进程放在 job 里，pwsh 退出（或异常）时连
 **适用范围**
 所有用 DSH pwsh 工具启动长任务（>30s）的场景。
 
+---
 
+## 12. 内嵌运行时包（RCDATA 101 / rc.zip）：构建与首次解包
 
+> 2026-12-30 内嵌 bin 增量的经验/约束。**构建与静态核对**已做；**真实缺 bin 首次解包尚未执行**（留给用户/独立验证），下列不称运行期已验证。
 
+### 12.1 大 RCDATA 不走 rc.exe + link.exe，改用链接后 UpdateResource 注入
+
+**设计取舍（源码注释口径）**
+运行库包（约 110MB 的 deflate ZIP）作为资源直接走 rc.exe + link.exe 体积/耗时都不合适。现行实现：`cmake/xyl_pack_bin.cmake` 把 `XYLData/bin` 打成 `build/xyl_rc/rc.zip`（deflate ZIP32，26 个文件），再由 `tools/xyl_resource_inject.cpp` 用 `UpdateResourceW` 写入 `XYL.exe` 的 RCDATA 101（type 10）；构建收尾的 `xyl_rc_embed`（自定义目标，不是 `POST_BUILD` 命令）调用 `cmake/xyl_pack_inject.cmake` 完成打包+注入，并用 `xyl_resource_inject.exe --check` 校验资源存在且以 `PK` 开头。
+
+**未确认**：本机是否曾因大资源走 rc+link 失败/超时没有留存记录；这里记录的是现有实现与注释依据，不把“必然失败”写成事实。
+
+**注意**
+- `rc.zip` 只含 `XYLData/bin` 的文件（相对 bin 根、无 `bin/` 前缀）；`WebUI`/`Tools`/`Config`/`.minecraft` 不在包内，所以当前**不是完整单文件分发**。
+- 产物同时保留 `XYLData/bin`（26 文件）；`XYL.exe` 只在 `bin` 目录不存在时解包，已存在则**不校验/不覆盖/不删除**；若 bin 已损坏或不完整，自动解包不会修复，需要重新安装/解压或先移除该目录再启动（运行期路径未实测）。
+- 解包发生在 `wWinMain` 的 `SetDllDirectoryW`/`LoadLibraryExW` 之前，因此 `XYLData/bin` 缺失时连只读 CLI（`--version` 等）也会先写 `XYLData/bin`；只有 bin 已存在时“CLI 不写运行数据”才成立。
+
+### 12.2 指纹只含“名字 + 大小 + mtime”，可能漏重打/漏注入（未确认）
+
+`cmake/xyl_pack_inject.cmake` 用 `bin` 内文件的名字、大小、mtime（UTC）生成指纹：指纹变化才重打 `rc.zip`。注入判定还看 `build/xyl_rc/injected.stamp`、`XYL.exe` 是否小于 10MB、`rc.zip` 是否比 stamp 新。
+
+因此以下场景**可能**漏重打/漏注入（未复现，标注未确认）：文件被替换为同大小同 mtime、极端时间戳；或 `XYL.exe` 被替换成 >10MB 的未注入版本而 stamp 又比 `rc.zip` 新。遇到“改了 bin 但内嵌资源没变/内嵌资源不见了”，先排除指纹误判；文档层建议用 `build.cmd clean` 重建或检查/删除 `build/xyl_rc` 后重构建（不要在不确认的情况下删除用户 `XYLData`/`.minecraft`）。
+
+### 12.3 zlib 目录不要裁剪：保留 LICENSE 与完整头文件
+
+`third_party/zlib` 是 zlib 1.3.1 的**完整分发**，`XYL.exe` 以 `/MT` 静态链接（`xyl_zlib` 只编清单中的 .c，不产生运行时 DLL）。不要为了“只编 10 个 .c”而删掉 `LICENSE`、`ChangeLog`、`README`、`gzguts.h`、`zconf.h` 等未被直接编译的文件——许可证与来源记录必须保留，后续维护/重新生成也依赖完整目录。许可证文本见 `third_party/zlib/LICENSE`。

@@ -7,7 +7,7 @@ C++17 + CEF 109。UI 是普通 HTML/CSS/JS，通过自定义协议 `xyl-app://` 
 
 | 模块 | 位置 | 职责 |
 |---|---|---|
-| `XYL.exe` | 根目录（唯一构建产物） | 薄壳：`wWinMain` 计算 exe 目录 → `SetDllDirectoryW(<exe>\XYLData\bin)` → `LoadLibraryExW(<exe>\XYLData\bin\XingYu.Main.dll, NULL, LOAD_WITH_ALTERED_SEARCH_PATH)` → `GetProcAddress("xylmain_run")` → 调用。**不静态链接任何 XYL DLL、不含 CEF**；CEF 子进程以 `XYL.exe --type=...` 重入同一链 |
+| `XYL.exe` | 根目录（唯一构建产物） | 薄壳：`wWinMain` 计算 exe 目录 →（`XYLData\bin` 缺失时先从内嵌 RCDATA 101 解包）→ `SetDllDirectoryW(<exe>\XYLData\bin)` → `LoadLibraryExW(<exe>\XYLData\bin\XingYu.Main.dll, NULL, LOAD_WITH_ALTERED_SEARCH_PATH)` → `GetProcAddress("xylmain_run")` → 调用。**不静态链接任何 XYL DLL、不含 CEF**（另以 `/MT` 静态链接 zlib 1.3.1 仅用于解包）；CEF 子进程以 `XYL.exe --type=...` 重入同一链 |
 | `XingYu.Main.dll`（原 `XY.Main.dll`） | `XYLData/bin/` | 窗口、`/xyl/*` 命令、启动流水线、版本 JSON 解析、只读 CLI |
 | `XingYu.CEF.API.dll`（原 `XY.CEF.API.dll`） | `XYLData/bin/` | **唯一**链接 `libcef_dll_wrapper` 的模块（app/client/scheme/rpc/窗口控制） |
 | `XingYu.Core.dll`（原 `XY.Core.dll`） | `XYLData/bin/` | `XY::String`、JSON 解析 |
@@ -25,7 +25,7 @@ C++17 + CEF 109。UI 是普通 HTML/CSS/JS，通过自定义协议 `xyl-app://` 
 
 ```text
 <安装目录>/
-  XYL.exe                      根目录唯一构建产物（薄壳）
+  XYL.exe                      根目录唯一构建产物（薄壳 + 内嵌 bin 的 rc.zip/RCDATA 101；缺 bin 时首次解包）
   XYLData/
     Config/                    client.json、logs/xyl.log、cef.log（路径不变）
     bin/                       XingYu.Main.dll、XingYu.CEF.API.dll、API.OS.dll、XingYu.Logger.dll、XingYu.Core.dll、
@@ -95,6 +95,14 @@ C++17 + CEF 109。UI 是普通 HTML/CSS/JS，通过自定义协议 `xyl-app://` 
 - **设置 / 更多**：设置页新增「数据与目录」（`/xyl/diag/info` + `/xyl/open-config-dir`、`/xyl/open-game-dir`、`/xyl/open-log-dir`）、「游戏启动」摘要（`/xyl/settings/get` 的 Java/内存/分辨率）、「网络与下载（当前行为）」只读说明；更多页新增「关于」与配置/游戏目录快捷打开。**无更新检查、无反馈入口、无诊断 zip**。
 - **验证边界（2026-12-29）**：`build.cmd` 构建通过（exit 0）；下载/服务器/设置/更多四页 UI 假 DOM 自测复跑 **53/53** 通过（此前回报 49/49 为旧脚本口径）；**真实 GUI/点击/一键进服连接真实服务器未实测**（留给用户）。
 
+## 内嵌运行时包（2026-12-30）
+
+> 设计权威：[docs/CLIENT-LAYOUT.md](../CLIENT-LAYOUT.md) §1 / §2.2 / §6；验证边界见 §7/§9。
+
+- **构建**：`XYL.exe` 内嵌 `XYLData/bin` 的 26 个文件（RCDATA 101、deflate ZIP32；`build/xyl_rc/rc.zip`=110,612,508 B，`out/XYL.exe`=110,801,408 B，2026-12-30 非 clean `build.cmd` exit 0）；`XYL.exe` 以 `/MT` 静态链接 zlib 1.3.1（见 `third_party/zlib/LICENSE`）仅用于解包，不新增运行 DLL。构建仍照常产出 `XYLData/bin`（26 文件）。
+- **运行**：`wWinMain` 在 `SetDllDirectoryW` / `LoadLibraryExW` 之前检查 `<exe>\XYLData\bin`；目录不存在时从 RCDATA 101 解包（临时目录 + 原子改名，失败不留半成品）；已存在则跳过（不校验/不覆盖/不删除）。**只读 CLI 的“不写运行数据”只在 bin 已存在时成立**：bin 缺失时即使 `--version`/`--diagnose` 也会先解包 bin。
+- **边界**：内嵌包**只有 bin**；`WebUI`/`Tools`/`Config`/`.minecraft` 不在包内，**当前还不是完整单文件分发**；**真实缺 bin 自动解包、真实 GUI/CEF/UI 未实测**（留给用户/独立验证）。
+
 ## 启动流水线（做了哪些"不那么显然"的事）
 
 1. **单实例互斥**：`Local\XYL-SingleInstance-<hash>`，第二次启动会激活已有窗口后退出。
@@ -119,7 +127,7 @@ C++17 + CEF 109。UI 是普通 HTML/CSS/JS，通过自定义协议 `xyl-app://` 
 
 ## 只读 CLI（自动化/排障）
 
-`XYL.exe` 在（动态加载 `XingYu.Main.dll` 之后的）日志初始化、CEF 子进程分流、单实例互斥与窗口创建**之前**解析只读命令并退出：**不加载 CEF、不建窗口、不联网、不写运行数据**（只读取 exe 路径与 `XYLData/bin/libcef.dll` 文件版本）；无参数/非选项参数（如拖入的文件路径）保持原 GUI 行为；CEF 子进程的 `--type=...` 参数直接放行。
+`XYL.exe` 在（动态加载 `XingYu.Main.dll` 之后的）日志初始化、CEF 子进程分流、单实例互斥与窗口创建**之前**解析只读命令并退出：**不加载 CEF、不建窗口、不联网、不写运行数据**（只读取 exe 路径与 `XYLData/bin/libcef.dll` 文件版本；前提是 `XYLData\bin` 已存在——缺失时会先解包内嵌 bin，见「内嵌运行时包」）；无参数/非选项参数（如拖入的文件路径）保持原 GUI 行为；CEF 子进程的 `--type=...` 参数直接放行。
 
 | 命令 | stdout | 退出码 |
 |---|---|---|

@@ -1,5 +1,8 @@
 # 安全配置与部署（XYL Server）
 
+> ⚠️ **v0.1 历史文档（已归档，仅作旧 C# 实现对照）**
+> 本文描述旧 C# 服务端（`src/server-cs/`，Kestrel，已 deprecated）的安全配置与部署；v2 服务端（`XingYu-Launcher-Server/`，自研 Web 层）的安全能力、部署与残余风险见 [Security & Deployment](wiki/Security-and-Deployment.md)（设计基线 `D:\Backup\Docs\XingYu-Launcher\server\06-deployment.md`）。以下内容不适用于 v2。
+>
 > 面向部署者。内置自检页 `/admin/security` 会把本文每一项的实际状态标成 `ok` / `warn` / `err`。
 
 ## 1. 已实现的安全能力

@@ -82,7 +82,8 @@ build.cmd clean
 
 - **默认不构建旧 C++ 服务端**：`build.cmd` 显式传 `-DXYL_BUILD_SERVER=OFF`，顶层 `CMakeLists.txt` 的默认值也是 `OFF`；仅显式 `-DXYL_BUILD_SERVER=ON` 才构建 `src/server/`（会打印 deprecation 警告，不再推荐）。
 - **产物（v2 新布局）**：`build/out/XYL.exe`（根目录唯一产物，不是 `xyl_client.exe`）；`build/out/XYLData/bin/` 下为 `XingYu.Main.dll` / `XingYu.CEF.API.dll` / `XingYu.Logger.dll` / `XingYu.Core.dll` / `API.OS.dll` + 各自 `.manifest` + CEF 运行时（`libcef.dll`、`*.pak`、`locales/` 等）；前端在 `XYLData/WebUI/`；内置 jar 在 `XYLData/Tools/authlib-injector.jar`；`XYLData/Plugins/` 为空预留目录。
-- **加载链**：`XYL.exe` 不静态链接任何 XYL DLL——`wWinMain` 计算 exe 目录 → `SetDllDirectoryW(<exe>\XYLData\bin)` → `LoadLibraryExW(<exe>\XYLData\bin\XingYu.Main.dll, NULL, LOAD_WITH_ALTERED_SEARCH_PATH)` → `GetProcAddress("xylmain_run")` → 调用；CEF 子进程以 `XYL.exe --type=...` 重入同一链。详见 `docs/CLIENT-LAYOUT.md` §2.2。
+- **加载链**：`XYL.exe` 不静态链接任何 XYL DLL——`wWinMain` 计算 exe 目录 →（`XYLData\bin` 缺失时先从内嵌 RCDATA 101 解包）→ `SetDllDirectoryW(<exe>\XYLData\bin)` → `LoadLibraryExW(<exe>\XYLData\bin\XingYu.Main.dll, NULL, LOAD_WITH_ALTERED_SEARCH_PATH)` → `GetProcAddress("xylmain_run")` → 调用；CEF 子进程以 `XYL.exe --type=...` 重入同一链。`XYL.exe` 另以 `/MT` 静态链接 zlib 1.3.1（仅解包用，不新增运行时 DLL）。详见 `docs/CLIENT-LAYOUT.md` §2.2。
+- **内嵌运行时（2026-12-30）**：非 clean `build.cmd` exit 0；`build/out/XYL.exe`=110,801,408 B；内嵌 `build/xyl_rc/rc.zip`=110,612,508 B（26 个 bin 文件、全部 deflate，RCDATA 101）；`XYLData/bin` 保持 26 文件，`Config`/`.minecraft`/`ui` 未改。`wWinMain` 在 `SetDllDirectoryW` 之前对缺失的 `XYLData\bin` 做首次解包（已存在则跳过）；**缺 bin 自动解包真机路径未执行**。
 - **ui 同步**：独立 ALL 目标 `xyl_ui_sync` 每次 `cmake --build build` 把 `ui/` 同步到 `build/out/XYLData/WebUI/`（不再输出 `build/out/ui/`）；scheme 根为 `XYLData/WebUI`，URL host 仍 `ui`。只改 ui 后无需重新链接 `XYL.exe`。
 - **旧布局清理**：构建期 custom target 按白名单删除 `build/out/` 根目录旧产物（旧 `XY*.dll`、`libcef.dll`、`*.pak`、`locales/`、`ui/`、`authlib-injector.jar` 等），避免根目录旧 `libcef.dll` 抢先加载；**绝不删** `.minecraft`、`XYLData/Config`、`XYLData/ChromiumData`、`cache`、`server.log`、`users.json`。旧布局升级请用 `build.cmd clean`。
 - **include 路径**：`src/cef/CMakeLists.txt` 已把 `../main` 加入 include（`xyl_app.cpp` 需要 `xyl_host.h`），不再依赖 `build.cmd` 手工设置 `INCLUDE`。
@@ -92,7 +93,7 @@ build.cmd clean
 
 ## 2b. 命令行 / 自动化（只读 CLI）
 
-`XYL.exe` 提供只读 CLI：在日志初始化、CEF 子进程分流、单实例互斥与窗口创建**之前**解析并退出；不加载 CEF、不建窗口、不联网、不写运行数据（只读取 exe 路径与 `libcef.dll` 文件版本）。适合安装器探测、排障与自动化采集。
+`XYL.exe` 提供只读 CLI：在日志初始化、CEF 子进程分流、单实例互斥与窗口创建**之前**解析并退出；不加载 CEF、不建窗口、不联网、不写运行数据（只读取 exe 路径与 `libcef.dll` 文件版本）。适合安装器探测、排障与自动化采集。**注意**：`XYLData\bin` 缺失时，`XYL.exe` 会在加载 Main 之前先解包内嵌 bin；因此“不写运行数据”只在 bin 已存在时成立（见《内嵌运行时》说明）。
 
 ```text
 XYL.exe --version       -> stdout: "XYL 0.1.0"（格式 XYL <version>），exit 0
@@ -200,7 +201,7 @@ v2 服务端在 **`/api/yggdrasil/`** 前缀下实现 Yggdrasil 与 authlib-inje
 - **版本号**：客户端 CMake 项目版本仍为 0.1.0，服务端为 0.2.0，尚无统一版本来源。**已知硬编码三处**：`src/main/xy_main.cpp`（CLI `kClientVersion`）、`src/main/xyl_command.cpp`（`ClientVersionString`）、`src/main/xyl_launch.cpp`（`launcher_version`）均为 `0.1.0`；统一版本来源（单一常量/构建注入）列为 backlog。
 - **多副本**：单实例互斥按 exe 目录 + 用户名区分；**多副本误杀已修（R2-B1）**——退出清理不再按映像名杀全部 `XYL.exe`，只终止从自身 PID 扩展出的后代中与当前 exe 同映像的进程（保留清理本副本 CEF 子进程，不误杀其它目录副本与 java 游戏进程）。
 - 旧客户端 / 旧服务端不兼容（见 §6）。
-- **客户端第一版验证边界（2026-12-29）**：`build.cmd` 构建通过（exit 0）；下载/服务器/设置/更多四页 UI 假 DOM 自测复跑 **53/53** 通过（此前回报 49/49 为旧脚本口径）；**真实 GUI 点击与一键进服连接真实服务器未实测**（运行测试留给用户）。本节页面/能力按源码与该自测口径记录，不构成真机通过声明。
+- **客户端第一版验证边界（2026-12-29）**：`build.cmd` 构建通过（exit 0）；下载/服务器/设置/更多四页 UI 假 DOM 自测复跑 **53/53** 通过（此前回报 49/49 为旧脚本口径）；**真实 GUI 点击、一键进服连接真实服务器与缺 bin 首次解包未实测**（运行测试留给用户）。本节页面/能力按源码与该自测口径记录，不构成真机通过声明。
 
 ## 8. 关键环境事实（务必知道）
 

@@ -75,7 +75,7 @@ v2 服务端设计基线（权威）：`D:\Backup\Docs\XingYu-Launcher\server\00
 | 面板功能 | 37 个（由 7 个 `feat.*` 插件经 `ctx.Feature()` 登记；`/api/v1/admin/features` 返回 37 条） |
 | 服务端 | v2（v0.2.0）；9 个插件包由宿主装载（`platform` / `panelcore` + 7 个 `feat.*`）；构建/发布与最近验证记录以 `XingYu-Launcher-Server/README.md` 与根 `README.md` 为准 |
 | 服务端构建 | `build-server.cmd` 默认自包含；开发/多开用 `build-server.cmd fdd` → `build/out-fdd`（不替代发布）；本机构建环境与已知 CLR 偶发错误见服务端 README |
-| 客户端 | 新布局构建通过（2026-12-28）；**第一版下载 / 服务器 / 设置 / 更多已落地**（2026-12-29，四页假 DOM 自测 53/53）；**真实 GUI 点击/一键进服连接真实服务器未实测**（留给用户；详见 [Client](Client) 与根 README §7） |
+| 客户端 | 新布局构建通过（2026-12-28）；**第一版下载 / 服务器 / 设置 / 更多已落地**（2026-12-29，四页假 DOM 自测 53/53）；内嵌 bin 构建通过（2026-12-30，非 clean exit 0，`XYL.exe` 约 105.67 MiB、内嵌 `rc.zip` 含 26 个 bin 文件）；**真实 GUI 点击/一键进服连接真实服务器/缺 bin 首次解包未实测**（留给用户；详见 [Client](Client) 与根 README §7） |
 | 回归测试 | `XingYu-Launcher-Server/tests/` 已入树（A1/A2 脚本副本 + `DIFFS.md` + 基线日志）；最近记录见 `tests/README.md`（R3b 终验 2026-12-25：A2 38 PASS、A1 465 PASS/0 FAIL/3 SKIP）；**A3 卸载/泄漏断言、插件单测、Web 协议套件与 CI 尚未入库/接入**（见 [Development](Development) 已知未做） |
 | 目标系统 | Windows 7 SP1 x64 起（开发与验证环境就是 Win7） |
 

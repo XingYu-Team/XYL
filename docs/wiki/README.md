@@ -8,10 +8,11 @@
 | `docs/wiki/` | 使用者 / 新加入的开发者 | 上手、架构、功能索引、运维、排障 |
 | `docs/API.md` | 实现者/对照 | **v0.1 历史**字段契约（归档；顶部有 v2 差异横幅） |
 | `D:\Backup\Docs\XingYu-Launcher\server\03-api-contract.md` | 实现者/集成方 | **v2 契约权威**（A/B 级；配套 00–07 设计基线） |
-| `docs/PANEL.md` | 实现者 | 面板模块机制与新增功能模板 |
-| `docs/SECURITY.md` | 部署者 | 安全能力、反代示例、残余风险 |
-| `docs/PITFALLS.md` | 排障 | 历史踩坑记录 |
-| `docs/HANDOFF.md` | 维护者 | 当前进度与已知遗留 |
+| `docs/PANEL.md` | 实现者/对照 | **v0.1 历史**：旧 C# 面板模块机制（已归档；v2 见 [Development](Development) 与 [Panel Features](Panel-Features)） |
+| `docs/SECURITY.md` | 部署者/对照 | **v0.1 历史**安全说明（已归档；v2 见 [Security & Deployment](Security-and-Deployment)） |
+| `docs/PITFALLS.md` | 排障 | 历史踩坑记录（含 v1/v2 经验，持续补充） |
+| `docs/HANDOFF.md` | 维护者/对照 | **v0.1.1 历史归档**交接材料（v2 入口见根 README 与 `XingYu-Launcher-Server/README.md`） |
+| `docs/openapi/` | 实现者/集成方 | v2 OpenAPI 描述与校验脚本（派生文件；与 03 冲突以 03 为准） |
 
 ## 页面清单
 
@@ -53,6 +54,7 @@ git push
 ## 更新约定
 
 - 功能清单（37 个）以运行时 `GET /api/v1/admin/features` 为准；**新增功能后记得同步
-  `Panel-Features.md`**，但不要把断言数、功能数这类易漂移的数字散写在多个页面里。
-- 断言数只写在 `Home.md` 的「当前状态」一处，改测试后同步那一处即可。
+  `Panel-Features.md`**，但不要把断言数、测试通过数、版本、功能数这类易漂移的数字散写在多个页面里。
+- 易漂移数字以运行时与测试脚本/原始记录为权威（如 `XingYu-Launcher-Server/tests/README.md` 与 `baseline/`）；`Home.md` 的「当前状态」只做摘要并注明证据入口，改测试/实现后同步摘要即可。
 - 排障页只写**实际踩过**的坑，并标注是环境问题还是代码问题。
+- 当前态文档与历史归档要显式区分：历史文件加归档横幅/表内标注，当前入口指向 v2 权威源。
