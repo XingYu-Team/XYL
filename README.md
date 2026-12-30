@@ -10,11 +10,13 @@ C++17 / MSVC2019 / CMake+Ninja / CEF 109。分为**服务端**与**客户端**�
 >
 > 目标环境：**Windows 7 SP1 x64**（本机实测环境）；构建产物只支持 Release（CEF 分发包缺 `Debug/libcef.lib`）。
 
+> AI/子代理协作前请先读 [AI-Team工作准则.md](AI-Team工作准则.md)。
+
 ## 公开须知（必读）
 
 - **管理员口令**：v2 服务端**没有出厂默认口令**。首次启动时若 `server.json` 未配置 `adminPassword` / `adminPasswordFile`，会生成随机管理员口令，写入 `admin.password`（收紧权限）并**只在启动日志显示一次**；请立即保存并限制文件权限。旧版服务端曾使用公开的出厂测试口令，已废弃。
 - **面板默认只监听 `127.0.0.1`。** 对外提供服务请启用 v2 的 HTTPS 或在其前方加 HTTPS 反向代理（见 Wiki 的 *Security & Deployment* 页）。
-- **第三方组件**：`third_party/authlib-injector.jar` 为独立的第三方项目，遵循其自带的 **AGPLv3**（见 jar 内 `META-INF/licenses/`）；本项目仅将其作为可选运行时组件原样分发，不修改其源码。构建后该 jar 位于客户端产物 `XYLData/Tools/authlib-injector.jar`（第三方启动器可自备 jar，见 `docs/wiki/Third-Party-Launchers.md`）。本项目自身代码按 **BSD-3-Clause** 授权（见 [LICENSE](LICENSE)）。
+- **第三方组件**：`third_party/authlib-injector.jar` 为独立的第三方项目，遵循其自带的 **AGPLv3**（见 jar 内 `META-INF/licenses/`）；本项目仅将其作为可选运行时组件原样分发，不修改其源码。构建后该 jar 位于客户端产物 `XYLData/Tools/authlib-injector.jar`（第三方启动器可自备 jar，见 `docs/wiki/Third-Party-Launchers.md`）。`third_party/zlib/`（zlib 1.3.1，zlib License，见 `third_party/zlib/LICENSE`）以 `/MT` 静态链接进 `XYL.exe`，仅用于首次解包内嵌运行时，不产生运行时 DLL。本项目自身代码按 **BSD-3-Clause** 授权（见 [LICENSE](LICENSE)）。
 - 本项目**不提供任何游戏资源**，也不包含任何 Minecraft 版权文件；运行所需的 jar / libraries / assets 由使用者自行从官方渠道获取。
 
 完整文档（构建、协议、部署、踩坑记录）见 **`XingYu-Team/XYL` 的 Wiki**：<https://github.com/XingYu-Team/XYL/wiki>；服务端 v2 的架构与契约见 `D:\Backup\Docs\XingYu-Launcher\server\`（00–07）与 `XingYu-Launcher-Server/README.md`。
@@ -40,18 +42,18 @@ src/
   cef/                    XingYu.CEF.API.dll —— CEF 封装（app/client/scheme/rpc + 窗口控制）
                           ★ 唯一链接 libcef_dll_wrapper 的模块
   main/                   XingYu.Main.dll   —— 业务编排（无边框窗口、启动器、MC 依赖与启动、只读 CLI）
-  client/                 XYL.exe           —— 极薄入口壳（只有 wWinMain；运行时加载 XingYu.Main.dll）
+  client/                 XYL.exe           —— 极薄入口壳（运行时加载 XingYu.Main.dll）+ 内嵌 bin 首次解包（zlib 静态）
   server/                 [deprecated] 旧 C++ 服务端（0.1.0，根路径 /authserver；默认不再构建）
   server-cs/              [deprecated] 旧 C# 服务端（ASP.NET Core；不再维护）
 ui/                       前端：index.html / style.css / app.js / i18n.js / i18n/{zh-CN,en}.json
-third_party/              authlib-injector.jar
+third_party/              authlib-injector.jar、zlib/（zlib 1.3.1，静态链接；见 third_party/zlib/LICENSE）
 CEF-109-Windows64/        CEF 二进制分发（x64，Release）
 ```
 
 ### 客户端产物布局（`build/out/`，v2 新布局）
 
 ```
-XYL.exe                      根目录唯一构建产物（薄壳；运行时动态加载 XYLData\bin\XingYu.Main.dll）
+XYL.exe                      根目录唯一构建产物（薄壳 + 内嵌 XYLData\bin 的 rc.zip/RCDATA 101；缺 bin 时首次启动解包；运行时动态加载 XYLData\bin\XingYu.Main.dll）
 XYLData/
   Config/                    配置 + logs/xyl.log、cef.log（路径不变；运行时生成）
   bin/                       XingYu.Main.dll、XingYu.CEF.API.dll、API.OS.dll、XingYu.Logger.dll、XingYu.Core.dll、
@@ -63,6 +65,8 @@ XYLData/
 .minecraft/                  游戏数据 versions/libraries/assets/instances（保持在 exe 同级不动）
 ```
 
+> **内嵌运行时（2026-12-30 构建口径）**：`XYL.exe` 内嵌 `XYLData/bin` 的 26 个文件（deflate ZIP32，资源 RCDATA 101），用于 `XYLData\bin` 缺失时的首次解包；`XYLData/WebUI`、`Tools`、`Config`、`.minecraft` **不在内嵌包内**。正常构建仍产出 `XYLData/bin`；启动时 bin 已存在则直接跳过（不校验/不覆盖/不删除）。**首次缺 bin 自动解包的真机路径尚未执行（留给用户/独立验证）**。
+>
 > 旧布局（≤v0.1.0：`XY.*.dll` + CEF 运行时 + `ui/` + `authlib-injector.jar` 在 exe 同级）已废弃；**建议 `build.cmd clean` 重建**。构建期清理 target 按白名单删除旧根目录产物，`ChromiumData→Chromium` 做 best-effort 自动重命名，`.minecraft` 不动；详见 `docs/CLIENT-LAYOUT.md` §8。`XYLData/Plugins` 与 `XingYu.Plugin.System.dll` 仅预留。
 
 v2 服务端产物布局（`XingYu-Launcher-Server/build/out/`）：`xyl_server.exe` + `XingYu.*.dll` + 运行时 + `wwwroot/` + `plugins/`（9 包）+ `server.example.json` / `LICENSE` / `README`。

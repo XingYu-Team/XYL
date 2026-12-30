@@ -1,14 +1,13 @@
 # Panel Features（37 个面板功能）
 
-面板采用「**一个功能 = 一个文件 + 反射自动装配**」的架构。新增功能不需要改任何既有文件
-（不加 switch、不改导航表），所以多人/多 agent 并行开发天然无冲突。
+> 适用于 **v2 服务端**（`XingYu-Launcher-Server/`，v0.2.0）。面板功能以**运行时插件包**交付：9 个包（`platform` / `panelcore` + 7 个 `feat.*`），每个功能在所属插件的 `Register(ctx)` 里用 `ctx.Feature(id, title, href?)` 登记，路由/页面用 `ctx.Route` / `ctx.Page`；跨插件取数走 `ctx.Resolve<T>()`。页面是插件包内 `pages/*.html` 完整 HTML，宿主做 `{{var}}`（转义）/ `{{raw:var}}`（不转义）替换，导航由 `panel.js` 读 `/panel/nav` 渲染。
+> 旧 C# 服务端的「一个功能 = 一个文件 + 反射自动装配」机制已废弃，历史说明见 `docs/PANEL.md`（归档）。
 
-运行时以 `GET /api/v1/admin/features` 为准（返回 `{count, features:[{id,title}]}`）。
-新增功能的方法见 [Development](Development)。
+运行时以 `GET /api/v1/admin/features` 为准；新增功能的方法见 [Development](Development)，架构依据见设计基线 01/02。
 
 ---
 
-## 账号与访问（7）
+## 账号与访问（8）
 
 | 功能 id | 名称 | 页面 | 做什么 |
 |---|---|---|---|
@@ -19,6 +18,7 @@
 | `bans` | 封禁管理 | `/admin/bans` | 保留账号、禁止登录、带原因与到期；封禁时同时踢下线 |
 | `bansx` | 封禁检索 | `/admin/bansx` | 封禁表的搜索/状态筛选/CSV；额外识别**孤儿封禁**（账号已删）与**大小写不一致**（这类封禁永远拦不到登录） |
 | `messages` | 站内信 | `/admin/messages`、`/user/messages` | 管理员定向/群发给玩家；用户侧只能看自己的（用户名只从令牌推导，跨用户读取一律 404） |
+| `userskin` | 皮肤自助上传 | `/admin/skinupload`、`/user/skin` | 玩家自己传皮肤。**默认关闭**；用户名只从令牌推导；1MB 闸门；每日次数可配 |
 
 ---
 
@@ -35,14 +35,13 @@
 
 ---
 
-## 内容与皮肤（4）
+## 内容与皮肤（3）
 
 | 功能 id | 名称 | 页面 | 做什么 |
 |---|---|---|---|
 | `notices` | 公告栏 | `/admin/notices`、公开 `/notice` | 对玩家说话的渠道；服务端直出、纯文本、严格转义 |
 | `skins` | 皮肤管理 | `/admin/skins` | 管理员上传/删除玩家皮肤；接入 Yggdrasil `textures` 属性 |
 | `skinpool` | 皮肤批处理 | `/admin/skinpool` | zip 批量导入/导出、默认皮肤池、一键给无皮肤账号应用默认 |
-| `userskin` | 皮肤自助上传 | `/admin/skinupload`、`/user/skin` | 玩家自己传皮肤。**默认关闭**；用户名只从令牌推导；1MB 闸门；每日次数可配 |
 
 ---
 
@@ -96,7 +95,8 @@
 
 ## 共同约定
 
-- **鉴权**：所有 `/api/v1/admin/*` 首行 `Program.RequireAdmin`；`/admin/*` 页面本身不含数据，内容由前端带 Bearer 取回。
+- **鉴权**：管理接口用 `Resolve<IAdminAuth>()` 校验 `Authorization: Bearer`（`IsAdminToken` / `IsEnabled`）；未授权一律 **401 + 统一信封**，禁止 302。玩家令牌用 `Resolve<IAccountStore>().TryValidateUserToken(...)`。`/admin/*` 页面本身不含数据，由前端带 Bearer 取回。
 - **危险操作**：删号/删备份/清缓存/全部下线等，服务端**自己**校验 `confirm` 字面量（不只靠前端弹窗）。
-- **XSS**：动态文本一律 `Shell.Esc()` / `createElement + textContent`，全仓无 `innerHTML` 拼接。
+- **页面与 XSS**：插件页面模板变量用 `{{var}}` 自动转义（显式不转义才用 `{{raw:var}}`）；前端用 `createElement` / `textContent`，禁止 `innerHTML` 拼数据；页面为完整 HTML，带 `#xyl-nav` 并引用 `panel.css` / `panel.js`。
+- **跨插件数据**：只经 `Resolve<T>()` 取 SDK 服务接口（如 `IAccountStore` / `ISkinStore` / `IBanStore`）或经 `IStore` 的 allow-list；不直接读别人的文件，不把插件内部类型跨 ALC 传递。
 - **敏感数据**：令牌只出前缀；密码/证书口令永不进响应、日志、页面。

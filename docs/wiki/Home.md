@@ -64,19 +64,19 @@ build\out\XYL.exe
 - **[Development](Development)** —— v2 插件/功能开发、测试约定、并行协作
 
 v2 服务端设计基线（权威）：`D:\Backup\Docs\XingYu-Launcher\server\00-goals.md … 07-migration.md`；
-协议字段级契约：仓库 `docs/API.md`；构建/发布与已知缺口：`XingYu-Launcher-Server/README.md` 与 `XingYu-Launcher-Server/gaps/`。
+协议字段级契约：v2 以设计基线 `03-api-contract.md` 与 `docs/openapi/xyl-v2.yaml` 为准（`docs/API.md` 为 v0.1 历史对照）；构建/发布与已知缺口：`XingYu-Launcher-Server/README.md` 与 `XingYu-Launcher-Server/gaps/`。
 
 ---
 
-## 当前状态（2026-12-24）
+## 当前状态（最近更新 2026-12-30）
 
 | 项 | 值 |
 |---|---|
 | 面板功能 | 37 个（由 7 个 `feat.*` 插件经 `ctx.Feature()` 登记；`/api/v1/admin/features` 返回 37 条） |
-| 服务端 | v2（v0.2.0），9 个插件包全部装载；正式产物冒烟通过（9 包 loaded、features=37、plugins=9） |
-| 服务端编译 | `build-server.cmd` 全量发布通过（Win7 构建机，偶发 CLR 0x80131506 重试 3 次） |
-| 客户端编译 | **新布局构建已通过**（2026-12-28，`build.cmd` Release → `build\out\XYL.exe` + `XYLData/{bin,WebUI,Tools,Plugins}`）；**运行时/CEF/UI 测试由用户手动执行或待用户验证**（详见 `docs/CLIENT-LAYOUT.md` §9） |
-| 回归测试 | v2 尚未入库测试工程；旧 A1（`panel_selftest.mjs`）/A2（`yggdrasil_selftest.ps1`）整套回归与 A3 卸载断言待补（差异见 07 §4 D6–D8） |
+| 服务端 | v2（v0.2.0）；9 个插件包由宿主装载（`platform` / `panelcore` + 7 个 `feat.*`）；构建/发布与最近验证记录以 `XingYu-Launcher-Server/README.md` 与根 `README.md` 为准 |
+| 服务端构建 | `build-server.cmd` 默认自包含；开发/多开用 `build-server.cmd fdd` → `build/out-fdd`（不替代发布）；本机构建环境与已知 CLR 偶发错误见服务端 README |
+| 客户端 | 新布局构建通过（2026-12-28）；**第一版下载 / 服务器 / 设置 / 更多已落地**（2026-12-29，四页假 DOM 自测 53/53）；**真实 GUI 点击/一键进服连接真实服务器未实测**（留给用户；详见 [Client](Client) 与根 README §7） |
+| 回归测试 | `XingYu-Launcher-Server/tests/` 已入树（A1/A2 脚本副本 + `DIFFS.md` + 基线日志）；最近记录见 `tests/README.md`（R3b 终验 2026-12-25：A2 38 PASS、A1 465 PASS/0 FAIL/3 SKIP）；**A3 卸载/泄漏断言、插件单测、Web 协议套件与 CI 尚未入库/接入**（见 [Development](Development) 已知未做） |
 | 目标系统 | Windows 7 SP1 x64 起（开发与验证环境就是 Win7） |
 
 未实现/已知边界见 [Troubleshooting](Troubleshooting) 与 `XingYu-Launcher-Server/README.md`「已知缺口」。
