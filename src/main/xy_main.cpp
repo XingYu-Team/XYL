@@ -20,6 +20,7 @@
 #include "xyl_launch.h"
 #include "xyl_mc.h"
 #include "xyl_net.h"
+#include "xyl_plugin_host.h"
 
 namespace xyl {
 
@@ -849,6 +850,16 @@ extern "C" XYMAIN_API int xylmain_run(void* hinstance_raw) {
   xyl::RunNetSelfTest();
   xyl::RunLaunchSelfTest();
 
+  // 插件运行时（PluginKit 嵌入）：在日志、CEF 子进程分流、单实例检查、CEF 初始化成功与
+  // 本地命令处理器注册之后，主窗口/消息循环之前启动。启动失败只记 WARN、不阻断。
+  // 插件目录缺失时 plugin_host_start 返回 false（error 内带目录路径），同样只 WARN。
+  {
+    std::string plugin_error;
+    if (!xyl::plugin_host_start(&plugin_error)) {
+      XY::Log::Warn("plugin", plugin_error.empty() ? "插件运行时未启动" : plugin_error.c_str());
+    }
+  }
+
   // 必须在 CefInitialize 返回后、消息循环启动前创建窗口与浏览器，
   // 否则异步 CreateBrowser 任务不会被 CEF 的 UI 消息泵执行。
   if (!xyl::HostCreateMainWindow()) {
@@ -861,6 +872,14 @@ extern "C" XYMAIN_API int xylmain_run(void* hinstance_raw) {
   // 表现为 CreateBrowser 返回 true 但浏览器永远不创建（OnAfterCreated 不触发）。
   xycef_run_message_loop();
   XY::Log::Writef("[boot] CefRunMessageLoop returned\n");
+
+  // 插件运行时收尾：必须在 HostDestroyMainWindow（兜底）与 HostTerminateSiblings 之前显式
+  // PkEmbedStop(5000)+PkEmbedDestroy。正常退出随后会 TerminateProcess，不能依赖静态析构。
+  // plugin_host_stop 幂等；未启动/已停止时直接返回。
+  // 注：正常关闭路径里窗口已在 HostRequestClose 中销毁（随后 quit message loop）；
+  // 本轮插件运行时不含 CEF，停在这里与窗口销毁无依赖冲突。若后续引入依赖 CEF 的插件，
+  // 应把停止点提前到 HostRequestClose 销毁窗口之前。
+  xyl::plugin_host_stop();
 
   // 收尾：正常关闭路径里窗口已在 HostRequestClose 中销毁；
   // 若从别的路径退出了循环而窗口还在，这里补销毁。

@@ -4,7 +4,8 @@
 # XYL.exe 不静态链接任何 XingYu/XY DLL 或 libcef.dll：wWinMain 里
 # SetDllDirectoryW(<exe>\XYLData\bin) → LoadLibraryExW(XingYu.Main.dll) → xylmain_run。
 # 唯一静态库是 zlib（/MT，用于解包内嵌 rc.zip；不产生运行时 DLL）。
-# XYLData/bin 的 26 个文件以 deflate ZIP 形式作为 RCDATA 101 内嵌（UpdateResourceW 注入，见下）；
+# XYLData/bin 的全部文件（客户端 DLL + PluginKit 运行时 + CEF 运行时 + locales 等）以 deflate ZIP
+# 形式作为 RCDATA 101 内嵌（UpdateResourceW 注入，见下）；
 # bin_extractor.cpp 在 bin 缺失时解包它。
 
 add_executable(xyl_client WIN32 main.cpp bin_extractor.cpp)
@@ -103,7 +104,10 @@ add_custom_target(xyl_rc_embed ALL
           -P "${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/xyl_pack_inject.cmake"
   COMMENT "同步内嵌运行时 rc.zip 到 XYL.exe（RCDATA 101）"
   VERBATIM)
-add_dependencies(xyl_rc_embed xyl_client xyl_bin_cef xyl_resource_inject)
+add_dependencies(xyl_rc_embed
+  xyl_client xyl_bin_cef xyl_resource_inject
+  # PluginKit 运行时（pkhost.exe / XingYu.Plugin.System.dll）先产出到 XYLData/bin，再打 rc.zip。
+  pkhost XingYu.Plugin.System)
 
 # ui 前端资源 → XYLData/WebUI：独立 ALL 目标，每次构建都同步；只改 ui 无需重新链接 XYL.exe。
 add_custom_target(xyl_ui_sync ALL

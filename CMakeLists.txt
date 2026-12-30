@@ -26,10 +26,11 @@ find_package(CEF REQUIRED)
 
 # ---- 目标产物布局（整备-A） ----
 #   build/out/XYL.exe                 薄壳（根目录唯一构建产物；.minecraft 仍在 exe 同级）
-#   build/out/XYLData/bin/            5 个客户端 DLL + *.dll.manifest + CEF 运行时 + locales/
+#   build/out/XYLData/bin/            5 个客户端 DLL + XingYu.Plugin.System.dll + pkhost.exe
+#                                     + *.manifest + CEF 运行时 + locales/
 #   build/out/XYLData/WebUI/          ui/ 同步
 #   build/out/XYLData/Tools/          authlib-injector.jar
-#   build/out/XYLData/Plugins/        预留空目录（本轮不产出占位 DLL）
+#   build/out/XYLData/Plugins/        预留空目录（PluginKit 运行时在 bin；样例插件在 build/plugin-samples）
 set(XYL_OUT_DIR "${CMAKE_BINARY_DIR}/out")
 set(XYL_DATA_DIR "${XYL_OUT_DIR}/XYLData")
 set(XYL_BIN_DIR "${XYL_DATA_DIR}/bin")
@@ -52,6 +53,9 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded" CACHE STRING "MSVC runtime" FORCE
 # 默认不再构建旧服务端；仅在显式 -DXYL_BUILD_SERVER=ON 时才构建（会打印 deprecation 警告）。
 option(XYL_BUILD_SERVER "Build the deprecated legacy C++ server (0.1.0); the v2 server is XingYu-Launcher-Server" OFF)
 option(XYL_BUILD_CLIENT "Build the XYL client (requires CEF)" ON)
+# 插件运行时嵌入冒烟测试（tests/plugin/embed_smoke.c；产物只进 build/plugin-tests，
+# 不进 out / rc.zip）。默认开启，可按需 -DXYL_BUILD_PLUGIN_TESTS=OFF 关闭。
+option(XYL_BUILD_PLUGIN_TESTS "Build the plugin runtime embed smoke test" ON)
 
 if(XYL_BUILD_SERVER)
   message(WARNING "XYL_BUILD_SERVER=ON: building the deprecated legacy C++ server (0.1.0). The supported server is XingYu-Launcher-Server/build/out/xyl_server.exe (v0.2.0).")
@@ -123,8 +127,50 @@ if(XYL_BUILD_CLIENT)
   add_subdirectory(src/logger)
   add_subdirectory(src/core)
   add_subdirectory(src/cef)
+  # PluginKit 运行时（x64 /MT，不含 CEF）：pkhost.exe -> XYLData/bin，XingYu.Plugin.System.dll
+  # -> XYLData/bin，样例插件 plugin_hello -> build/plugin-samples/plugins/hello/。
+  # 必须在 src/main 之前：XingYu.Main 链接 XingYu.Plugin.System。
+  add_subdirectory(src/plugin)
   add_subdirectory(src/main)
   add_subdirectory(src/client)
+
+  # 插件运行时嵌入冒烟测试：只链 XingYu.Plugin.System（PkEmbed* C ABI）+ 系统库，
+  # 不链 CEF/pkmgr、不启动 XYL.exe；测试产物只在 build/plugin-tests，不进 out / rc.zip。
+  if(XYL_BUILD_PLUGIN_TESTS)
+    add_executable(plugin_embed_smoke "${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin/embed_smoke.c")
+    set_target_properties(plugin_embed_smoke PROPERTIES
+      C_STANDARD 99
+      C_STANDARD_REQUIRED ON
+      MSVC_RUNTIME_LIBRARY "MultiThreaded"
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugin-tests")
+    target_compile_definitions(plugin_embed_smoke PRIVATE
+      _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_compile_options(plugin_embed_smoke PRIVATE /W3 /utf-8)
+    target_include_directories(plugin_embed_smoke PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/sdk/plugin/include")
+    target_link_libraries(plugin_embed_smoke PRIVATE
+      XingYu.Plugin.System advapi32 psapi user32 shell32)
+    add_dependencies(plugin_embed_smoke plugin_hello pkhost XingYu.Plugin.System)
+    # staging 必须每次构建刷新：不能挂 POST_BUILD —— 只重建 pkhost/hello 而 smoke 未重链时
+    # POST_BUILD 不执行，plugin-tests 会跑旧副本。ALL custom target 每次构建都执行
+    # copy_if_different / copy_directory，并依赖所有产物目标，保证 build/plugin-tests 下的
+    # XingYu.Plugin.System.dll、pkhost.exe、plugins/ 始终反映当次构建的产物。
+    # 只写 build/plugin-tests；不触碰 out / rc.zip，不把测试产物带进发布包。
+    add_custom_target(xyl_plugin_test_stage ALL
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/plugin-tests"
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+              "${XYL_BIN_DIR}/XingYu.Plugin.System.dll"
+              "${CMAKE_BINARY_DIR}/plugin-tests/XingYu.Plugin.System.dll"
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+              "${XYL_BIN_DIR}/pkhost.exe"
+              "${CMAKE_BINARY_DIR}/plugin-tests/pkhost.exe"
+      COMMAND ${CMAKE_COMMAND} -E copy_directory
+              "${CMAKE_BINARY_DIR}/plugin-samples/plugins"
+              "${CMAKE_BINARY_DIR}/plugin-tests/plugins"
+      COMMENT "刷新插件验收 staging：build/plugin-tests（DLL/pkhost/样例插件，每次构建）"
+      VERBATIM)
+    add_dependencies(xyl_plugin_test_stage plugin_embed_smoke pkhost plugin_hello XingYu.Plugin.System)
+  endif()
 endif()
 
 PRINT_CEF_CONFIG()

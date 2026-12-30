@@ -5,6 +5,7 @@ add_library(XingYu.Main SHARED
   xyl_launch.cpp
   xyl_mc.cpp
   xyl_servers.cpp
+  xyl_plugin_host.cpp
 )
 
 target_compile_features(XingYu.Main PRIVATE cxx_std_17)
@@ -32,6 +33,8 @@ target_compile_options(XingYu.Main PRIVATE
 # xyl_common.h / xyl_hash.h / xyl_net.h / xyl_http.h 仍放在 src/client
 target_include_directories(XingYu.Main PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/../client
+  # PluginKit 公共头（pk_embed.h 等）；与 XingYu.Plugin.System 使用同一套 SDK。
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../sdk/plugin/include
 )
 
 target_link_libraries(XingYu.Main PRIVATE
@@ -39,6 +42,8 @@ target_link_libraries(XingYu.Main PRIVATE
   XingYu.Logger
   XingYu.Core
   XingYu.CEF.API
+  # PluginKit 嵌入运行时（实现 sdk/plugin/include/pk_embed.h 的 PkEmbed* C ABI）
+  XingYu.Plugin.System
   ws2_32.lib
   winhttp.lib
   wininet.lib
