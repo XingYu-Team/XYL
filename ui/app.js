@@ -91,6 +91,10 @@
     launchSummary: $('launchSummary'),
     goVersionSettings: $('goVersionSettings'),
     launchHint: $('launchHint'),
+    pluginRefresh: $('pluginRefresh'),
+    pluginRuntime: $('pluginRuntime'),
+    pluginHint: $('pluginHint'),
+    pluginList: $('pluginList'),
     log: $('log'),
   };
 
@@ -142,6 +146,13 @@
   let pingAllRunning = false;
   let settingsDirs = null;
   let launchSettings = null;
+  let pluginRuntimeState = 'unknown';
+  let pluginItems = [];
+  let pluginsLoaded = false;
+  let pluginsLoading = false;
+  let pluginsError = '';
+  let pluginsLoadPromise = null;
+  let pluginsBusy = null;
 
   window.xylLog = function (msg) { log(msg); };
 
@@ -377,6 +388,7 @@
     if (launchSettings) renderLaunchSummary();
     if (dlVersionsLoaded || dlVersionsLoading) dlRenderList();
     if (serversLoaded) srvRenderList();
+    if (pluginsLoaded || pluginsLoading || pluginsError || pluginsBusy) { renderPluginRuntime(); renderPluginList(); }
     dlRepaint();
   }
 
@@ -637,6 +649,7 @@
     if (page === 'more') loadDiagnostics();
     if (page === 'download') loadDownloadPage();
     if (page === 'server') loadServers();
+    if (page === 'plugins') loadPlugins();
   }
 
 
@@ -1955,6 +1968,327 @@
     }
   }
 
+  // ---------------- 插件页（第一版：管理 / 状态） ----------------
+  const PLUGIN_POLL_INTERVAL_MS = 400;
+  const PLUGIN_JOB_TIMEOUT_MS = 30000;
+  const PLUGIN_RPC_TIMEOUT_MS = 5000;
+  const PLUGIN_POLL_MAX_FAILS = 3;
+
+  function pluginDelay(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  }
+
+  // 给单次 RPC 加超时，避免某个请求永不回调时任务永久卡在“进行中”
+  function pluginAwait(promise, ms) {
+    return new Promise(function (resolve, reject) {
+      let settled = false;
+      const timer = setTimeout(function () {
+        if (settled) return;
+        settled = true;
+        reject(new Error(t('plugins.requestTimeout')));
+      }, ms);
+      promise.then(function (v) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(v);
+      }, function (e) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(e);
+      });
+    });
+  }
+
+  function pluginRuntimeStarted() {
+    return pluginRuntimeState === 'started';
+  }
+
+  function pluginStateIsRunning(st) {
+    return st === 'ready' || st === 'loaded' || st === 'running' || st === 'active' || st === 'started' || st === 'online';
+  }
+
+  function pluginStateIsTransition(st) {
+    return st === 'spawning' || st === 'connecting' || st === 'handshaking' || st === 'stopping'
+      || st === 'starting' || st === 'loading' || st === 'unloading' || st === 'restarting';
+  }
+
+  function pluginStateClass(st) {
+    if (pluginStateIsRunning(st)) return 'ok';
+    if (pluginStateIsTransition(st)) return 'warn';
+    if (st === 'failed' || st === 'error' || st === 'crashed') return 'err';
+    return 'idle';
+  }
+
+  function pluginOpsForState(st) {
+    if (pluginStateIsRunning(st)) return ['unload', 'restart'];
+    if (pluginStateIsTransition(st)) return [];
+    if (st === 'discovered' || st === 'stopped' || st === 'failed' || st === 'unloaded'
+      || st === 'inactive' || st === 'error' || st === 'crashed') return ['load'];
+    return ['load', 'unload', 'restart'];
+  }
+
+  function pluginFormatVersion(v) {
+    return v === undefined || v === null || v === '' ? '—' : String(v);
+  }
+
+  function pluginFormatPid(pid) {
+    const n = Number(pid);
+    return isFinite(n) && n > 0 ? String(Math.floor(n)) : '—';
+  }
+
+  function pluginFormatRestarts(n) {
+    const v = Number(n);
+    return isFinite(v) && v >= 0 ? String(Math.floor(v)) : '—';
+  }
+
+  function pluginFormatUptime(ms) {
+    const n = Number(ms);
+    if (!isFinite(n) || n < 0) return '—';
+    if (n < 1000) return '0' + t('plugins.time.s');
+    const total = Math.floor(n / 1000);
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const sec = total % 60;
+    const parts = [];
+    if (h > 0) parts.push(h + t('plugins.time.h'));
+    if (h > 0 || m > 0) parts.push(m + t('plugins.time.m'));
+    parts.push(sec + t('plugins.time.s'));
+    return parts.join(' ');
+  }
+
+  function renderPluginRuntime() {
+    if (!el.pluginRuntime) return;
+    if (!pluginsLoaded) {
+      el.pluginRuntime.className = 'muted';
+      el.pluginRuntime.textContent = pluginsLoading ? t('plugins.loading')
+        : (pluginsError ? t('plugins.runtimeUnavailable') : t('plugins.loading'));
+      return;
+    }
+    let key = 'plugins.runtime.unknown';
+    if (pluginRuntimeState === 'started') key = 'plugins.runtime.started';
+    else if (pluginRuntimeState === 'stopped') key = 'plugins.runtime.stopped';
+    renderKv(el.pluginRuntime, [
+      [t('plugins.runtime'), t(key)],
+      [t('plugins.countLabel'), t('plugins.countValue', { n: pluginItems.length })],
+    ]);
+  }
+
+  function renderPluginList() {
+    if (!el.pluginList) return;
+    if (el.pluginRefresh) el.pluginRefresh.disabled = !!pluginsBusy;
+    clearNode(el.pluginList);
+
+    if (pluginsLoading) {
+      el.pluginList.appendChild(mkEl('div', 'empty-line', t('plugins.loading')));
+      return;
+    }
+    if (pluginsError) {
+      el.pluginList.appendChild(mkEl('div', 'empty-line', t('plugins.loadFailed', { msg: pluginsError })));
+      return;
+    }
+    if (!pluginsLoaded) {
+      el.pluginList.appendChild(mkEl('div', 'empty-line', t('plugins.loading')));
+      return;
+    }
+    if (!pluginItems.length) {
+      el.pluginList.appendChild(mkEl('div', 'empty-line', t('plugins.empty')));
+      el.pluginList.appendChild(mkEl('div', 'empty-line', t('plugins.emptyHint')));
+      return;
+    }
+
+    pluginItems.forEach((p) => {
+      if (!p || typeof p !== 'object') return;
+      const rawId = p.id === undefined || p.id === null ? '' : String(p.id);
+      const id = rawId || '—';
+      const rawState = p.state === undefined || p.state === null || p.state === '' ? 'unknown' : String(p.state);
+      const st = rawState.toLowerCase();
+      const busyThis = !!(pluginsBusy && pluginsBusy.id === rawId);
+
+      const row = mkEl('div', 'plugin-row' + (busyThis ? ' busy' : ''));
+      row.dataset.id = rawId;
+      const main = mkEl('div', 'plugin-main');
+      const head = mkEl('div', 'plugin-headline');
+      head.appendChild(mkEl('span', 'plugin-id', id));
+      head.appendChild(mkEl('span', 'plugin-state ' + pluginStateClass(st), rawState));
+      main.appendChild(head);
+
+      const meta = mkEl('div', 'plugin-meta');
+      meta.appendChild(mkEl('span', 'plugin-meta-item', t('plugins.meta.version') + ': ' + pluginFormatVersion(p.version)));
+      meta.appendChild(mkEl('span', 'plugin-meta-item', t('plugins.meta.pid') + ': ' + pluginFormatPid(p.pid)));
+      meta.appendChild(mkEl('span', 'plugin-meta-item', t('plugins.meta.uptime') + ': ' + pluginFormatUptime(p.uptimeMs)));
+      meta.appendChild(mkEl('span', 'plugin-meta-item', t('plugins.meta.restarts') + ': ' + pluginFormatRestarts(p.restarts)));
+      main.appendChild(meta);
+      row.appendChild(main);
+
+      const actions = mkEl('div', 'plugin-actions');
+      const ops = pluginOpsForState(st);
+      if (busyThis) actions.appendChild(mkEl('span', 'plugin-busy', t('plugins.rowBusy')));
+      if (!ops.length) {
+        if (!busyThis) actions.appendChild(mkEl('span', 'plugin-note', t('plugins.stateTransition')));
+      } else {
+        ops.forEach((op) => {
+          const btn = mkEl('button', (op === 'load' ? 'primary' : 'ghost') + ' plugin-action', t('plugins.op.' + op));
+          btn.type = 'button';
+          btn.dataset.op = op;
+          btn.dataset.id = rawId;
+          btn.disabled = !!pluginsBusy || !pluginRuntimeStarted() || !rawId;
+          btn.setAttribute('aria-label', t('plugins.op.' + op + 'Aria', { id: id }));
+          btn.addEventListener('click', () => { startPluginJob(op, rawId); });
+          actions.appendChild(btn);
+        });
+      }
+      row.appendChild(actions);
+      el.pluginList.appendChild(row);
+    });
+  }
+
+  function loadPlugins(force) {
+    if (pluginsLoading && pluginsLoadPromise) return pluginsLoadPromise;
+    if (pluginsLoaded && !force) {
+      renderPluginRuntime();
+      renderPluginList();
+      return Promise.resolve();
+    }
+    pluginsLoading = true;
+    pluginsError = '';
+    setHint(el.pluginHint, t('plugins.loading'), '');
+    renderPluginRuntime();
+    renderPluginList();
+    const p = rpc('/xyl/plugin/list').then((res) => {
+      pluginsLoading = false;
+      pluginsLoadPromise = null;
+      const json = res.json || {};
+      if (!json.ok) {
+        pluginsLoaded = false;
+        pluginsError = (json.error && json.error.message) || t('common.unknown');
+        pluginItems = [];
+        renderPluginRuntime();
+        renderPluginList();
+        setHint(el.pluginHint, t('plugins.loadFailed', { msg: pluginsError }), 'err');
+        return;
+      }
+      const data = json.data || {};
+      pluginRuntimeState = data.runtime ? String(data.runtime).toLowerCase() : 'unknown';
+      pluginItems = Array.isArray(data.plugins) ? data.plugins.slice() : [];
+      pluginsLoaded = true;
+      pluginsError = '';
+      renderPluginRuntime();
+      renderPluginList();
+      if (pluginsBusy) {
+        setHint(el.pluginHint, t('plugins.working.' + pluginsBusy.op, { id: pluginsBusy.id }), '');
+      } else if (pluginRuntimeState !== 'started') {
+        setHint(el.pluginHint, t('plugins.runtimeStopped'), 'warn');
+      } else {
+        setHint(el.pluginHint, '', '');
+      }
+    }).catch((e) => {
+      pluginsLoading = false;
+      pluginsLoadPromise = null;
+      pluginsLoaded = false;
+      pluginsError = e && e.message ? e.message : t('common.unknown');
+      pluginItems = [];
+      renderPluginRuntime();
+      renderPluginList();
+      setHint(el.pluginHint, t('plugins.loadFailed', { msg: pluginsError }), 'err');
+    });
+    pluginsLoadPromise = p;
+    return p;
+  }
+
+  async function finishPluginJob(msg, kind) {
+    pluginsBusy = null;
+    await loadPlugins(true);
+    setHint(el.pluginHint, msg, kind);
+  }
+
+  async function startPluginJob(op, id) {
+    if (!id || pluginsBusy) return;
+    if (!pluginRuntimeStarted()) {
+      setHint(el.pluginHint, t('plugins.runtimeStopped'), 'warn');
+      return;
+    }
+    const jobIdStr = String(id);
+    const opLabel = t('plugins.op.' + op);
+    pluginsBusy = { id: jobIdStr, op: op };
+    renderPluginList();
+    setHint(el.pluginHint, t('plugins.working.' + op, { id: jobIdStr }), '');
+
+    let jobId = '';
+    try {
+      const res = await pluginAwait(rpc('/xyl/plugin/job', 'POST', { op: op, id: jobIdStr }), PLUGIN_RPC_TIMEOUT_MS);
+      const json = res.json || {};
+      if (!json.ok) {
+        const msg = (json.error && json.error.message) || t('common.unknown');
+        await finishPluginJob(t('plugins.jobFailed', { id: jobIdStr, op: opLabel, msg: msg }), 'err');
+        return;
+      }
+      const data = json.data || {};
+      jobId = data.jobId === undefined || data.jobId === null ? '' : String(data.jobId);
+      if (!jobId) {
+        await finishPluginJob(t('plugins.jobFailed', { id: jobIdStr, op: opLabel, msg: t('plugins.badResponse') }), 'err');
+        return;
+      }
+    } catch (e) {
+      const msg = e && e.message ? e.message : t('common.unknown');
+      await finishPluginJob(t('plugins.jobFailed', { id: jobIdStr, op: opLabel, msg: msg }), 'err');
+      return;
+    }
+
+    const deadline = Date.now() + PLUGIN_JOB_TIMEOUT_MS;
+    let consecutiveFails = 0;
+    let lastErr = '';
+    let finalMsg = '';
+    let finalKind = 'ok';
+    while (true) {
+      if (Date.now() >= deadline) {
+        finalMsg = t('plugins.jobTimeout', { id: jobIdStr, op: opLabel });
+        finalKind = 'warn';
+        break;
+      }
+      let json = null;
+      try {
+        const res = await pluginAwait(rpc('/xyl/plugin/job/result', 'POST', { jobId: jobId }), PLUGIN_RPC_TIMEOUT_MS);
+        json = res.json || {};
+      } catch (e) {
+        json = null;
+        lastErr = e && e.message ? e.message : t('common.unknown');
+      }
+      if (!json || !json.ok) {
+        consecutiveFails++;
+        if (json && json.error && json.error.message) lastErr = String(json.error.message);
+        if (!lastErr) lastErr = t('common.unknown');
+        if (consecutiveFails >= PLUGIN_POLL_MAX_FAILS) {
+          finalMsg = t('plugins.jobPollFailed', { id: jobIdStr, op: opLabel, msg: lastErr });
+          finalKind = 'err';
+          break;
+        }
+      } else {
+        consecutiveFails = 0;
+        const data = json.data || {};
+        if (data.done === true) {
+          if (data.ok === true) {
+            finalMsg = t('plugins.jobDone', { id: jobIdStr, op: opLabel });
+            finalKind = 'ok';
+          } else {
+            const msg = (data.error && data.error.message) || t('common.unknown');
+            finalMsg = t('plugins.jobFailed', { id: jobIdStr, op: opLabel, msg: msg });
+            finalKind = 'err';
+          }
+          break;
+        }
+      }
+      if (Date.now() + PLUGIN_POLL_INTERVAL_MS > deadline) {
+        finalMsg = t('plugins.jobTimeout', { id: jobIdStr, op: opLabel });
+        finalKind = 'warn';
+        break;
+      }
+      await pluginDelay(PLUGIN_POLL_INTERVAL_MS);
+    }
+    await finishPluginJob(finalMsg, finalKind);
+  }
+
   // ---------------- 诊断（R3-N3，“更多”页最小切片） ----------------
   let diagState = { clientVersion: '', cefVersion: '', logPath: '', cefLogPath: '', configDir: '', gameDir: '' };
   const DIAG_LOG_TAIL_LINES = 40;
@@ -2626,6 +2960,11 @@
     }
     if (el.goVersionSettings) {
       el.goVersionSettings.addEventListener('click', goVersionSettings);
+    }
+    if (el.pluginRefresh) {
+      el.pluginRefresh.addEventListener('click', () => {
+        if (!pluginsBusy) loadPlugins(true);
+      });
     }
     if (el.diagRefresh) {
       el.diagRefresh.addEventListener('click', loadDiagnostics);

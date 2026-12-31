@@ -72,6 +72,78 @@ static int FlatHasField(const char* text, const char* key, const char* value) {
   return 0;
 }
 
+/* Extract one scalar field from flat map text ("k=v;k=v") into out. Returns 1 on hit. */
+static int FlatGetValue(const char* text, const char* key, char* out, size_t out_cap) {
+  const size_t klen = strlen(key);
+  const char* p;
+  if (text == NULL || key == NULL || out == NULL || out_cap == 0) return 0;
+  out[0] = '\0';
+  p = text;
+  while (*p != '\0') {
+    const char* end = strchr(p, ';');
+    const size_t len = (end != NULL) ? (size_t)(end - p) : strlen(p);
+    if (len >= klen + 1 && strncmp(p, key, klen) == 0 && p[klen] == '=') {
+      const size_t vlen = len - klen - 1;
+      const size_t copy = (vlen < out_cap - 1) ? vlen : (out_cap - 1);
+      memcpy(out, p + klen + 1, copy);
+      out[copy] = '\0';
+      return 1;
+    }
+    if (end == NULL) break;
+    p = end + 1;
+  }
+  return 0;
+}
+
+/* Path comparison helpers for XYL_ROOT_DIR checks: case-insensitive, trailing
+ * separators ignored (the runtime strips trailing slashes from XYL_ROOT_DIR
+ * when resolving exe_dir, and config_dir = <root>\XYLData\Config). */
+static size_t TrimTrailingSlashLen(const char* s) {
+  size_t n = (s != NULL) ? strlen(s) : 0;
+  while (n > 1 && (s[n - 1] == '\\' || s[n - 1] == '/')) --n;
+  return n;
+}
+
+static int PathEqualsNoCase(const char* a, const char* b) {
+  size_t na;
+  size_t nb;
+  if (a == NULL || b == NULL) return 0;
+  na = TrimTrailingSlashLen(a);
+  nb = TrimTrailingSlashLen(b);
+  return na == nb && na > 0 && _strnicmp(a, b, na) == 0;
+}
+
+static int PathStartsWithNoCase(const char* path, const char* prefix) {
+  size_t npre;
+  if (path == NULL || prefix == NULL) return 0;
+  npre = TrimTrailingSlashLen(prefix);
+  if (npre == 0) return 0;
+  if (_strnicmp(path, prefix, npre) != 0) return 0;
+  return path[npre] == '\0' || path[npre] == '\\' || path[npre] == '/';
+}
+
+/* argv strings are ANSI (or UTF-8 when launched with a UTF-8 manifest); prefer
+ * strict UTF-8, fall back to the active ANSI code page. */
+static int ToWideAuto(const char* s, wchar_t* out, size_t cap) {
+  int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, out, (int)cap);
+  if (n > 0) return n;
+  return MultiByteToWideChar(CP_ACP, 0, s, -1, out, (int)cap);
+}
+
+/* Second positional arg: old usage was host_path (pkhost.exe). To keep that
+ * working while also allowing "plugins ..\out" (xyl_root without a host path),
+ * treat *.exe or an existing file as host_path and anything else as xyl_root. */
+static int LooksLikeHostPath(const char* s) {
+  size_t n;
+  DWORD attr;
+  if (s == NULL || s[0] == '\0') return 0;
+  n = strlen(s);
+  if (n >= 4 && _stricmp(s + n - 4, ".exe") == 0) return 1;
+  attr = GetFileAttributesA(s);
+  if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0) return 1;
+  return 0;
+}
+
 /* PkEmbedList returns one line per plugin; require both id and state in the SAME line. */
 static int ListLineHas(const char* list, const char* id, const char* state) {
   char line[2048];
@@ -156,12 +228,48 @@ int main(int argc, char** argv) {
   char session[96];
   char kv_key[96];
   char kv_value[64];
+  char exe_dir_buf[2048];
+  char config_dir_buf[2048];
+  wchar_t root_wide[1024];
+  const char* host_path_arg = NULL;
+  const char* root_arg = NULL;
+  int has_root = 0;
   uint32_t need = 0;
   int rc;
 
-  if (argc < 2) {
-    fprintf(stderr, "usage: %s <plugin_dir> [host_path]\n", argv[0]);
+  if (argc < 2 || argc > 4) {
+    fprintf(stderr, "usage: %s <plugin_dir> [host_path] [xyl_root]\n", argv[0]);
+    fprintf(stderr, "       %s <plugin_dir> <xyl_root>   (2nd arg is not *.exe/existing file)\n", argv[0]);
     return 2;
+  }
+  if (argc == 3) {
+    if (argv[2][0] != '\0') {
+      if (LooksLikeHostPath(argv[2])) {
+        host_path_arg = argv[2];
+      } else {
+        root_arg = argv[2];
+        has_root = 1;
+      }
+    }
+  } else if (argc >= 4) {
+    if (argv[2][0] != '\0') host_path_arg = argv[2];
+    if (argv[3][0] != '\0') {
+      root_arg = argv[3];
+      has_root = 1;
+    }
+  }
+
+  /* XYL_ROOT_DIR must be set before PkEmbedCreate: pkhost (and hello) inherit
+   * this process environment and resolve xyos_exe_dir/config_dir from it. */
+  if (has_root) {
+    if (ToWideAuto(root_arg, root_wide, sizeof(root_wide) / sizeof(root_wide[0])) <= 0) {
+      printf("  FAIL  convert xyl_root to UTF-16: %s\n", root_arg);
+      return 2;
+    }
+    if (!SetEnvironmentVariableW(L"XYL_ROOT_DIR", root_wide)) {
+      printf("  FAIL  SetEnvironmentVariableW(XYL_ROOT_DIR) failed: %s\n", root_arg);
+      return 2;
+    }
   }
 
   printf("[1] API version handshake\n");
@@ -187,7 +295,7 @@ int main(int argc, char** argv) {
   cfg.struct_size = (uint32_t)sizeof(PkEmbedConfigV1);
   cfg.api_version = PK_EMBED_API_VERSION;
   cfg.plugin_dir = argv[1];
-  cfg.host_path = (argc >= 3) ? argv[2] : NULL;
+  cfg.host_path = host_path_arg;
   cfg.session = session;
   cfg.log_dir = NULL;   /* embedded mode must not need log files */
   cfg.enable_ctl = 0;   /* key: no named control pipe at all */
@@ -196,6 +304,9 @@ int main(int argc, char** argv) {
   cfg.log_min_level = -1;
 
   printf("[2] create + start (enable_ctl=0, log_dir=NULL, session=%s)\n", session);
+  if (has_root) {
+    printf("        XYL_ROOT_DIR=%s\n", root_arg);
+  }
   check(cfg.enable_ctl == 0 && cfg.log_dir == NULL,
         "config: enable_ctl=0 and log_dir=NULL");
   err[0] = '\0';
@@ -267,14 +378,38 @@ int main(int argc, char** argv) {
             PK_E_NOT_FOUND,
         "unknown id returns PK_E_NOT_FOUND");
 
-  printf("[9] stop + destroy\n");
+  printf("[9] PkEmbedCall hello.capi.info (direct C ABI)\n");
+  need = 0;
+  out[0] = '\0';
+  rc = PkEmbedCall(e, "hello", "capi.info", "", out, (uint32_t)sizeof(out), &need);
+  printf("        rc=%d need=%u out=%s\n", rc, (unsigned)need, out);
+  check(rc == PK_OK, "capi.info call succeeded");
+  check(rc == PK_OK && FlatHasField(out, "os_abi", "1"), "capi.info os_abi=1");
+  check(rc == PK_OK && FlatHasField(out, "json_abi", "1"), "capi.info json_abi=1");
+  check(rc == PK_OK && FlatHasField(out, "json_ok", "1"), "capi.info json_ok=1");
+  check(rc == PK_OK && FlatHasField(out, "json_key", "xyl"), "capi.info json_key=xyl");
+  if (has_root) {
+    exe_dir_buf[0] = '\0';
+    config_dir_buf[0] = '\0';
+    FlatGetValue(out, "exe_dir", exe_dir_buf, sizeof(exe_dir_buf));
+    FlatGetValue(out, "config_dir", config_dir_buf, sizeof(config_dir_buf));
+    printf("        exe_dir=%s\n        config_dir=%s\n", exe_dir_buf, config_dir_buf);
+    check(rc == PK_OK && exe_dir_buf[0] != '\0' &&
+              PathEqualsNoCase(exe_dir_buf, root_arg),
+          "capi.info exe_dir equals xyl_root");
+    check(rc == PK_OK && config_dir_buf[0] != '\0' &&
+              PathStartsWithNoCase(config_dir_buf, root_arg),
+          "capi.info config_dir starts with xyl_root");
+  }
+
+  printf("[10] stop + destroy\n");
   rc = PkEmbedStop(e, 15000);
   check(rc == PK_OK, "PkEmbedStop");
   check(PkEmbedIsStarted(e) == 0, "IsStarted()==0 after stop");
   PkEmbedDestroy(&e);
   check(e == NULL, "PkEmbedDestroy nulled the handle");
 
-  printf("[10] no pkhost.exe left behind\n");
+  printf("[11] no pkhost.exe left behind\n");
   {
     int left = -1;
     int tries = 0;

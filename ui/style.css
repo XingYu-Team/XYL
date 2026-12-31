@@ -381,7 +381,7 @@ button.block { width: 100%; }
 .hero-line { font-size: calc(19px * var(--font-scale)); font-weight: 700; color: var(--text-title); letter-spacing: .5px; }
 .hero-sub { margin-top: 8px; font-size: calc(13px * var(--font-scale)); color: var(--text-dim); }
 
-#page-download, #page-server, #page-settings, #page-more {
+#page-download, #page-server, #page-settings, #page-more, #page-plugins {
   padding: 14px 16px;
   overflow-y: auto;
   flex-direction: column;
@@ -685,3 +685,23 @@ input.vs-range:focus-visible { outline: 2px solid var(--accent-sky); outline-off
 .srv-btn-danger { color: var(--err); }
 .srv-confirm { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 1 1 100%; justify-content: flex-end; }
 .srv-confirm-text { font-size: calc(12px * var(--font-scale)); color: var(--err); overflow-wrap: anywhere; }
+
+/* ---------------- 插件页 ---------------- */
+.muted { color: var(--text-dim); }
+.plugin-list { display: flex; flex-direction: column; }
+.plugin-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 12px; padding: 12px 4px; border-bottom: 1px solid rgb(var(--line-rgb) / .12); }
+.plugin-row:last-child { border-bottom: 0; }
+.plugin-main { flex: 1 1 300px; min-width: 0; }
+.plugin-headline { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.plugin-id { font-weight: 600; color: var(--text-title); font-size: calc(14px * var(--font-scale)); overflow-wrap: anywhere; }
+.plugin-state { display: inline-block; padding: 1px 8px; border: 1px solid currentColor; border-radius: 999px; font-size: calc(11px * var(--font-scale)); line-height: 1.5; }
+.plugin-state.ok { color: var(--ok); }
+.plugin-state.warn { color: var(--warn); }
+.plugin-state.err { color: var(--err); }
+.plugin-state.idle { color: var(--text-dim); }
+.plugin-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 5px; font-size: calc(12px * var(--font-scale)); color: var(--text-dim); }
+.plugin-meta-item { overflow-wrap: anywhere; }
+.plugin-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.plugin-action { padding: 4px 12px; font-size: calc(12px * var(--font-scale)); white-space: nowrap; }
+.plugin-busy { font-size: calc(12px * var(--font-scale)); color: var(--warn); }
+.plugin-note { font-size: calc(12px * var(--font-scale)); color: var(--text-dim); }

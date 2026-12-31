@@ -26,6 +26,9 @@
 #include "pk_log.h"
 #include "pk_value.h"
 #include "pk_wire.h"
+#include "xyl_os_c_api.h"
+#include "xyl_json_c_api.h"
+#include "xyl_c_api.h"
 
 namespace {
 
@@ -84,6 +87,53 @@ std::string GetKvValue(const char* key) {
     if (st == PK_OK) return std::string(&big[0]);
   }
   return std::string();
+}
+
+/* ---- XYL C ABI（API.OS + XingYu.Core）演示：直接调用 xyos_* / xyjson_* ---- */
+
+/* 通过 XYL C ABI 取根目录或配置目录（UTF-8）；失败/缓冲区不够时返回空串。 */
+std::string XylDir(bool want_config) {
+  char buf[4096];
+  std::memset(buf, 0, sizeof(buf));
+  size_t len = 0;
+  const bool ok = want_config ? xyos_config_dir(buf, sizeof(buf), &len)
+                              : xyos_exe_dir(buf, sizeof(buf), &len);
+  if (!ok) return std::string();
+  return std::string(buf, len);
+}
+
+/* capi.info 的固定扁平文本：顺序严格为
+ * os_abi;json_abi;exe_dir;config_dir;json_ok;json_key。
+ * JSON 用固定文档 {"hello":"xyl"} 解析键 hello -> json_key=xyl。 */
+std::string CapiInfoFlat() {
+  const int os_abi = xyos_abi_version();
+  const int json_abi = xyjson_abi_version();
+  const std::string exe_dir = XylDir(false);
+  const std::string config_dir = XylDir(true);
+
+  bool json_ok = false;
+  std::string json_key;
+  char jerr[256];
+  std::memset(jerr, 0, sizeof(jerr));
+  void* node = xyjson_parse("{\"hello\":\"xyl\"}", jerr, sizeof(jerr));
+  if (node != NULL) {
+    char kb[128];
+    std::memset(kb, 0, sizeof(kb));
+    size_t klen = 0;
+    if (xyjson_get_string(node, "hello", kb, sizeof(kb), &klen) == 1) {
+      json_ok = true;
+      json_key.assign(kb, klen);
+    }
+    xyjson_free(node);
+  }
+
+  std::string flat = "os_abi=" + ToStr((long long)os_abi);
+  flat += ";json_abi=" + ToStr((long long)json_abi);
+  flat += ";exe_dir=" + exe_dir;
+  flat += ";config_dir=" + config_dir;
+  flat += ";json_ok=" + std::string(json_ok ? "1" : "0");
+  flat += ";json_key=" + json_key;
+  return flat;
 }
 
 /* Encode a top level map {key: string} - the payload shape of SPEC section 4. */
@@ -168,6 +218,12 @@ int32_t OnRpc(void* user, const char* method, const uint8_t* in, uint32_t inLen,
       LogLine(pk::PKL_WARN, "hello: rpc " + m + " 载荷格式错误");
       return PK_E_INVALID_ARG;
     }
+  }
+
+  if (m == "capi.info") {
+    /* 顶层返回字符串，使 PkEmbedCall 的扁平文本严格按约定顺序输出（map 会被
+     * 框架按字典序重排，故此处用标量承载固定顺序的 k=v;k=v 文本）。 */
+    return Reply(out, pk::Value(CapiInfoFlat()));
   }
 
   if (m == "echo") {
@@ -290,6 +346,8 @@ PK_PLUGIN_EXPORT const char* pkPluginQuery(PkHostServicesV1* services) {
 
 PK_PLUGIN_EXPORT int32_t pkPluginLoad(void) {
   LogLine(pk::PKL_INFO, "hello: 加载");
+  LogLine(pk::PKL_INFO, "hello: XYL 根目录 exe_dir=" + XylDir(false) +
+                        " config_dir=" + XylDir(true));
 
   const std::string greeting = GetConfigValue("greeting");
   LogLine(pk::PKL_INFO, "hello: 配置 greeting=" +
@@ -342,6 +400,8 @@ PK_PLUGIN_EXPORT int32_t pkPluginLoad(void) {
 
 PK_PLUGIN_EXPORT int32_t pkPluginStart(void) {
   LogLine(pk::PKL_INFO, "hello: 启动");
+  LogLine(pk::PKL_INFO, "hello: XYL 根目录 exe_dir=" + XylDir(false) +
+                        " config_dir=" + XylDir(true));
 
   if (g_svcOk && g_svc.publish != NULL) {
     const std::vector<uint8_t> payload = EncodeStringMap("id", "hello");

@@ -55,7 +55,7 @@ inline std::string ConfigDir() {
   return std::string(buf.data(), len);
 }
 
-// Chromium 数据目录：<exe>/XYLData/Chromium（旧 ChromiumData 会 best-effort 改名迁移）
+// Chromium 数据目录：<root>/XYLData/Chromium（旧 ChromiumData 会 best-effort 改名迁移）
 inline std::string ChromiumDataDir() {
   std::vector<char> buf(4096, '\0');
   std::size_t len = 0;
@@ -65,7 +65,7 @@ inline std::string ChromiumDataDir() {
   return std::string(buf.data(), len);
 }
 
-// 运行库目录：<exe>/XYLData/bin（XingYu.*.dll + CEF 运行时）
+// 运行库目录：<root>/XYLData/bin（XingYu.*.dll + CEF 运行时）
 inline std::string BinDir() {
   std::vector<char> buf(4096, '\0');
   std::size_t len = 0;
@@ -75,7 +75,7 @@ inline std::string BinDir() {
   return std::string(buf.data(), len);
 }
 
-// 前端静态资源目录：<exe>/XYLData/WebUI
+// 前端静态资源目录：<root>/XYLData/WebUI
 inline std::string WebUIDir() {
   std::vector<char> buf(4096, '\0');
   std::size_t len = 0;
@@ -85,7 +85,7 @@ inline std::string WebUIDir() {
   return std::string(buf.data(), len);
 }
 
-// 外部工具目录：<exe>/XYLData/Tools（authlib-injector.jar 等）
+// 外部工具目录：<root>/XYLData/Tools（authlib-injector.jar 等）
 inline std::string ToolsDir() {
   std::vector<char> buf(4096, '\0');
   std::size_t len = 0;
@@ -139,7 +139,7 @@ inline bool WriteFileText(const std::string& path, const std::string& text) {
   return xyos_write_file(path.c_str(), text.data(), text.size());
 }
 
-// 服务端地址：环境变量 > XYLData/Config/server.txt > 默认
+// 服务端地址：环境变量 > <root>/XYLData/Config/server.txt > 默认
 inline std::string ServerBase() {
   std::vector<char> buf(512, '\0');
   std::size_t len = 0;

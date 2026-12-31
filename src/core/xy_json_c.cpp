@@ -52,6 +52,8 @@ void WriteErr(char* err, size_t cap, const std::string& text) {
 
 extern "C" {
 
+int xyjson_abi_version(void) { return XYL_JSON_C_ABI_VERSION; }
+
 void* xyjson_parse(const char* text, char* err, size_t err_cap) {
   if (text == nullptr) {
     WriteErr(err, err_cap, "null input");

@@ -1,13 +1,15 @@
 // xyl_plugin_host.cpp —— XingYu.Main 对 XingYu.Plugin.System.dll（PluginKit 嵌入 ABI）的生命周期封装。
 // 运行参数：插件目录 <exe>\XYLData\Plugins；host_path 留空（与 XingYu.Plugin.System.dll 同目录的
 // pkhost.exe）；session=xyl-<pid>；log_dir 空；enable_ctl=0；auto_start=1；rpc_timeout_ms=5000；
-// log_min_level=PK_EMBED_LOG_INFO。
-// 线程模型：PkEmbed API 自身线程安全；本模块用 g_mutex 保护句柄生命周期与调用；
-// 回调只调用 XY::Log::Writef，绝不重入 PkEmbed（避免与 g_mutex / 内部锁自锁）。
+// log_min_level=PK_EMBED_LOG_INFO。启动前设置 XYL_PLUGIN_STATE_DIR 与 XYL_ROOT_DIR 供子进程继承。
+// 线程模型：PkEmbed API 自身线程安全；g_mutex 只保护句柄状态与在途计数，list/call/load/unload/restart
+// 可并发执行；stop 置 g_stopping 拒绝新操作并等待在途操作归零后才 Stop/Destroy；
+// 回调只调用 XY::Log::Writef，绝不重入 PkEmbed（回调不取 g_mutex）。
 #include "xyl_plugin_host.h"
 
 #include <windows.h>
 
+#include <condition_variable>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -22,7 +24,10 @@ namespace xyl {
 namespace {
 
 std::mutex g_mutex;
+std::condition_variable g_state_cv;
 PkEmbed* g_handle = nullptr;
+bool g_stopping = false;
+int g_inflight = 0;
 
 const uint32_t kRpcTimeoutMs = 5000;
 const uint32_t kInitialBufferBytes = 16u * 1024u;
@@ -59,7 +64,8 @@ std::string BufferText(const std::vector<char>& buf, uint32_t need) {
   return std::string(buf.data(), n);
 }
 
-// 以下两个 WithHandle 函数要求调用方已持有 g_mutex 且 handle != nullptr。
+// 以下两个 WithHandle 函数只要求 handle 有效（调用方持有 HandleLease），不要求持有 g_mutex；
+// PkEmbed 的 List/Call 本身线程安全，允许并发。
 bool ListWithHandle(PkEmbed* handle, std::string* flat_text, std::string* error) {
   uint32_t cap = kInitialBufferBytes;
   for (int attempt = 0; attempt < 4; ++attempt) {
@@ -116,6 +122,70 @@ bool CallWithHandle(PkEmbed* handle, const std::string& id, const std::string& m
   return false;
 }
 
+// 一次 PkEmbed 操作的 RAII 租约：Acquire 时登记在途计数（stop 会等它归零）；
+// 析构或显式 Release 时归还。只允许在 Acquire 成功后使用 get()。
+class HandleLease {
+ public:
+  HandleLease() = default;
+  ~HandleLease() { Release(); }
+  HandleLease(const HandleLease&) = delete;
+  HandleLease& operator=(const HandleLease&) = delete;
+
+  bool Acquire(std::string* error) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_stopping) {
+      SetError(error, "插件运行时正在停止");
+      return false;
+    }
+    if (g_handle == nullptr) {
+      SetError(error, "插件运行时未启动");
+      return false;
+    }
+    handle_ = g_handle;
+    ++g_inflight;
+    return true;
+  }
+
+  void Release() {
+    if (handle_ == nullptr) {
+      return;
+    }
+    handle_ = nullptr;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    --g_inflight;
+    if (g_inflight == 0) {
+      g_state_cv.notify_all();
+    }
+  }
+
+  PkEmbed* get() const { return handle_; }
+
+ private:
+  PkEmbed* handle_ = nullptr;
+};
+
+bool RunIdOperation(const char* api, int32_t (*fn)(PkEmbed*, const char*),
+                    const std::string& id, std::string* error) {
+  if (error != nullptr) error->clear();
+  if (id.empty()) {
+    SetError(error, "插件 id 不能为空");
+    return false;
+  }
+  HandleLease lease;
+  if (!lease.Acquire(error)) {
+    return false;
+  }
+  const int32_t rc = fn(lease.get(), id.c_str());
+  if (rc != PK_OK) {
+    SetEmbedFailure(api, lease.get(), rc, error);
+    lease.Release();
+    return false;
+  }
+  if (error != nullptr) error->clear();
+  lease.Release();
+  return true;
+}
+
 // ---------------- 回调（只投递 XY::Log::Writef，绝不重入 PkEmbed） ----------------
 
 void OnEmbedLog(void* /*user*/, int level, const char* plugin_id, const char* text) {
@@ -153,7 +223,11 @@ void OnEmbedEvent(void* /*user*/, const char* plugin_id, const char* topic,
 
 bool plugin_host_start(std::string* error) {
   if (error != nullptr) error->clear();
-  std::lock_guard<std::mutex> lock(g_mutex);
+  std::unique_lock<std::mutex> lock(g_mutex);
+  if (g_stopping) {
+    // 另一个 stop 正在进行：等它收尾后再决定是否新建（避免并发 start/stop 互相踩句柄）。
+    g_state_cv.wait(lock, []() { return !g_stopping; });
+  }
   if (g_handle != nullptr) {
     return true;  // 幂等：已启动
   }
@@ -163,7 +237,7 @@ bool plugin_host_start(std::string* error) {
     SetError(error, "无法确定 XYL.exe 所在目录；插件运行时未启动");
     return false;
   }
-  // 插件目录：<exe>\XYLData\Plugins（绝对路径；backward slash 规范化；不自动创建，缺失只跳过）
+  // 插件目录：<exe>\XYLData\Plugins（绝对路径；backslash 规范化；不自动创建，缺失只跳过）
   std::string plugin_dir = exe_dir;
   if (!plugin_dir.empty() && plugin_dir.back() != '\\' && plugin_dir.back() != '/') {
     plugin_dir += '\\';
@@ -191,9 +265,19 @@ bool plugin_host_start(std::string* error) {
   const std::string session =
       "xyl-" + std::to_string(static_cast<unsigned long>(::GetCurrentProcessId()));
 
+  // XYL 根目录：供插件里的 API.OS/Logger 解析 XYL 根（优先于按 pkhost.exe 目录推导）。
+  // 必须在 PkEmbedCreate（auto_start 会拉起子进程）之前设置，pkhost 子进程继承环境变量。
+  // 设置失败只 WARN 并继续，不阻断启动。
+  {
+    const std::wstring root_w = XY::OS::Utf8ToWide(exe_dir);
+    if (root_w.empty() ||
+        ::SetEnvironmentVariableW(L"XYL_ROOT_DIR", root_w.c_str()) == FALSE) {
+      XY::Log::Warn("plugin", "设置 XYL_ROOT_DIR 失败；插件内路径可能无法解析 XYL 根");
+    }
+  }
+
   // 插件状态目录（kv 状态）通过环境变量传给 pkhost 子进程：<exe>\XYLData\Config\plugins。
-  // 必须在 PkEmbedCreate（auto_start 会拉起子进程）之前设置，子进程继承环境变量。
-  // 设置失败只 WARN 并继续（状态回退到运行时默认位置），不阻断启动。
+  // 同样必须在 PkEmbedCreate 之前设置。设置失败只 WARN 并继续（状态回退默认位置）。
   {
     std::string state_dir = exe_dir;
     if (!state_dir.empty() && state_dir.back() != '\\' && state_dir.back() != '/') {
@@ -259,12 +343,22 @@ bool plugin_host_start(std::string* error) {
 }
 
 void plugin_host_stop() {
-  std::lock_guard<std::mutex> lock(g_mutex);
-  if (g_handle == nullptr) {
-    return;  // 幂等
+  PkEmbed* handle = nullptr;
+  {
+    std::unique_lock<std::mutex> lock(g_mutex);
+    if (g_handle == nullptr) {
+      if (g_stopping) {
+        // 另一个 stop 正在进行：等它结束后本调用才返回（幂等且不提前返回）。
+        g_state_cv.wait(lock, []() { return !g_stopping; });
+      }
+      return;
+    }
+    g_stopping = true;  // 拒绝新操作（HandleLease::Acquire 会返回"正在停止"）
+    // 等待所有在途 list/call/load/unload/restart 结束；期间不持锁，允许它们归还计数。
+    g_state_cv.wait(lock, []() { return g_inflight == 0; });
+    handle = g_handle;
+    g_handle = nullptr;
   }
-  PkEmbed* handle = g_handle;
-  g_handle = nullptr;
 
   // 显式 Stop(5000) + Destroy：正常退出随后走 TerminateProcess，不能依赖静态析构。
   const int32_t stop_rc = PkEmbedStop(handle, 5000);
@@ -278,17 +372,32 @@ void plugin_host_stop() {
   // Destroy 内部会再 Stop(5000) 并释放；即使上面超时也安全（文档保证）。
   PkEmbedDestroy(&handle);
   XY::Log::Writef("[plugin] 插件运行时已停止\n");
+
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_stopping = false;
+    g_state_cv.notify_all();
+  }
+}
+
+bool plugin_host_is_started() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_handle == nullptr || g_stopping) {
+    return false;
+  }
+  return PkEmbedIsStarted(g_handle) == 1;
 }
 
 bool plugin_host_list(std::string* flat_text, std::string* error) {
   if (flat_text != nullptr) flat_text->clear();
   if (error != nullptr) error->clear();
-  std::lock_guard<std::mutex> lock(g_mutex);
-  if (g_handle == nullptr) {
-    SetError(error, "插件运行时未启动");
+  HandleLease lease;
+  if (!lease.Acquire(error)) {
     return false;
   }
-  return ListWithHandle(g_handle, flat_text, error);
+  const bool ok = ListWithHandle(lease.get(), flat_text, error);
+  lease.Release();
+  return ok;
 }
 
 bool plugin_host_call(const std::string& id, const std::string& method,
@@ -303,12 +412,25 @@ bool plugin_host_call(const std::string& id, const std::string& method,
     SetError(error, "插件方法 method 不能为空");
     return false;
   }
-  std::lock_guard<std::mutex> lock(g_mutex);
-  if (g_handle == nullptr) {
-    SetError(error, "插件运行时未启动");
+  HandleLease lease;
+  if (!lease.Acquire(error)) {
     return false;
   }
-  return CallWithHandle(g_handle, id, method, args, out, error);
+  const bool ok = CallWithHandle(lease.get(), id, method, args, out, error);
+  lease.Release();
+  return ok;
+}
+
+bool plugin_host_load(const std::string& id, std::string* error) {
+  return RunIdOperation("PkEmbedLoad", &PkEmbedLoad, id, error);
+}
+
+bool plugin_host_unload(const std::string& id, std::string* error) {
+  return RunIdOperation("PkEmbedUnload", &PkEmbedUnload, id, error);
+}
+
+bool plugin_host_restart(const std::string& id, std::string* error) {
+  return RunIdOperation("PkEmbedRestart", &PkEmbedRestart, id, error);
 }
 
 }  // namespace xyl

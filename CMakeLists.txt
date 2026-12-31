@@ -134,6 +134,36 @@ if(XYL_BUILD_CLIENT)
   add_subdirectory(src/main)
   add_subdirectory(src/client)
 
+  # ---- 公开插件 SDK staging（build/plugin-sdk）：头文件 + LICENSE/README + 导入库 ----
+  # 供外部插件作者编译/链接 hello 样例：include/（含 xyl_*_c_api.h）、LICENSE、README.md、
+  # lib/API.OS.lib、lib/XingYu.Core.lib。仅构建产物（build/plugin-sdk），不进 out / rc.zip。
+  set(XYL_PLUGIN_SDK_DIR "${CMAKE_BINARY_DIR}/plugin-sdk")
+  set(_xyl_sdk_doc_cmds "")
+  foreach(_doc LICENSE README.md)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sdk/plugin/${_doc}")
+      list(APPEND _xyl_sdk_doc_cmds
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/sdk/plugin/${_doc}"
+                "${XYL_PLUGIN_SDK_DIR}/${_doc}")
+    endif()
+  endforeach()
+  add_custom_target(xyl_plugin_sdk_stage ALL
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+            "${XYL_PLUGIN_SDK_DIR}/include" "${XYL_PLUGIN_SDK_DIR}/lib"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/sdk/plugin/include"
+            "${XYL_PLUGIN_SDK_DIR}/include"
+    ${_xyl_sdk_doc_cmds}
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_LINKER_FILE:API.OS>"
+            "${XYL_PLUGIN_SDK_DIR}/lib/API.OS.lib"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_LINKER_FILE:XingYu.Core>"
+            "${XYL_PLUGIN_SDK_DIR}/lib/XingYu.Core.lib"
+    COMMENT "公开插件 SDK staging：build/plugin-sdk（include + LICENSE/README + import libs）"
+    VERBATIM)
+  add_dependencies(xyl_plugin_sdk_stage API.OS XingYu.Core)
+
   # 插件运行时嵌入冒烟测试：只链 XingYu.Plugin.System（PkEmbed* C ABI）+ 系统库，
   # 不链 CEF/pkmgr、不启动 XYL.exe；测试产物只在 build/plugin-tests，不进 out / rc.zip。
   if(XYL_BUILD_PLUGIN_TESTS)
@@ -164,12 +194,19 @@ if(XYL_BUILD_CLIENT)
       COMMAND ${CMAKE_COMMAND} -E copy_if_different
               "${XYL_BIN_DIR}/pkhost.exe"
               "${CMAKE_BINARY_DIR}/plugin-tests/pkhost.exe"
+      # hello 样例现在直接链接 API.OS / XingYu.Core，测试目录需同时带上这两个 DLL。
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+              "${XYL_BIN_DIR}/API.OS.dll"
+              "${CMAKE_BINARY_DIR}/plugin-tests/API.OS.dll"
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+              "${XYL_BIN_DIR}/XingYu.Core.dll"
+              "${CMAKE_BINARY_DIR}/plugin-tests/XingYu.Core.dll"
       COMMAND ${CMAKE_COMMAND} -E copy_directory
               "${CMAKE_BINARY_DIR}/plugin-samples/plugins"
               "${CMAKE_BINARY_DIR}/plugin-tests/plugins"
       COMMENT "刷新插件验收 staging：build/plugin-tests（DLL/pkhost/样例插件，每次构建）"
       VERBATIM)
-    add_dependencies(xyl_plugin_test_stage plugin_embed_smoke pkhost plugin_hello XingYu.Plugin.System)
+    add_dependencies(xyl_plugin_test_stage plugin_embed_smoke pkhost plugin_hello XingYu.Plugin.System API.OS XingYu.Core)
   endif()
 endif()
 

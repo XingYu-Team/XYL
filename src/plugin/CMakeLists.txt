@@ -125,7 +125,7 @@ add_library(plugin_hello SHARED "${PK_SAMPLE_HELLO_DIR}/hello.cpp")
 pk_apply_common(plugin_hello)
 target_compile_definitions(plugin_hello PRIVATE PK_PLUGIN_BUILD=1)
 target_include_directories(plugin_hello PRIVATE "${PK_INCLUDE_DIR}")
-target_link_libraries(plugin_hello PRIVATE xyl_pkcommon)
+target_link_libraries(plugin_hello PRIVATE xyl_pkcommon API.OS XingYu.Core)
 set_target_properties(plugin_hello PROPERTIES
   PREFIX ""
   OUTPUT_NAME "hello"

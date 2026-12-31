@@ -6,6 +6,7 @@ add_library(XingYu.Main SHARED
   xyl_mc.cpp
   xyl_servers.cpp
   xyl_plugin_host.cpp
+  xyl_plugin_command.cpp
 )
 
 target_compile_features(XingYu.Main PRIVATE cxx_std_17)

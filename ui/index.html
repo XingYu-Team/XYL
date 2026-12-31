@@ -53,6 +53,9 @@
         <button class="nav-item" type="button" data-page="server" aria-controls="page-server">
           <span class="ico" aria-hidden="true">&#9678;</span><span data-i18n="nav.server">服务器</span>
         </button>
+        <button class="nav-item" type="button" data-page="plugins" aria-controls="page-plugins">
+          <span class="ico" aria-hidden="true">&#10022;</span><span data-i18n="nav.plugins">插件</span>
+        </button>
         <button class="nav-item" type="button" data-page="settings" aria-controls="page-settings">
           <span class="ico" aria-hidden="true">&#9881;</span><span data-i18n="nav.settings">设置</span>
         </button>
@@ -319,6 +322,19 @@
             </div>
           </form>
           <p class="hint" id="srvFormHint" role="status" aria-live="polite"></p>
+        </div>
+      </section>
+
+      <section class="page" id="page-plugins">
+        <div class="card">
+          <div class="card-head">
+            <h2 data-i18n="plugins.title">插件</h2>
+            <button id="pluginRefresh" class="ghost" type="button"><span data-i18n="plugins.refresh">刷新</span></button>
+          </div>
+          <p class="hint" data-i18n="plugins.desc">查看插件运行状态，并按需加载、卸载或重启。操作在后台执行，期间可继续使用其他页面。</p>
+          <div id="pluginRuntime" class="kv" role="status" aria-live="polite">加载中…</div>
+          <p class="hint" id="pluginHint" role="status" aria-live="polite"></p>
+          <div id="pluginList" class="plugin-list" role="region" aria-label="插件列表" data-i18n-aria-label="plugins.listAria"></div>
         </div>
       </section>
 

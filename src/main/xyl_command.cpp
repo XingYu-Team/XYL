@@ -27,6 +27,7 @@
 #include "xyl_launch.h"
 #include "xyl_mc.h"
 #include "xyl_net.h"
+#include "xyl_plugin_command.h"
 #include "xyl_servers.h"
 
 namespace {
@@ -2060,6 +2061,12 @@ extern "C" int xyl_launch_command(const char* path, const char* body,
     return 0;
   }
   const std::string p(path);
+
+  // 插件管理命令（/xyl/plugin/list、/xyl/plugin/job、/xyl/plugin/job/result）：
+  // 不匹配的路径返回 0，继续下方的启动器命令分发；匹配时由该模块直接 respond。
+  if (xyl_plugin_command(path, body, user, respond, respond_ctx) != 0) {
+    return 1;
+  }
 
   // ---- 服务端地址配置（设置页用）----
   if (p == "/xyl/config/get") {
