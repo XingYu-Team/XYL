@@ -100,9 +100,10 @@ XYL.exe（成宿主 / 主 UI / CEF）
 
 ## 9. 许可与来源
 
-- PluginKit v1 为**本地 PluginKit 工程**来源，移植到本仓库 `src/plugin`、`sdk/plugin`；**来源目录未见 LICENSE 文件**。
-- **PluginKit 部分的许可与再分发条款待 XYL 负责人确认**；在确认前不要假定其已按某开源许可证授权、也不要自动套用 XYL 自身的许可。
-- XYL 自身代码为 **BSD-3-Clause**（Copyright 2026 hilaerft，见仓库根 `LICENSE`）；PluginKit 部分不因放在本仓库就自动变为同一许可。
+- **PluginKit v1 移植代码是本项目自有代码**（`src/plugin`、`sdk/plugin`），按 **MIT License** 授权；版权行 `Copyright (c) 2026, hilaerft`；许可证文本见 `src/plugin/LICENSE` 与 `sdk/plugin/LICENSE`（两份相同）。
+- XYL 其余自身代码为 **BSD-3-Clause**（Copyright 2026 hilaerft，见仓库根 `LICENSE`）；PluginKit 部分按 MIT，不套用 BSD-3-Clause。
+- 第三方组件各自许可不变：zlib 1.3.1（zlib License，`third_party/zlib/LICENSE`）、authlib-injector（AGPLv3，见 jar 内 `META-INF/licenses/` 与根 README）。
+- **对外分发二进制包时需随包附带 MIT 许可文本**（本轮不要求改打包流程）。
 
 ## 10. 构建与验证状态（2026-12-30）
 

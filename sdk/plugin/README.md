@@ -14,7 +14,7 @@
 | `include/pk_*.h` | 协议/值/日志/INI/平台辅助头；**冻结契约，勿改** |
 | `samples/hello/` | 最小样例：`hello.cpp` + `plugin.ini`（同时演示日志/配置/KV/RPC/事件/任务） |
 
-> 头文件从 PluginKit v1 移植，**首版保留 `pkPlugin*` / `PkEmbed*` 符号名**；不要改名或自行新增 ABI 符号。PluginKit 目录未见 LICENSE，来源/分发授权待确认（见本文末）。
+> 头文件从 PluginKit v1 移植，**首版保留 `pkPlugin*` / `PkEmbed*` 符号名**；不要改名或自行新增 ABI 符号。PluginKit 移植代码为本项目自有代码，**MIT 许可**（见 `sdk/plugin/LICENSE` 与 `src/plugin/LICENSE`；版权行 `Copyright (c) 2026, hilaerft`）。
 
 ## 2. 最小插件
 
@@ -93,6 +93,6 @@ greeting = hello-from-config
 
 ## 6. 许可与来源
 
-- **来源**：PluginKit v1 的 public headers 与样例移植；本仓库中对应的运行时代码在 `src/plugin`，样例在 `samples/hello`。
-- **许可证**：PluginKit 目录下**未见 LICENSE 文件**；PluginKit 代码/二进制的分发授权**待 XYL 负责人确认**。在确认前，不要把它当作已按某开源许可证授权对外分发，也不要自动套用 XYL 自身的 BSD-3-Clause。
-- XYL 自身代码的许可见仓库根 `LICENSE`；PluginKit 部分不因放在本仓库就自动变为同一许可。
+- **来源**：PluginKit v1 的 public headers、样例与运行时内核为**本项目自有代码**，移植到本仓库 `src/plugin`、`sdk/plugin`（样例在 `samples/hello`）。
+- **许可证**：**MIT License**，版权行 `Copyright (c) 2026, hilaerft`；文本见 `sdk/plugin/LICENSE`（与 `src/plugin/LICENSE` 相同）。对外分发二进制包时需随包附带 MIT 许可文本。
+- XYL 其余自身代码为 **BSD-3-Clause**（见仓库根 `LICENSE`）；PluginKit 部分按 MIT，不套用 BSD-3-Clause。zlib/authlib-injector 各自许可不变。
