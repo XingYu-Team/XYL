@@ -84,7 +84,7 @@ build.cmd
 | `XYLData\Plugins\` | 插件目录：`<id>\plugin.ini + dll`（首版插件运行时；XYL 不内置示例插件） |
 | `XYLData\Config\`、`XYLData\Chromium\`、`.minecraft\` | 配置/日志、CEF 数据（原 ChromiumData）、游戏根（保持在 exe 同级） |
 
-> **内嵌运行时（2026-12-30 23:35 最终重建）**：`XYL.exe`=111,312,384 B，内嵌 `build/xyl_rc/rc.zip`=111,123,621 B（`XYLData/bin` 根 28 文件 + `locales` 2 个 pak = 30 条目；deflate ZIP32，RCDATA 101），`XYLData\bin` 缺失时在加载 Main 之前解包；**`WebUI`/`Tools`/`Config`/`.minecraft` 不在包内，当前不是完整单文件分发**；真实缺 bin 解包未实测（留给用户/独立验证）。详见 `docs/CLIENT-LAYOUT.md` §1/§6。
+> **内嵌运行时（2026-12-31 12:58 最终重建）**：`XYL.exe`=111,328,256 B，内嵌 `build/xyl_rc/rc.zip`=111,139,590 B（`XYLData/bin` 根 28 文件 + `locales` 2 个 pak = 30 条目；deflate ZIP32，RCDATA 101），`XYLData\bin` 缺失时在加载 Main 之前解包；**`WebUI`/`Tools`/`Config`/`.minecraft` 不在包内，当前不是完整单文件分发**；真实缺 bin 解包未实测（留给用户/独立验证）。详见 `docs/CLIENT-LAYOUT.md` §1/§6。
 > **改了 `ui/` 记得重新构建**：`ui/` 由独立 ALL 目标 `xyl_ui_sync` 复制到 `build\out\XYLData\WebUI`（每次 `cmake --build` 都会同步；只改 ui 无需重新链接 `XYL.exe`，但不要指望不构建就生效）。
 > **旧布局升级**（≤v0.1.0：`XY.*.dll`/CEF 运行时/`ui/` 在 exe 同级）：用 `build.cmd clean` 重建；构建期会白名单清理旧根目录产物，`ChromiumData` 自动 best-effort 改名为 `Chromium`，`.minecraft` 不动（详见 `docs/CLIENT-LAYOUT.md` §8）。
 

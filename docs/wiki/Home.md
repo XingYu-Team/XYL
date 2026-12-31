@@ -76,7 +76,7 @@ v2 服务端设计基线（权威）：`D:\Backup\Docs\XingYu-Launcher\server\00
 | 面板功能 | 37 个（由 7 个 `feat.*` 插件经 `ctx.Feature()` 登记；`/api/v1/admin/features` 返回 37 条） |
 | 服务端 | v2（v0.2.0）；9 个插件包由宿主装载（`platform` / `panelcore` + 7 个 `feat.*`）；构建/发布与最近验证记录以 `XingYu-Launcher-Server/README.md` 与根 `README.md` 为准 |
 | 服务端构建 | `build-server.cmd` 默认自包含；开发/多开用 `build-server.cmd fdd` → `build/out-fdd`（不替代发布）；本机构建环境与已知 CLR 偶发错误见服务端 README |
-| 客户端 | 新布局构建通过（2026-12-28）；**第一版下载 / 服务器 / 设置 / 更多已落地**（2026-12-29，四页假 DOM 自测 53/53）；内嵌 bin 构建通过（2026-12-30 23:35 最终重建，非 clean EXIT=0，`XYL.exe`=111,312,384 B、`rc.zip`=111,123,621 B、30 条目）；**插件运行时（首版）**：真实 XYL 启停 hello、优雅关闭、无残留、KV 状态目录已实测（无服务端/游戏）；嵌入路径 smoke 15/15 PASS（独立 harness，无 CEF）；**缺 bin 首次解包、CEF 插件、沙箱、崩溃重启、业务/UI 桥、真实 GUI 点击/一键进服未实测**（详见 [Client](Client)、[PLUGIN-SYSTEM](PLUGIN-SYSTEM) 与根 README §7） |
+| 客户端 | 新布局构建通过（2026-12-28）；**第一版下载 / 服务器 / 设置 / 更多已落地**（2026-12-29，四页假 DOM 自测 53/53）；内嵌 bin 构建通过（2026-12-31 12:58 最终重建，非 clean EXIT=0，`XYL.exe`=111,328,256 B、`rc.zip`=111,139,590 B、30 条目）；**插件运行时（首版）**：真实 XYL 加载直接 C ABI 的 hello（日志 `exe_dir=build/out`）、优雅关闭、无残留、KV 状态目录已实测（无服务端/游戏）；嵌入路径 smoke 22/22 PASS（独立 harness，无 CEF）；UI 假 DOM 73/73 PASS；**缺 bin 首次解包、真实 CEF 插件页点击/滚动、CEF 集成、沙箱、崩溃重启、插件自带页面/通用插件页面 UI、业务能力宿主 API、真实 GUI 点击/一键进服未实测**（详见 [Client](Client)、[PLUGIN-SYSTEM](PLUGIN-SYSTEM) 与根 README §7） |
 | 回归测试 | `XingYu-Launcher-Server/tests/` 已入树（A1/A2 脚本副本 + `DIFFS.md` + 基线日志）；最近记录见 `tests/README.md`（R3b 终验 2026-12-25：A2 38 PASS、A1 465 PASS/0 FAIL/3 SKIP）；**A3 卸载/泄漏断言、插件单测、Web 协议套件与 CI 尚未入库/接入**（见 [Development](Development) 已知未做） |
 | 目标系统 | Windows 7 SP1 x64 起（开发与验证环境就是 Win7） |
 

@@ -99,19 +99,20 @@ C++17 + CEF 109。UI 是普通 HTML/CSS/JS，通过自定义协议 `xyl-app://` 
 
 > 设计权威：[docs/CLIENT-LAYOUT.md](../CLIENT-LAYOUT.md) §1 / §2.2 / §6；验证边界见 §7/§9。
 
-- **构建**：`XYL.exe`=111,312,384 B，内嵌 `build/xyl_rc/rc.zip`=111,123,621 B（`XYLData/bin` 根 28 文件 + `locales` 2 个 pak = 30 条目；RCDATA 101、deflate ZIP32，2026-12-30 23:35 最终重建，非 clean `build.cmd` EXIT=0）；`XYL.exe` 以 `/MT` 静态链接 zlib 1.3.1（见 `third_party/zlib/LICENSE`）仅用于解包，不新增运行 DLL。构建仍照常产出 `XYLData/bin`（含插件运行时 `pkhost.exe`/`XingYu.Plugin.System.dll`）。
+- **构建**：`XYL.exe`=111,328,256 B，内嵌 `build/xyl_rc/rc.zip`=111,139,590 B（`XYLData/bin` 根 28 文件 + `locales` 2 个 pak = 30 条目；RCDATA 101、deflate ZIP32，2026-12-31 12:58 最终重建，非 clean `build.cmd` EXIT=0）；`XYL.exe` 以 `/MT` 静态链接 zlib 1.3.1（见 `third_party/zlib/LICENSE`）仅用于解包，不新增运行 DLL。构建仍照常产出 `XYLData/bin`（含插件运行时 `pkhost.exe`/`XingYu.Plugin.System.dll`）。
 - **运行**：`wWinMain` 在 `SetDllDirectoryW` / `LoadLibraryExW` 之前检查 `<exe>\XYLData\bin`；目录不存在时从 RCDATA 101 解包（临时目录 + 原子改名，失败不留半成品）；已存在则跳过（不校验/不覆盖/不删除）。**只读 CLI 的“不写运行数据”只在 bin 已存在时成立**：bin 缺失时即使 `--version`/`--diagnose` 也会先解包 bin。
 - **边界**：内嵌包**只有 bin**；`WebUI`/`Tools`/`Config`/`.minecraft` 不在包内，**当前还不是完整单文件分发**；**缺 bin 自动解包未实测；真实 XYL 启停/插件加载已实测（无服务端/游戏）；完整 GUI 点击/CEF/UI 未测**。
 
-## 插件运行时（首版，2026-12-30）
+## 插件运行时（首版，2026-12-31）
 
 > 完整说明（架构/ABI/plugin.ini/安全边界/未实现项）：[docs/PLUGIN-SYSTEM.md](../PLUGIN-SYSTEM.md)；SDK 说明：[sdk/plugin/README.md](../../sdk/plugin/README.md)。
 
 - **形态**：PluginKit v1 内核移植，out-of-process——每个插件一个 `XYLData/bin/pkhost.exe` 子进程；宿主嵌入 `XYLData/bin/XingYu.Plugin.System.dll`（`PkEmbed*` C ABI）；插件 DLL 必须导出 `pkPlugin*`。插件放 `XYLData/Plugins/<id>/plugin.ini + dll`；运行时本身无 CEF，**首版不提供 CEF 集成**（不移植 pkcef/cef_subprocess/cef_browser，插件自带 CEF 不在支持范围）。
-- **XYL 托管**：只做启动/停止/日志/状态——CEF 初始化后、消息循环前启动；消息循环结束、`TerminateProcess` 前 `PkEmbedStop(5000)`+`PkEmbedDestroy`；`enable_ctl=0`、会话名每进程唯一；插件日志汇入 XYL 日志；KV 状态写 `XYLData/Config/plugins/<id>.ini`（`XYL_PLUGIN_STATE_DIR`，未设置回退 `<exeDir>/state`）。
-- **未实现**：XYL 业务能力宿主桥（启动游戏/账号/服务端/UI 页面）与异步 UI→插件本地 RPC（原计划未完成）；第三方插件不要直接链接 `XYLData/bin` 内部 DLL。
+- **直接 C ABI**：插件可直接链接 `API.OS`（`xyos_*`）与 `XingYu.Core`（`xyjson_*`），公共头 `sdk/plugin/include/xyl_os_c_api.h`、`xyl_json_c_api.h`、`xyl_c_api.h`，ABI 版本 1（`xyos_abi_version`/`xyjson_abi_version`）；SDK staging 在 `build/plugin-sdk`；`XYL_ROOT_DIR` 由 Main 设置并由 pkhost/插件继承。`XingYu.CEF.API`/`XingYu.Main`/`XingYu.Plugin.System` 不在插件 C ABI；`XingYu.Logger` 走 host log 服务。
+- **XYL 托管与当前 UI**：启动/停止/日志/状态——CEF 初始化后、消息循环前启动；消息循环结束、`TerminateProcess` 前 `PkEmbedStop(5000)`+`PkEmbedDestroy`；`enable_ctl=0`、会话名每进程唯一；插件日志汇入 XYL 日志；KV 状态写 `XYLData/Config/plugins/<id>.ini`（`XYL_PLUGIN_STATE_DIR`，未设置回退 `<exeDir>/state`）。当前 UI 已有“插件”管理页：列表/状态/pid/version/restarts/uptime；加载/卸载/重启经 `/xyl/plugin/job` + `/xyl/plugin/job/result` 轮询（列表走 `/xyl/plugin/list`）；`call` 后端 job 可用但页面未使用。
+- **未实现**：插件自带页面/通用插件页面 UI（不能注册页面/路由/注入主 UI）；启动游戏/账号/服务端等业务能力宿主桥；首版不提供 CEF 集成（不移植 pkcef/cef_subprocess/cef_browser，插件自带 CEF 不在支持范围）。
 - **安全**：沙箱默认关闭；A 层受限令牌+Job，B 层 inline hook **不是安全边界**；命名管道 ACL 已收紧为当前用户 + SYSTEM（fail-closed，无 Everyone/Users）。只运行可信插件。
-- **验证**：构建/依赖检查通过；真实 XYL 启停 hello、优雅关闭、pkhost 残留 0、KV 状态目录已实测（未启动服务端/游戏）；嵌入路径 smoke 15/15 PASS（独立 harness、无 CEF）；缺 bin 首次解包、CEF、沙箱、崩溃重启、业务/UI 桥、/MD 插件未实测。
+- **验证**：构建/依赖检查通过；真实 XYL 已加载直接 C ABI 的 hello（日志 `exe_dir=build/out`）、优雅关闭、pkhost 残留 0、KV 状态目录已实测（未启动服务端/游戏）；嵌入路径 smoke 22/22 PASS（独立 harness、无 CEF）；UI 假 DOM 73/73 PASS、i18n zh=366/en=366、`node --check ui/app.js` 通过。**真实 CEF 中插件页点击/滚动、缺 bin 首次解包、CEF 集成、沙箱、崩溃重启、插件自带页面、/MD 插件未实测**。
 
 ## 启动流水线（做了哪些"不那么显然"的事）
 

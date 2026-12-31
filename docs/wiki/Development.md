@@ -116,25 +116,25 @@ REM D:\Backup\dotnet-x64\dotnet.exe build\out-fdd\xyl_server.dll
   - 3 条 SKIP = `tests/DIFFS.md` 冻结的 D-01/D-02（功能页导航改客户端渲染）、D-03（`/user/skin` 分组归属），原断言保留、后续改 DOM 断言替换。
   - HTTP + `admin.password` 最小配置的 E-01..E-03（安全自检 10 项/全 ok/证书 daysLeft）是环境依赖失败，换推荐配置即过，**不要改断言**。
   - **R3 复跑（2026-12-25）**：留档 `tests/baseline/r3-20261225-*`；**warm 重启后** panel `465/0/3`，yggdrasil **HTTP 与 HTTPS 均 `38/0`**（HTTPS 用 `-AllowSelfSigned`）。**干净部署先跑 A2 再跑 A1**（或先 seed 账号 `Steve`）：冷启动先 A1 实测 `462/3/3` —— E-04（A1 假设已有真实账号 `Steve`，A2 的 authenticate 会自动注册）与 E-05（冷启动 HTTPS 自检 5s 超时；warm 后通过），已入 `tests/DIFFS.md` §6，未改断言。N1 抽检见 `baseline/r3-20261225-l10n.log`。
-  - **R3b 终验（2026-12-25 03:25 产物，task-58）**：留档 `tests/baseline/r3b-20261225-*`；**冷启动一次完成（未 warmup）**，先 A2 后 A1：A2 HTTP/HTTPS 各 `38/0`、A1 `465/0/3`（exit 0）。**E-05 已关闭**：HTTPS 自检 = 预热 300ms + 单次 10s + 失败隔 500ms 最多重试 1 次（共 2 次尝试），仅 TLS 1.2 成功才 Ok（fail-closed）；冷启动第 1/2 次尝试即通过。**E-04 仍为顺序约定**（先 A2 后 A1；断言未改）。**6 插件管理员 401 已本地化**（Security/Observe/Data/Tools/Content：`Admin token is missing, malformed, or expired`；Ops：`Admin token required`；zh 不变）。发布包 zip SHA-256 `4aa01382…e5147`（A4 零例外）；`--gen-cert` 复测 2s 生成 exit 0。详见 `tests/DIFFS.md` §7、`tests/README.md` §8。
-- **仍无**：xunit 插件单测工程、Web 协议套件、A3 卸载/泄漏断言；A1/A2 目前手工运行、CI 未接；A1/A2 之外专项（限流阈值跨重启、审计 trailing legacy、N3、维护 Pre 顺序）无独立断言；N1 仅复核 6 插件管理员 401，其它非管理员 401/403/503 文案未逐条审计（见下）。各任务临时 harness/冒烟（未入库，见 `gaps/Txx.md`）与正式产物冒烟（`gaps/T08.md` §3b）仍是补充证据。
-- **FDD 测试边界（2026-12-28）**：`build-server.cmd fdd` → `build\out-fdd` 是开发/多开形态（不替代发布）；**FDD 构建通过，产物与守卫静态校验完成**（framework、x64 apphost、无 app-local、9 插件 sha 复算 9/9、静态资产齐备；`build\out` 未污染；守卫代码评审通过）；FDD/自包含的**运行期与卡顿**测试由用户/lead 执行，**子代理不得自行启动服务做测试**（除非 lead/用户明确要求）——运行期与卡顿表现仍未实测，不宣称卡顿根因已证实。
+  - **R3b 终验（2026-12-25 03:25 产物）**：留档 `tests/baseline/r3b-20261225-*`；**冷启动一次完成（未 warmup）**，先 A2 后 A1：A2 HTTP/HTTPS 各 `38/0`、A1 `465/0/3`（exit 0）。**E-05 已关闭**：HTTPS 自检 = 预热 300ms + 单次 10s + 失败隔 500ms 最多重试 1 次（共 2 次尝试），仅 TLS 1.2 成功才 Ok（fail-closed）；冷启动第 1/2 次尝试即通过。**E-04 仍为顺序约定**（先 A2 后 A1；断言未改）。**6 插件管理员 401 已本地化**（Security/Observe/Data/Tools/Content：`Admin token is missing, malformed, or expired`；Ops：`Admin token required`；zh 不变）。发布包 zip SHA-256 `4aa01382…e5147`（A4 零例外）；`--gen-cert` 复测 2s 生成 exit 0。详见 `tests/DIFFS.md` §7、`tests/README.md` §8。
+- **仍无**：xunit 插件单测工程、Web 协议套件、A3 卸载/泄漏断言；A1/A2 目前手工运行、CI 未接；A1/A2 之外专项（限流阈值跨重启、审计 trailing legacy、N3、维护 Pre 顺序）无独立断言；N1 仅复核 6 插件管理员 401，其它非管理员 401/403/503 文案未逐条审计（见下）。临时 harness/冒烟（未入库）与正式产物冒烟记录仍是补充证据（见项目缺口记录与服务端冒烟记录）。
+- **FDD 测试边界（2026-12-28）**：`build-server.cmd fdd` → `build\out-fdd` 是开发/多开形态（不替代发布）；**FDD 构建通过，产物与守卫静态校验完成**（framework、x64 apphost、无 app-local、9 插件 sha 复算 9/9、静态资产齐备；`build\out` 未污染；守卫代码评审通过）；FDD/自包含的**运行期与卡顿**测试由用户/维护者手动执行；**未经明确授权不要自行启动服务做测试**——运行期与卡顿表现仍未实测，不宣称卡顿根因已证实。
 - 写这类 HTTP 测试的已知坑（沿用旧经验，v2 仍适用）：
   1. **不能用「随机用户名 + 错密码」测限流**：未知用户名会**自动注册并返回 200**；必须用**已存在账号 + 错密码**（401 才计失败）。
   2. **不能用「`after=最大seq` 应返回空」测日志增量**：请求自身也会追加 ACCESS 行；断言应是"返回行的 `seq` 全部 > `after`"。
   3. **改密会吊销全部管理员令牌**：`POST /api/v1/admin/password` 成功（含"改回原密码"）后必须重新登录并重新赋值 token（且运行期改密仅本进程生效、不回写配置）。
   4. **测试必须可重复运行**：开头预清理测试账号，结束时恢复被改的配置（`maxPerDay`、`registration`、`maintenance` 等）。
   5. **写读同名一致性**：皮肤写入/读取统一 `skins/{uuid 无横线}.png`；端到端走一遍写→读链路。
-- **A3 需补**：插件生命周期（装载→重载→停用→ALC 卸载）与 ×N 轮泄漏断言；已知 ALC 回收可能晚一两轮 GC（见 `gaps/T05.md`）。旧数据切换/回滚演练（R2 A5）显示回滚需按 07 §3 先移除 v2 自包含 x64 运行时文件（见 [Security & Deployment](Security-and-Deployment) / [Troubleshooting](Troubleshooting)）。
+- **A3 需补**：插件生命周期（装载→重载→停用→ALC 卸载）与 ×N 轮泄漏断言；已知 ALC 回收可能晚一两轮 GC（见项目缺口记录）。旧数据切换/回滚演练（R2 A5）显示回滚需按 07 §3 先移除 v2 自包含 x64 运行时文件（见 [Security & Deployment](Security-and-Deployment) / [Troubleshooting](Troubleshooting)）。
 
 ---
 
 ## 并行开发（v2 实践）
 
-1. **按任务划分 write scope**（目录级）：SDK/Core.SDK/Web/Plugin.System/Command/Task/App/各插件互不越界；共享文件（sln/props/build 脚本）只由 T01/lead 改。
-2. **契约先行**：接口/字段/路由以 `XingYu.SDK/` 与 01/03 文档为准；发现的缺口写进自己的 `gaps/Txx.md`，不擅自改 SDK 或他人目录。
+1. **按任务划分 write scope**（目录级）：SDK/Core.SDK/Web/Plugin.System/Command/Task/App/各插件互不越界；共享文件（sln/props/build 脚本）只由维护者统一修改。
+2. **契约先行**：接口/字段/路由以 `XingYu.SDK/` 与 01/03 文档为准；发现的缺口写进项目缺口记录，不擅自改 SDK 或他人目录。
 3. **尽早落盘、写完一个文件就返回**：宿主进程崩溃时已落盘成果可保留；重启先核实文件状态再补齐。
-4. **统一构建由 lead 做**：并行 `dotnet build` 会抢 `obj` 锁；实现者只做单工程 build（依赖齐备时）。Win7 构建偶发 `0x80131506`，重试即可。
+4. **统一构建由维护者统一做**：并行 `dotnet build` 会抢 `obj` 锁；开发者只做单工程 build（依赖齐备时）。Win7 构建偶发 `0x80131506`，重试即可。
 5. 代码评审红线：跨 ALC 传内部类型、插件 static 持全局状态、热重载只切一半、注销漏摘命令/任务/服务/功能、A 级契约被改动。
 
 ---
@@ -144,7 +144,7 @@ REM D:\Backup\dotnet-x64\dotnet.exe build\out-fdd\xyl_server.dll
 - **不要跨 DLL 传 `std::string`/STL 容器**（`/MT` 静态 CRT）。跨模块用 `XY::String` 或调用方缓冲区。
 - 只有 `XingYu.CEF.API` 链接 `libcef_dll_wrapper`；`XYL.exe` 不静态链接任何 XYL DLL、本身 CEF-free（运行时 `LoadLibraryExW` `XYLData\bin\XingYu.Main.dll`，CEF 子进程 `--type=` 同链；另以 `/MT` 静态链接 zlib 1.3.1，仅用于内嵌 bin 解包）。产物名/路径：`XYLData/bin/XingYu.Main.dll`、`XingYu.CEF.API.dll`、`XingYu.Logger.dll`、`XingYu.Core.dll`、`API.OS.dll`；根目录只有 `XYL.exe`（设计权威 `docs/CLIENT-LAYOUT.md` v2 §1/§2.2/§6）。
 - **内嵌 bin 包（2026-12-30）**：`XYLData/bin` 全部文件由 `xyl_rc_embed` 打包为 `build/xyl_rc/rc.zip` 并以 RCDATA 101 注入 `XYL.exe`；改 bin 内容会自动重打/注入（指纹=名字+大小+mtime；极端时间戳/替换 exe 场景可能漏检，见 `docs/PITFALLS.md`）。`XYL.exe` 内嵌包**只有 bin**，`WebUI`/`Tools`/`Config`/`.minecraft` 不内嵌；真实缺 bin 解包未实测。
-- **客户端插件运行时（首版，2026-12-30）**：`XYLData/bin/pkhost.exe` + `XingYu.Plugin.System.dll`（out-of-process，C ABI `pkPlugin*`/`PkEmbed*`）；插件放 `XYLData/Plugins/<id>/plugin.ini + dll`；首版不提供 CEF 集成；XYL 只做运行时托管（启动/停止/日志/状态），业务能力宿主桥/UI 桥/异步 UI→插件本地 RPC 未实现。详见 `docs/PLUGIN-SYSTEM.md` 与 `sdk/plugin/README.md`。
+- **客户端插件运行时（首版，2026-12-30）**：`XYLData/bin/pkhost.exe` + `XingYu.Plugin.System.dll`（out-of-process，C ABI `pkPlugin*`/`PkEmbed*`）；插件放 `XYLData/Plugins/<id>/plugin.ini + dll`；首版不提供 CEF 集成；XYL 提供运行时托管（启动/停止/日志/状态）与宿主“插件”管理页（列表/加载/卸载/重启，经 `/xyl/plugin/list`、`/xyl/plugin/job`、`/xyl/plugin/job/result`；`call` 后端可用但页面未用）；插件可直接使用公开 C ABI（`API.OS` `xyos_*`、`XingYu.Core` `xyjson_*`，公共头 `xyl_os_c_api.h`/`xyl_json_c_api.h`/`xyl_c_api.h`，ABI v1；SDK staging `build/plugin-sdk`；`XYL_ROOT_DIR` 继承）；`CEF.API`/`Main`/`Plugin.System` 不在 C ABI、Logger 走 host log；插件自带页面/通用插件页面 UI、启动游戏/账号/服务端业务宿主 API 未实现。详见 `docs/PLUGIN-SYSTEM.md` 与 `sdk/plugin/README.md`。
 - **所有 CEF 的 browser/frame 调用必须在 UI 线程**。从 raw 线程调用请走 `CefPostTask(TID_UI)`。
 - 改 `ui/` 后构建会由 `xyl_ui_sync` 同步到 `build\out\XYLData\WebUI`（每次 `cmake --build`；scheme 根为 `XYLData/WebUI`，host 仍 `ui`）；改 DOM 的 id/class 时同步更新 `src/cef/xyl_client.cpp` 的 `kAutoTestJs`。
 - 新增客户端路径/产物：DLL 与 CEF 运行时只进 `XYLData/bin`，前端只进 `XYLData/WebUI`，工具 jar 进 `XYLData/Tools`；路径统一走 `API.OS`（`XY::OS::BinDir()/WebUIDir()/ToolsDir()/ConfigDir()/ChromiumDataDir()`），不要自己拼 exe 路径。旧布局（`XY.*.dll` 在 exe 同级）不再使用；旧根目录产物由构建清理 target 处理（`build.cmd clean` 是旧布局升级的标准路径）。

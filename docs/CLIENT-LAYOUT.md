@@ -3,9 +3,9 @@
 > **本文是 XYL 客户端模块边界与产物布局的唯一设计权威（v2）**，取代 v1（旧布局，2026-12-09 拆分完成态）。改动需先改本文再改实现。
 > **v2 变更（S7 整备）**：构建产物从“根目录 = XYL.exe + 5 个 DLL + CEF 运行时 + ui/ + authlib-injector.jar”迁到 **根目录只留 `XYL.exe`**，DLL/CEF 运行时进 `XYLData/bin/`，前端进 `XYLData/WebUI/`，内置 authlib-injector 进 `XYLData/Tools/`，CEF 用户数据目录由 `ChromiumData` 改名 `Chromium`；`XY.Main`→`XingYu.Main` 等四个 DLL 改名；`XYL.exe` 改为**运行时动态加载** `XingYu.Main.dll`。`.minecraft/` 保持 exe 同级不动。
 > 实现对照：`CMakeLists.txt`、`src/*/CMakeLists.txt`、`src/client/main.cpp`、`src/main/xy_main.cpp`、`src/api/xy_os_path.cpp`、`src/cef/*`；历史 v1 设计要点保留在 §10（仅作历史，不再作为布局依据）。
-> **v2 内嵌运行时增量（2026-12-30）**：`XYL.exe`=111,312,384 B，内嵌 `build/xyl_rc/rc.zip`=111,123,621 B（`XYLData/bin` 根 28 文件 + `locales` 2 个 pak = 30 条目；RCDATA 101 与 rc.zip 字节一致；deflate ZIP32）；`bin` 缺失时在加载 `XingYu.Main.dll` 之前解包到 `XYLData\bin`（已存在则跳过）。`XYL.exe` 以 `/MT` 静态链接 zlib 1.3.1（仅解包用，不产生运行时 DLL）。**仅 bin 内嵌**：`WebUI`、`Tools`、`Config`、`.minecraft` 不在包内，**当前还不是完整单文件分发**。
-> **首版插件运行时（2026-12-30）**：PluginKit v1 内核移植到 `src/plugin`、`sdk/plugin`（out-of-process：每插件一个 `pkhost.exe`；C ABI `pkPlugin*`/`PkEmbed*`；宿主嵌入 `XingYu.Plugin.System.dll`；首版不提供 CEF 集成，插件自带 CEF 不在支持范围）；XYL 首版只做运行时托管（启动/停止/日志/状态），业务能力宿主桥与异步 UI→插件本地 RPC 尚未实现。详见 [PLUGIN-SYSTEM.md](PLUGIN-SYSTEM.md)。
-> **验证状态**：**构建已通过**（2026-12-28 S7 新布局；2026-12-30 23:35 最终重建，非 clean `build.cmd` EXIT=0，含插件运行时接入）。**已实测（无服务端/游戏）**：真实 XYL 启停 hello 插件（handshaking→loaded→ready、`host_version=XingYu.Plugin.System/0.1.0`、优雅关闭、pkhost 残留 0）与 `XYL_PLUGIN_STATE_DIR` 状态目录；**嵌入路径 smoke 15/15 PASS**（独立 harness、无 CEF，见 [PLUGIN-SYSTEM.md](PLUGIN-SYSTEM.md) §10）。**未实测**：缺 bin 首次解包、真实 GUI 全流程/CEF、CEF 插件（首版不支持）、沙箱（默认关闭）、崩溃重启、业务/UI 桥、`/MD` 插件。
+> **v2 内嵌运行时增量（2026-12-30）**：`XYL.exe`=111,328,256 B，内嵌 `build/xyl_rc/rc.zip`=111,139,590 B（`XYLData/bin` 根 28 文件 + `locales` 2 个 pak = 30 条目；RCDATA 101 与 rc.zip 字节一致；deflate ZIP32）；`bin` 缺失时在加载 `XingYu.Main.dll` 之前解包到 `XYLData\bin`（已存在则跳过）。`XYL.exe` 以 `/MT` 静态链接 zlib 1.3.1（仅解包用，不产生运行时 DLL）。**仅 bin 内嵌**：`WebUI`、`Tools`、`Config`、`.minecraft` 不在包内，**当前还不是完整单文件分发**。
+> **首版插件系统（2026-12-31）**：PluginKit v1 内核移植（out-of-process：每插件一个 `pkhost.exe`；C ABI `pkPlugin*`/`PkEmbed*`；宿主嵌入 `XingYu.Plugin.System.dll`）；插件可直接使用公开 **C ABI**（`API.OS` `xyos_*` + `XingYu.Core` `xyjson_*`，公共头 `xyl_os_c_api.h`/`xyl_json_c_api.h`/`xyl_c_api.h`，ABI v1；SDK staging `build/plugin-sdk`；`XYL_ROOT_DIR` 由 Main 设置并由 pkhost/插件继承）；当前 UI 已有“插件”管理页（列表/加载/卸载/重启，经 `/xyl/plugin/list`、`/xyl/plugin/job`、`/xyl/plugin/job/result`；`call` 后端 job 可用但页面未用）；**插件自带页面/通用插件页面 UI、启动游戏/账号/服务端等业务能力宿主 API 未实现**；`CEF.API`/`Main`/`Plugin.System` 不在插件 C ABI（Logger 走 host log）；首版不提供 CEF 集成。详见 [PLUGIN-SYSTEM.md](PLUGIN-SYSTEM.md)。
+> **验证状态**：**构建已通过**（2026-12-28 S7 新布局；2026-12-31 12:58 最终重建，非 clean `build.cmd` EXIT=0，含插件运行时接入）。**已实测（无服务端/游戏）**：真实 XYL 加载直接 C ABI 的 hello（handshaking→loaded→ready、`host_version=XingYu.Plugin.System/0.1.0`、日志 `exe_dir=build/out` / `config_dir=...XYLDataConfig`、优雅关闭、pkhost 残留 0）、`XYL_PLUGIN_STATE_DIR` 状态目录、UI 假 DOM 73/73 PASS；**嵌入路径 smoke 22/22 PASS**（独立 harness、无 CEF，见 [PLUGIN-SYSTEM.md](PLUGIN-SYSTEM.md) §10）。**未实测**：缺 bin 首次解包、真实 CEF 中插件页点击/滚动、CEF 集成（首版不提供）、沙箱（默认关闭）、崩溃重启、插件自带页面/通用页面 UI、业务能力宿主 API、`/MD` 插件。
 
 ---
 
@@ -30,9 +30,9 @@
 说明：
 
 - **根目录只允许 `XYL.exe`（及其 `.manifest`）**；不再有 `XY*.dll`、`libcef.dll`/`*.pak`/`locales`、`ui/`、`authlib-injector.jar` 在根目录。CEF/scheme/诊断等均按新位置定位；旧根目录残留由构建期清理 target 删除（§6/§8）。
-- **内嵌 bin（2026-12-30）**：`XYL.exe`=111,312,384 B，内嵌 `rc.zip`=111,123,621 B（bin 根 28 文件 + locales 2 pak = 30 条目，RCDATA 101，deflate ZIP32）；正常构建仍产出 `XYLData/bin`，启动时该目录已存在则直接使用（不校验/不覆盖/不删除）。`WebUI/`、`Tools/`、`Config/`、`.minecraft/` **不在内嵌包内**，所以当前不是完整单文件分发。
+- **内嵌 bin（2026-12-30）**：`XYL.exe`=111,328,256 B，内嵌 `rc.zip`=111,139,590 B（bin 根 28 文件 + locales 2 pak = 30 条目，RCDATA 101，deflate ZIP32）；正常构建仍产出 `XYLData/bin`，启动时该目录已存在则直接使用（不校验/不覆盖/不删除）。`WebUI/`、`Tools/`、`Config/`、`.minecraft/` **不在内嵌包内**，所以当前不是完整单文件分发。
 - **`.minecraft` 不移动**：v1 已从 `mc/` 迁到 exe 同级 `.minecraft/`，v2 保持。
-- **插件运行时（首版）**：`XYLData/bin/pkhost.exe` + `XingYu.Plugin.System.dll` 承载 out-of-process 插件（每插件一个 `pkhost.exe`，C ABI `pkPlugin*`/`PkEmbed*`；运行时本身无 CEF，首版不提供 CEF 集成）；`XYLData/Plugins/<id>/` 放 `plugin.ini` + DLL；`XYLData/bin` 内嵌进 rc.zip，`Plugins/` 不在内嵌包内。首版只做运行时托管；业务能力宿主桥/UI 桥/异步 UI→插件本地 RPC 未实现。详见 [PLUGIN-SYSTEM.md](PLUGIN-SYSTEM.md)。
+- **插件运行时（首版）**：`XYLData/bin/pkhost.exe` + `XingYu.Plugin.System.dll` 承载 out-of-process 插件（每插件一个 `pkhost.exe`，C ABI `pkPlugin*`/`PkEmbed*`；运行时本身无 CEF，首版不提供 CEF 集成）；`XYLData/Plugins/<id>/` 放 `plugin.ini` + DLL；`XYLData/bin` 内嵌进 rc.zip，`Plugins/` 不在内嵌包内。插件可直接链接公开 C ABI（`API.OS` + `XingYu.Core`，ABI v1；staging `build/plugin-sdk`；`XYL_ROOT_DIR` 继承）；当前 UI 有宿主“插件”管理页（列表/加载/卸载/重启）；**插件自带页面/通用页面 UI、业务能力宿主 API 未实现**。详见 [PLUGIN-SYSTEM.md](PLUGIN-SYSTEM.md)。
 - `XYLData/Config/` 与日志路径不变（`client.json`、`logs/xyl.log`、`cef.log`）；`--diagnose` 字段名与语义不变，`cefVersion` 改从 `XYLData\bin\libcef.dll` 读取。
 - 客户端版本号仍 `0.1.0`（统一版本来源是 backlog，见根 README §2b/§7）。
 
@@ -218,7 +218,7 @@ namespace XY::OS {
 - **前端**：`ui/` 由独立 ALL 目标 `xyl_ui_sync` 每次构建同步到 `build/out/XYLData/WebUI/`（不再挂 exe 的 POST_BUILD；不再输出 `build/out/ui/`）。
 - **内置 jar**：`third_party/authlib-injector.jar` → `build/out/XYLData/Tools/authlib-injector.jar`。
 - **目录创建**：构建时创建 `out/XYLData/{bin,WebUI,Tools,Plugins,Config}`；`Plugins` 为插件目录（运行时扫描 `<id>/plugin.ini + dll`，构建不预置示例插件；示例 `plugin_hello` 输出到 `build/plugin-samples/plugins/hello/`，不直接进发布目录）。
-- **插件运行时接入（首版）**：`src/plugin/CMakeLists.txt` 定义 `xyl_pkcommon`、`pkhost`、`XingYu.Plugin.System`、`plugin_hello`；前两者已接入根构建并纳入 `XYLData/bin` 与 rc.zip，`XYL.exe` 内嵌包含 `pkhost.exe`/`XingYu.Plugin.System.dll`。插件运行时用 C++11、`/MT`，不引用 CEF；`pkhost.exe` 无 CEF 依赖。本次构建 `build/out/XingYu.Main.dll`=463,360 B（已重链）、`XingYu.Plugin.System.dll`=570,880 B、`pkhost.exe`=647,680 B（各带 .manifest）。
+- **插件运行时接入（首版）**：`src/plugin/CMakeLists.txt` 定义 `xyl_pkcommon`、`pkhost`、`XingYu.Plugin.System`、`plugin_hello`；前两者已接入根构建并纳入 `XYLData/bin` 与 rc.zip，`XYL.exe` 内嵌包含 `pkhost.exe`/`XingYu.Plugin.System.dll`。插件运行时用 C++11、`/MT`，不引用 CEF；`pkhost.exe` 无 CEF 依赖。本次构建 `build/out/XingYu.Main.dll`=503,808 B（已重链）、`XingYu.Plugin.System.dll`=570,880 B、`pkhost.exe`=647,680 B（各带 .manifest）。
 - **旧布局清理 target（每次构建执行）**：精确白名单删除 `build/out/` 根目录旧产物：`XY.Main.dll`、`XY.CEF.API.dll`、`XY.Logger.dll`、`XY.Core.dll`、`API.OS.dll` 及各自 `.manifest`；`libcef.dll`、`chrome_elf.dll`、`chrome_100_percent.pak`、`chrome_200_percent.pak`、`resources.pak`、`icudtl.dat`、`d3dcompiler_47.dll`、`libEGL.dll`、`libGLESv2.dll`、`snapshot_blob.bin`、`v8_context_snapshot.bin`、`vk_swiftshader.dll`、`vk_swiftshader_icd.json`、`vulkan-1.dll`、`locales/` 目录、`ui/` 目录、`authlib-injector.jar`。**绝不能删除** `.minecraft`、`XYLData/Config`、`XYLData/ChromiumData`（迁移源）、`cache`、`server.log`、`users.json`——尤其防止根目录旧 `libcef.dll` 抢先被加载。
 - **旧布局不做全量自动迁移**：除 `ChromiumData → Chromium` 的 best-effort 重命名外，其余依赖 `build.cmd clean` 重建（§8）。
 - 构建入口：`build.cmd` / `build.cmd clean`（ASCII + CRLF；不要改成 LF/UTF-8 中文）；顶层 `XYL_BUILD_SERVER` 默认 `OFF`（旧 C++ 服务端 deprecated，v2 服务端在 `XingYu-Launcher-Server/`）。
@@ -226,7 +226,7 @@ namespace XY::OS {
 - **构建顺序由 CMake 自动解析依赖**，不需要手动排序。
 - **内嵌 bin 构建图（2026-12-30）**：`xyl_bin_cef`（stamp：复制 CEF 运行时/资源到 `XYLData/bin`）→ `xyl_client` 依赖 `xyl_layout_dirs` / `xyl_old_layout_cleanup` / `xyl_bin_cef` + 5 个 DLL → `xyl_rc_embed`（ALL；依赖 `xyl_client` / `xyl_bin_cef` / `xyl_resource_inject`）执行 `cmake/xyl_pack_inject.cmake`：bin 指纹（文件名+大小+mtime）变化时用 `cmake/xyl_pack_bin.cmake` 重打 `build/xyl_rc/rc.zip`（deflate ZIP32），再由 `xyl_resource_inject.exe`（UpdateResourceW）注入 `XYL.exe` 为 RCDATA 101（type 10），并执行 `--check` 校验。`rc.zip` 只含 `XYLData/bin` 的文件（相对 bin 根，无 `bin/` 前缀；含插件运行时 `pkhost.exe`/`XingYu.Plugin.System.dll`）；**不含 WebUI/Tools/Config/.minecraft**。
 - **zlib**：`third_party/zlib`（zlib 1.3.1，zlib License，见 `third_party/zlib/LICENSE`）编成静态库 `xyl_zlib`；`XYL.exe` 以 `/MT` 链接，仅用于解包/CRC，不新增运行时 DLL。
-- **2026-12-30 构建事实（23:35 最终重建）**：非 clean `build.cmd` EXIT=0；`build/out/XYL.exe`=111,312,384 B；内嵌 RCDATA 101 与 `build/xyl_rc/rc.zip` 字节一致，`rc.zip`=111,123,621 B（`XYLData/bin` 根 28 文件 + `locales` 2 个 pak = 30 条目、全部 deflate）；`build/out/XingYu.Main.dll`=463,360 B；`XYLData/bin` 新增 `XingYu.Plugin.System.dll`=570,880 B（+ .manifest）、`pkhost.exe`=647,680 B（+ .manifest）；`pkhost.exe` 依赖 SHELL32/ADVAPI32/KERNEL32，`XingYu.Plugin.System.dll` 依赖 ADVAPI32/KERNEL32，均无 libcef；`Config`/`.minecraft`/`ui` 未改。**首次缺 bin 自动解包真机路径未执行（留给用户/独立验证）**。
+- **2026-12-30 构建事实（2026-12-31 12:58 最终重建）**：非 clean `build.cmd` EXIT=0；`build/out/XYL.exe`=111,328,256 B；内嵌 RCDATA 101 与 `build/xyl_rc/rc.zip` 字节一致，`rc.zip`=111,139,590 B（`XYLData/bin` 根 28 文件 + `locales` 2 个 pak = 30 条目、全部 deflate）；`build/out/XingYu.Main.dll`=503,808 B；`XYLData/bin` 新增 `XingYu.Plugin.System.dll`=570,880 B（+ .manifest）、`pkhost.exe`=647,680 B（+ .manifest）；`pkhost.exe` 依赖 SHELL32/ADVAPI32/KERNEL32，`XingYu.Plugin.System.dll` 依赖 ADVAPI32/KERNEL32，均无 libcef；`Config`/`.minecraft`/`ui` 未改。**首次缺 bin 自动解包真机路径未执行（留给用户/独立验证）**。
 
 ---
 
@@ -246,7 +246,7 @@ namespace XY::OS {
 7. **`XY::String` 断言用例通过（§4）**。
 8. **旧布局迁移**：`ChromiumData → Chromium` best-effort 重命名生效（失败也不阻塞）；旧 `.minecraft` 版本文件仍被识别复用；旧根目录产物清理不误删 `.minecraft`/`XYLData/Config`/`ChromiumData`/`cache`/`server.log`/`users.json`。
 9. **内嵌运行时包**：`XYL.exe` 含 RCDATA 101 zip（`xyl_resource_inject --check`）；zip 含 `XYLData/bin` 全部文件（当前 30 条目：bin 根 28 文件 + `locales` 2 个 pak；含 `pkhost.exe`/`XingYu.Plugin.System.dll`）且无 WebUI/Tools/Config/.minecraft；bin 缺失时启动自动解包到 `XYLData/bin`（临时目录原子改名；失败不留半成品）；bin 已存在不覆盖；**缺 bin 解包为运行期手工验收项（本次未执行）**。
-10. **插件运行时（首版）**：`XYLData/bin/` 有 `pkhost.exe`、`XingYu.Plugin.System.dll`（无 libcef）；`XYLData/Plugins/hello/{hello.dll,plugin.ini}` 放置后 XYL 能加载 hello 并在关闭时优雅停止（**已实测一次，无服务端/游戏，见 [PLUGIN-SYSTEM.md](PLUGIN-SYSTEM.md) §10**）；缺插件目录只 WARN 不阻断；`XYL_PLUGIN_STATE_DIR` 状态落在 `XYLData/Config/plugins`；崩溃重启/沙箱/CEF/业务桥/UI 桥为未测或未实现项。
+10. **插件运行时（首版）**：`XYLData/bin/` 有 `pkhost.exe`、`XingYu.Plugin.System.dll`（无 libcef）；`XYLData/Plugins/hello/{hello.dll,plugin.ini}` 放置后 XYL 能加载 hello 并在关闭时优雅停止（**已实测一次，无服务端/游戏，见 [PLUGIN-SYSTEM.md](PLUGIN-SYSTEM.md) §10**）；缺插件目录只 WARN 不阻断；`XYL_PLUGIN_STATE_DIR` 状态落在 `XYLData/Config/plugins`；直接 C ABI（`API.OS`/`XingYu.Core`）根解析已实测（`exe_dir=build/out`）；UI 假 DOM 73/73 PASS；崩溃重启/沙箱/CEF 集成/插件自带页面/通用页面 UI/业务能力宿主 API 为未测或未实现项；真实 CEF 插件页点击/滚动未测。
 
 ---
 
@@ -291,8 +291,8 @@ namespace XY::OS {
 | S5 | `XY.Main.dll` + 薄 `XYL.exe` | ✅ 已验证（v1 历史） |
 | S6 | `mc/` → `.minecraft/`、`data/` → `XYLData/{Config,ChromiumData}` | ✅ 已验证（v1 历史） |
 | **S7** | **新布局（`XYLData/bin`、WebUI、Tools、Chromium、`XYLData/Plugins`）+ 四个 DLL 改名 `XingYu.*` + 薄壳动态加载链 + 旧布局清理/Chromium 迁移 + 文档 v2** | **构建：已通过**（2026-12-28，`build.cmd` Release；构建日志为本地构建产物、未入库，可在本地以 `build.cmd` 重新核验；产物 `out/XYL.exe` + `XYLData/{bin,WebUI,Tools,Plugins}`，旧根目录产物已清理）；**运行时/CEF/UI 测试：由用户手动执行或待用户验证**（本文档不声称已通过运行时/CEF/UI 实测；插件运行时首版另行验证，见文首验证状态与 [PLUGIN-SYSTEM.md](PLUGIN-SYSTEM.md) §10） |
-| **内嵌增量** | **XYL.exe 内嵌 XYLData/bin（RCDATA 101 rc.zip）+ 缺 bin 首次解包；zlib 1.3.1 静态链接** | **构建：已通过**（2026-12-30 23:35 最终重建，非 clean `build.cmd` EXIT=0；`XYL.exe`=111,312,384 B、`rc.zip`=111,123,621 B、30 条目）；**缺 bin 自动解包未实测** |
-| **插件运行时（首版）** | **PluginKit v1 移植：out-of-process `pkhost.exe` + `XingYu.Plugin.System.dll`（PkEmbed* C ABI）+ 插件 C ABI `pkPlugin*`；无 CEF 集成** | **构建：已通过**（同上构建；`XingYu.Plugin.System.dll`=570,880 B、`pkhost.exe`=647,680 B，均无 libcef）；**已实测（无服务端/游戏）**：真实 XYL 启停 hello、优雅关闭、pkhost 残留 0、KV 状态目录；**嵌入路径 smoke 15/15 PASS**（独立 harness、无 CEF）；**缺 bin 解包/CEF/沙箱/崩溃重启/业务桥/UI 桥未实测** |
+| **内嵌增量** | **XYL.exe 内嵌 XYLData/bin（RCDATA 101 rc.zip）+ 缺 bin 首次解包；zlib 1.3.1 静态链接** | **构建：已通过**（2026-12-31 12:58 最终重建，非 clean `build.cmd` EXIT=0；`XYL.exe`=111,328,256 B、`rc.zip`=111,139,590 B、30 条目）；**缺 bin 自动解包未实测** |
+| **插件运行时（首版）** | **PluginKit v1 移植：out-of-process `pkhost.exe` + `XingYu.Plugin.System.dll`（PkEmbed* C ABI）+ 插件 C ABI `pkPlugin*`；直接 C ABI `API.OS`/`XingYu.Core`（ABI v1）；当前 UI 插件管理页；无 CEF 集成** | **构建：已通过**（同上构建；`XingYu.Plugin.System.dll`=570,880 B、`pkhost.exe`=647,680 B，均无 libcef）；**已实测（无服务端/游戏）**：真实 XYL 加载直接 C ABI 的 hello、优雅关闭、pkhost 残留 0、KV 状态目录、`exe_dir=build/out`；**嵌入路径 smoke 22/22 PASS**；**UI 假 DOM 73/73 PASS**；**缺 bin 解包/真实 CEF 插件页点击滚动/CEF 集成/沙箱/崩溃重启/插件自带页面/业务能力宿主 API 未实测或未实现** |
 
 > 最终体积以构建为准（v1 记录：XYL.exe 86 KB / XY.Main 240 KB / XY.CEF.API 575 KB / XY.Logger 276 KB / XY.Core 202 KB / API.OS 159 KB；v2 改名后在 `XYLData/bin`，体积略变属正常）。
 
